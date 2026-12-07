@@ -1,0 +1,600 @@
+slug: junit-fundamentals
+title: JUnit 6 Fundamentals
+summary: Write and organise Java tests with JUnit 6 — test methods, the lifecycle annotations, the core assertions including assertAll and assertThrows, display names, nested classes and disabling tests.
+baseDifficulty: beginner
+estMinutes: 45
+technologies: [junit, java, maven]
+techVersionNote: JUnit 6.1.3 (Jupiter and Platform share one version since JUnit 6) with Maven Surefire 3.6.1, run on Java 21 with the project compiled for Java 17 — the minimum for JUnit 6.
+provenance:
+  authorKind: ai
+  model: claude-opus-5-5
+  promptVersion: java-fw-1
+prerequisites:
+  - { slug: java-classes-and-objects, strength: required }
+  - { slug: java-exceptions, strength: recommended }
+  - { slug: maven-for-testers, strength: recommended }
+  - { slug: unit-testing, strength: recommended }
+objectives:
+  beginner:
+    - Set up JUnit 6 in a Maven project and write test methods with @Test.
+    - Use @BeforeEach, @AfterEach, @BeforeAll and @AfterAll and explain the order they run in.
+    - Check results with assertEquals, assertTrue, assertAll and assertThrows.
+  intermediate:
+    - Explain the JUnit Platform, the Jupiter engine and the per-method test instance.
+    - Structure tests with @Nested classes, display names and display name generators.
+    - Use built-in parameters such as TestInfo and @TempDir, and disable tests conditionally.
+references:
+  - url: https://docs.junit.org/current/user-guide/
+    title: JUnit User Guide
+    publisher: JUnit
+    isOfficial: true
+  - url: https://docs.junit.org/current/api/
+    title: JUnit API documentation (Javadoc)
+    publisher: JUnit
+    isOfficial: true
+  - url: https://maven.apache.org/surefire/maven-surefire-plugin/examples/junit-platform.html
+    title: Using JUnit Platform with Surefire
+    publisher: Apache Maven
+    isOfficial: true
+
+levels:
+  beginner:
+    what_is:
+      blocks:
+        - type: paragraph
+          text: >-
+            **JUnit** is the standard testing framework for Java. You write test methods, mark them with `@Test`, and
+            JUnit finds them, runs each one and reports which passed and which failed. JUnit 6 (released in 2025) is the
+            current major version. It keeps the programming model of JUnit 5 — the same `org.junit.jupiter.api`
+            annotations — so almost all JUnit 5 tutorials and code still apply.
+        - type: list
+          items:
+            - '**JUnit Platform** — the launcher that IDEs, Maven and Gradle talk to. It can run several test engines.'
+            - '**JUnit Jupiter** — the programming model (`@Test`, `Assertions`) and the engine that runs those tests.'
+            - '**JUnit Vintage** — an engine for old JUnit 3/4 tests; it is deprecated in JUnit 6, so migrate old tests.'
+        - type: callout
+          tone: note
+          text: >-
+            Since JUnit 6, Platform, Jupiter and Vintage all share one version number (6.1.3 here), and Java 17 is the
+            minimum. Selenium and API tests use the same annotations as unit tests — JUnit does not care what the test
+            does, only how it is organised.
+    why_exists:
+      blocks:
+        - type: paragraph
+          text: >-
+            Without a framework, you would write a `main` method that calls code and prints "OK" or "FAILED", stop at the
+            first exception, and read the console by eye. JUnit gives every test its own fresh object, keeps running after
+            a failure, reports results in a format every IDE and CI server understands, and provides setup and cleanup
+            hooks so tests do not repeat themselves.
+    analogy:
+      blocks:
+        - type: paragraph
+          text: >-
+            JUnit is like an exam invigilator. Each candidate (test method) gets a clean desk (a new instance of the test
+            class); the invigilator hands out paper before each exam (`@BeforeEach`), collects it afterwards
+            (`@AfterEach`), opens and locks the room once (`@BeforeAll`, `@AfterAll`) and marks each paper pass or fail
+            on its own — one bad answer sheet does not stop the others from being marked.
+    simple_explanation:
+      blocks:
+        - type: heading
+          text: Setting up
+        - type: code
+          language: xml
+          caption: pom.xml
+          code: |
+            <?xml version="1.0" encoding="UTF-8"?>
+            <project xmlns="http://maven.apache.org/POM/4.0.0"
+                     xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+                     xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
+              <modelVersion>4.0.0</modelVersion>
+              <groupId>com.example</groupId>
+              <artifactId>junit-basics</artifactId>
+              <version>1.0-SNAPSHOT</version>
+
+              <properties>
+                <maven.compiler.release>17</maven.compiler.release>
+                <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
+              </properties>
+
+              <dependencyManagement>
+                <dependencies>
+                  <dependency>
+                    <groupId>org.junit</groupId>
+                    <artifactId>junit-bom</artifactId>
+                    <version>6.1.3</version>
+                    <type>pom</type>
+                    <scope>import</scope>
+                  </dependency>
+                </dependencies>
+              </dependencyManagement>
+
+              <dependencies>
+                <!-- junit-jupiter = API + params + engine -->
+                <dependency>
+                  <groupId>org.junit.jupiter</groupId>
+                  <artifactId>junit-jupiter</artifactId>
+                  <scope>test</scope>
+                </dependency>
+              </dependencies>
+
+              <build>
+                <plugins>
+                  <plugin>
+                    <groupId>org.apache.maven.plugins</groupId>
+                    <artifactId>maven-surefire-plugin</artifactId>
+                    <version>3.6.1</version>
+                  </plugin>
+                </plugins>
+              </build>
+            </project>
+        - type: heading
+          text: The annotations you need first
+        - type: table
+          headers: [Annotation, Meaning]
+          rows:
+            - ['`@Test`', A test method. It must not be private and must return `void`.]
+            - ['`@BeforeEach` / `@AfterEach`', 'Runs before / after **every** test method in the class']
+            - ['`@BeforeAll` / `@AfterAll`', 'Runs once before / after all tests in the class; must be `static` by default']
+            - ['`@DisplayName("…")`', A readable name for a class or method in reports]
+            - ['`@Disabled("reason")`', Skips the test or the whole class; always give a reason]
+            - ['`@Tag("smoke")`', 'Labels a test so builds can include or exclude it (`mvn test -Dgroups=smoke`)']
+            - ['`@Nested`', 'An inner class that groups related tests and inherits the outer setup']
+        - type: paragraph
+          text: >-
+            Test classes and methods do not need to be `public` in JUnit 5 and 6 — package-private (no modifier) is the
+            usual style. Assertions are static methods of `org.junit.jupiter.api.Assertions`, normally imported with
+            `import static`.
+        - type: table
+          caption: Core assertions
+          headers: [Assertion, Passes when]
+          rows:
+            - ['`assertEquals(expected, actual)`', 'The values are equal (`equals`). Expected comes **first**.']
+            - ['`assertNotEquals(a, b)`', They are not equal]
+            - ['`assertTrue(condition)` / `assertFalse(condition)`', The condition is true / false]
+            - ['`assertNull(x)` / `assertNotNull(x)`', The value is / is not null]
+            - ['`assertSame(a, b)`', 'Both refer to the **same** object (`==`)']
+            - ['`assertIterableEquals(expected, actual)`', Two collections have equal elements in the same order]
+            - ['`assertThrows(Type.class, () -> …)`', 'The code throws that exception type (or a subtype); returns the exception']
+            - ['`assertDoesNotThrow(() -> …)`', The code throws nothing]
+            - ['`assertAll(() -> …, () -> …)`', 'Runs **every** check and reports all failures together']
+            - ['`fail("message")`', Always fails — for code paths that must never be reached]
+    practical_implementation:
+      blocks:
+        - type: paragraph
+          text: >-
+            We test a small shopping cart. The first class prints from every lifecycle method so you can see the order;
+            the second is a realistic test class.
+        - type: code
+          language: java
+          caption: src/main/java/com/example/cart/Cart.java
+          code: |
+            package com.example.cart;
+
+            import java.math.BigDecimal;
+            import java.util.ArrayList;
+            import java.util.List;
+
+            public class Cart {
+
+                public record Item(String name, BigDecimal price, int quantity) {}
+
+                private final List<Item> items = new ArrayList<>();
+
+                public void add(String name, String price, int quantity) {
+                    if (quantity < 1) {
+                        throw new IllegalArgumentException("quantity must be at least 1");
+                    }
+                    items.add(new Item(name, new BigDecimal(price), quantity));
+                }
+
+                public List<Item> items() {
+                    return List.copyOf(items);
+                }
+
+                public BigDecimal total() {
+                    return items.stream()
+                            .map(item -> item.price().multiply(BigDecimal.valueOf(item.quantity())))
+                            .reduce(BigDecimal.ZERO, BigDecimal::add);
+                }
+
+                public boolean isEmpty() {
+                    return items.isEmpty();
+                }
+            }
+        - type: code
+          language: java
+          caption: src/test/java/com/example/cart/LifecycleTest.java
+          code: |
+            package com.example.cart;
+
+            import org.junit.jupiter.api.AfterAll;
+            import org.junit.jupiter.api.AfterEach;
+            import org.junit.jupiter.api.BeforeAll;
+            import org.junit.jupiter.api.BeforeEach;
+            import org.junit.jupiter.api.Test;
+
+            class LifecycleTest {
+
+                LifecycleTest() {
+                    System.out.println("constructor  " + System.identityHashCode(this));
+                }
+
+                @BeforeAll
+                static void beforeAll() { System.out.println("@BeforeAll"); }
+
+                @BeforeEach
+                void beforeEach() { System.out.println("  @BeforeEach"); }
+
+                @Test
+                void first() { System.out.println("    test 1"); }
+
+                @Test
+                void second() { System.out.println("    test 2"); }
+
+                @AfterEach
+                void afterEach() { System.out.println("  @AfterEach"); }
+
+                @AfterAll
+                static void afterAll() { System.out.println("@AfterAll"); }
+            }
+        - type: code
+          language: text
+          caption: Output of mvn test -Dtest=LifecycleTest (the numbers differ on every run)
+          code: |
+            @BeforeAll
+            constructor  1530295320
+              @BeforeEach
+                test 2
+              @AfterEach
+            constructor  1724457619
+              @BeforeEach
+                test 1
+              @AfterEach
+            @AfterAll
+        - type: paragraph
+          text: >-
+            Notice the constructor runs **once per test**: JUnit creates a new instance of the class for every test
+            method, so a field changed by one test can never affect another. That is why `@BeforeAll` must be `static` —
+            it runs before any instance exists. And look at the order: `second` ran before `first`. JUnit uses a fixed but
+            deliberately non-obvious method order, so never rely on one test running before another.
+        - type: code
+          language: java
+          caption: src/test/java/com/example/cart/CartTest.java
+          code: |
+            package com.example.cart;
+
+            import static org.junit.jupiter.api.Assertions.assertAll;
+            import static org.junit.jupiter.api.Assertions.assertEquals;
+            import static org.junit.jupiter.api.Assertions.assertIterableEquals;
+            import static org.junit.jupiter.api.Assertions.assertThrows;
+            import static org.junit.jupiter.api.Assertions.assertTrue;
+
+            import java.math.BigDecimal;
+            import java.util.List;
+            import org.junit.jupiter.api.BeforeEach;
+            import org.junit.jupiter.api.Disabled;
+            import org.junit.jupiter.api.DisplayName;
+            import org.junit.jupiter.api.Test;
+
+            @DisplayName("Shopping cart")
+            class CartTest {
+
+                private Cart cart;
+
+                @BeforeEach
+                void newCart() {
+                    cart = new Cart();
+                }
+
+                @Test
+                @DisplayName("a new cart is empty and costs nothing")
+                void newCartIsEmpty() {
+                    assertTrue(cart.isEmpty());
+                    assertEquals(BigDecimal.ZERO, cart.total());
+                }
+
+                @Test
+                @DisplayName("total multiplies price by quantity")
+                void totalOfSeveralItems() {
+                    cart.add("Testing Mug", "12.50", 2);
+                    cart.add("Sticker Pack", "4.99", 1);
+
+                    assertAll("cart contents",
+                            () -> assertEquals(2, cart.items().size(), "number of lines"),
+                            () -> assertEquals(new BigDecimal("29.99"), cart.total(), "total"),
+                            () -> assertIterableEquals(List.of("Testing Mug", "Sticker Pack"),
+                                    cart.items().stream().map(Cart.Item::name).toList()));
+                }
+
+                @Test
+                @DisplayName("quantity below 1 is rejected")
+                void rejectsZeroQuantity() {
+                    IllegalArgumentException error = assertThrows(IllegalArgumentException.class,
+                            () -> cart.add("Testing Mug", "12.50", 0));
+
+                    assertEquals("quantity must be at least 1", error.getMessage());
+                }
+
+                @Test
+                @Disabled("BUG-142: discount codes are not implemented yet")
+                void appliesDiscountCode() {
+                }
+            }
+        - type: code
+          language: text
+          caption: Output of mvn test (shortened)
+          code: |
+            [INFO] Running com.example.cart.CartBehaviourTest
+            [WARNING] Tests run: 6, Failures: 0, Errors: 0, Skipped: 1, Time elapsed: 0.218 s -- in com.example.cart.CartBehaviourTest
+            [INFO] Running Shopping cart
+            [WARNING] Tests run: 4, Failures: 0, Errors: 0, Skipped: 1, Time elapsed: 0.015 s -- in Shopping cart
+            [INFO] Running com.example.cart.LifecycleTest
+            [INFO] Tests run: 2, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.038 s -- in com.example.cart.LifecycleTest
+            [INFO] Tests run: 12, Failures: 0, Errors: 0, Skipped: 2
+            [INFO] BUILD SUCCESS
+        - type: list
+          items:
+            - '`assertAll` runs all three checks even if the first fails, and reports every failure under the heading "cart contents". Plain assertions stop at the first failure.'
+            - 'The last argument of an assertion is the failure message. Describe **what** was being checked — "total", not "test failed".'
+            - '`assertThrows` returns the exception, so you can also check its message.'
+            - 'The disabled test is reported as skipped with its reason, so it stays visible instead of being deleted or commented out.'
+            - 'Surefire 3.6 prints the class''s `@DisplayName` ("Shopping cart") in the console. `CartBehaviourTest` comes from the intermediate level of this lesson; its six tests include the nested ones.'
+    common_mistakes:
+      blocks:
+        - type: list
+          items:
+            - '**Swapping expected and actual.** `assertEquals(cart.total(), expected)` still passes or fails correctly, but the failure message says "expected: <29.98> but was: <29.99>" the wrong way round, which misleads whoever reads it.'
+            - '**Comparing `BigDecimal` with `assertEquals` and different scales.** `new BigDecimal("2.0")` does not equal `new BigDecimal("2.00")`. Compare with `compareTo` or keep scales consistent.'
+            - '**Mixing JUnit 4 and JUnit 6 imports.** `org.junit.Test` is JUnit 4; `org.junit.jupiter.api.Test` is JUnit 5/6. A JUnit 4 `@Test` is ignored without the Vintage engine.'
+            - '**Putting `@BeforeAll` on a non-static method.** JUnit reports an error unless the class uses `@TestInstance(Lifecycle.PER_CLASS)`.'
+            - '**Tests that depend on each other''s order or data.** Each test should create what it needs.'
+    exercises_beginner:
+      blocks:
+        - type: exercise
+          prompt: Write a test that adds one item with quantity 3 at price 4.99 and checks the total is 14.97.
+          solution: |
+            ```java
+            @Test
+            void totalForThreeOfTheSameItem() {
+                cart.add("Sticker Pack", "4.99", 3);
+                assertEquals(new BigDecimal("14.97"), cart.total());
+            }
+            ```
+            `4.99 × 3` keeps the scale of two decimal places, so the expected value must be written as `"14.97"`.
+        - type: exercise
+          prompt: '`cart.items()` returns `List.copyOf(items)`. Write a test proving the caller cannot change the cart through that list.'
+          solution: |
+            ```java
+            @Test
+            void itemsListIsReadOnly() {
+                cart.add("Testing Mug", "12.50", 1);
+                assertThrows(UnsupportedOperationException.class,
+                        () -> cart.items().add(new Cart.Item("Free", BigDecimal.ZERO, 1)));
+                assertEquals(1, cart.items().size());
+            }
+            ```
+        - type: exercise
+          prompt: In `LifecycleTest`, how many times do the constructor, `@BeforeEach` and `@BeforeAll` run, and why?
+          solution: 'Constructor twice, `@BeforeEach` twice, `@BeforeAll` once. JUnit creates a new instance for each of the two tests and runs `@BeforeEach` on each instance; `@BeforeAll` is static and runs once for the class.'
+    interview_questions:
+      blocks:
+        - type: qa
+          items:
+            - q: What is the difference between @BeforeEach and @BeforeAll?
+              a: >-
+                `@BeforeEach` runs before every test method, on the fresh instance created for that test — use it for
+                state each test needs, such as a new cart or a new browser page. `@BeforeAll` runs once before all tests
+                in the class and is static by default — use it for expensive shared setup such as starting a server or
+                reading configuration.
+            - q: Why would you use assertAll?
+              a: >-
+                To check several related values and see every failure in one run. Normal assertions stop at the first
+                failure, hiding the others. `assertAll` executes all the executables and reports a combined failure —
+                useful for checking several fields of one response or page.
+            - q: What changed in JUnit 6 compared with JUnit 5?
+              a: >-
+                The programming model stayed the same (`org.junit.jupiter.api`), so tests mostly compile unchanged. JUnit 6
+                needs Java 17 or later, gives Platform, Jupiter and Vintage one shared version number, deprecates the
+                Vintage engine and removes APIs that were deprecated in 5.x.
+    topic_assessment:
+      blocks:
+        - type: qa
+          items:
+            - q: Which import gives you `@Test` for JUnit 6?
+              a: '`org.junit.jupiter.api.Test`.'
+            - q: What does `assertThrows` return?
+              a: The thrown exception, cast to the expected type, so you can assert on its message or fields.
+            - q: A field is set to 5 in one test. Another test reads it. What value does it see?
+              a: The field's initial value, not 5 — each test runs on a new instance of the class (unless the class uses `@TestInstance(PER_CLASS)`).
+  intermediate:
+    internals:
+      blocks:
+        - type: heading
+          text: How a JUnit run works
+        - type: steps
+          items:
+            - title: Discovery
+              text: 'Maven Surefire (or the IDE, or Gradle) asks the **JUnit Platform Launcher** to discover tests. Each registered **engine** — Jupiter, and others such as Cucumber or a TestNG engine — looks at the classpath and returns a tree of test descriptors.'
+            - title: Filtering
+              text: 'Tag expressions (`-Dgroups`), class name patterns and method selectors remove tests from the tree.'
+            - title: Execution
+              text: 'For each class, Jupiter calls `@BeforeAll`, then, for each test method, creates an instance, injects parameters, runs `@BeforeEach`, the test, and `@AfterEach`, then `@AfterAll`. Extensions (next lesson) can hook into every step.'
+            - title: Reporting
+              text: 'Listeners receive started, skipped and finished events. Surefire turns them into `target/surefire-reports/*.xml`.'
+        - type: paragraph
+          text: >-
+            The default **per-method lifecycle** is a deliberate isolation guarantee. With
+            `@TestInstance(TestInstance.Lifecycle.PER_CLASS)` JUnit creates only one instance per class: `@BeforeAll` and
+            `@AfterAll` may then be non-static, but every test shares the object's fields. Use it when shared state is
+            intended (for example one expensive client per class) and keep the fields read-only.
+        - type: heading
+          text: Parameters JUnit can inject
+        - type: table
+          headers: [Parameter, Gives you]
+          rows:
+            - ['`TestInfo`', 'The display name, tags, test class and method — useful for naming screenshots or logs']
+            - ['`TestReporter`', 'Publishes key-value entries or files into the report']
+            - ['`@TempDir Path dir`', 'A fresh temporary directory, deleted after the test (or class)']
+            - ['`RepetitionInfo`', 'Current and total repetition in a `@RepeatedTest`']
+    practical_implementation:
+      blocks:
+        - type: paragraph
+          text: >-
+            `@Nested` classes group tests by situation ("when the cart has items") and inherit the outer class's
+            `@BeforeEach`. A **display name generator** builds readable names from method names, so you do not need
+            `@DisplayName` on every method.
+        - type: code
+          language: java
+          caption: src/test/java/com/example/cart/CartBehaviourTest.java
+          code: |
+            package com.example.cart;
+
+            import static org.junit.jupiter.api.Assertions.assertEquals;
+            import static org.junit.jupiter.api.Assertions.assertFalse;
+            import static org.junit.jupiter.api.Assertions.assertTrue;
+
+            import java.io.IOException;
+            import java.math.BigDecimal;
+            import java.nio.file.Files;
+            import java.nio.file.Path;
+            import org.junit.jupiter.api.BeforeEach;
+            import org.junit.jupiter.api.DisplayNameGeneration;
+            import org.junit.jupiter.api.DisplayNameGenerator;
+            import org.junit.jupiter.api.Nested;
+            import org.junit.jupiter.api.Test;
+            import org.junit.jupiter.api.TestInfo;
+            import org.junit.jupiter.api.condition.DisabledOnOs;
+            import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
+            import org.junit.jupiter.api.condition.OS;
+            import org.junit.jupiter.api.io.TempDir;
+
+            @DisplayNameGeneration(DisplayNameGenerator.ReplaceUnderscores.class)
+            class CartBehaviourTest {
+
+                Cart cart;
+
+                @BeforeEach
+                void newCart() {
+                    cart = new Cart();
+                }
+
+                @Test
+                void a_new_cart_is_empty() {
+                    assertTrue(cart.isEmpty());
+                }
+
+                @Nested
+                class when_it_has_items {
+
+                    @BeforeEach
+                    void addItems() {           // runs after the outer @BeforeEach
+                        cart.add("Testing Mug", "12.50", 1);
+                        cart.add("Bug Hunter T-Shirt", "20.00", 1);
+                    }
+
+                    @Test
+                    void it_is_not_empty() {
+                        assertFalse(cart.isEmpty());
+                    }
+
+                    @Test
+                    void the_total_adds_up_every_line() {
+                        assertEquals(new BigDecimal("32.50"), cart.total());
+                    }
+                }
+
+                @Test
+                void writes_a_receipt(@TempDir Path dir, TestInfo info) throws IOException {
+                    cart.add("Testing Mug", "12.50", 1);
+                    Path receipt = dir.resolve(info.getTestMethod().orElseThrow().getName() + ".txt");
+
+                    Files.writeString(receipt, "Total: " + cart.total());
+
+                    assertEquals("Total: 12.50", Files.readString(receipt));
+                }
+
+                @Test
+                @DisabledOnOs(value = OS.MAC, disabledReason = "Safari driver setup differs on macOS")
+                void runs_everywhere_except_macOS() {
+                    assertTrue(true);
+                }
+
+                @Test
+                @EnabledIfSystemProperty(named = "env", matches = "staging")
+                void runs_only_when_env_is_staging() {
+                    assertTrue(true);
+                }
+            }
+        - type: code
+          language: text
+          caption: Output of mvn test -Dtest=CartBehaviourTest* (shortened)
+          code: |
+            [INFO] Running com.example.cart.CartBehaviourTest
+            [WARNING] Tests run: 6, Failures: 0, Errors: 0, Skipped: 1, Time elapsed: 0.254 s -- in com.example.cart.CartBehaviourTest
+            [INFO] Tests run: 6, Failures: 0, Errors: 0, Skipped: 1
+        - type: list
+          items:
+            - 'The skipped test is `runs_only_when_env_is_staging`: the system property `env` was not `staging`. Run it with `mvn test -Denv=staging`.'
+            - 'In the IDE and in reports the names appear as "a new cart is empty" and "when it has items > the total adds up every line".'
+            - 'The six tests are four in the outer class and two in the nested class, which Surefire reports under the outer class. The star in `-Dtest=CartBehaviourTest*` makes sure the nested class, whose binary name is `CartBehaviourTest$when_it_has_items`, is selected too.'
+    scenarios:
+      blocks:
+        - type: paragraph
+          text: >-
+            **A suite that passes alone but fails together.** A team stored the logged-in user in a `static` field so
+            "the next test does not have to log in again". Run alone, each test passed; run as a suite in a different
+            order, some tests saw a user from an earlier test. JUnit's fresh instance per test protects **instance**
+            fields, not static ones. The fix was to build the state in `@BeforeEach` (or read-only in `@BeforeAll`) and
+            never mutate statics from tests.
+        - type: paragraph
+          text: >-
+            **Tests that are permanently disabled.** Over a year, a suite collected 40 `@Disabled` tests with no reason.
+            Nobody knew which still mattered. A team rule fixed it: every `@Disabled` has a ticket ID in its reason, and a
+            weekly report lists skipped tests from the Surefire XML.
+    common_mistakes:
+      blocks:
+        - type: list
+          items:
+            - '**Making nested classes `static`.** A `@Nested` class must be a non-static inner class; a static one is treated as a separate top-level test class and does not get the outer `@BeforeEach`.'
+            - '**Overusing `@DisplayName` instead of good method names.** A generator such as `ReplaceUnderscores` or descriptive camelCase names usually reads just as well.'
+            - '**Catching exceptions in a test to "make it pass".** A `try/catch` that swallows the exception hides the failure; use `assertThrows` or let it propagate.'
+            - '**Asserting on `toString()` output** instead of the real values — it breaks whenever formatting changes.'
+    exercises_intermediate:
+      blocks:
+        - type: exercise
+          prompt: Add a nested class `when_an_invalid_quantity_is_added` to `CartBehaviourTest` with one test that checks the cart stays empty after the exception.
+          solution: |
+            ```java
+            @Nested
+            class when_an_invalid_quantity_is_added {
+
+                @Test
+                void the_cart_stays_empty() {
+                    assertThrows(IllegalArgumentException.class, () -> cart.add("Testing Mug", "12.50", 0));
+                    assertTrue(cart.isEmpty());
+                }
+            }
+            ```
+            (Add `import static org.junit.jupiter.api.Assertions.assertThrows;`.)
+        - type: exercise
+          prompt: Rewrite `LifecycleTest` so `@BeforeAll` and `@AfterAll` are instance methods. What else changes in the output?
+          solution: 'Annotate the class with `@TestInstance(TestInstance.Lifecycle.PER_CLASS)` and remove `static`. The constructor line now appears only once, before `@BeforeAll`, because one instance is shared by both tests.'
+    interview_questions:
+      blocks:
+        - type: qa
+          items:
+            - q: Why does JUnit create a new test class instance for each test method?
+              a: >-
+                For isolation: instance fields start fresh for every test, so tests cannot affect each other through
+                shared state and can run in any order or in parallel. `@TestInstance(PER_CLASS)` changes this when a
+                shared instance is intentional.
+            - q: What is the JUnit Platform and why does it matter for test automation?
+              a: >-
+                It is the foundation that launches tests and hosts test engines. Build tools and IDEs integrate once with
+                the Platform, and any engine — Jupiter, Cucumber, a TestNG engine — can run through it. That is how a
+                Cucumber suite and JUnit tests run with the same `mvn test` and appear in the same reports.
+            - q: How do you skip a test only in some environments?
+              a: >-
+                With conditional annotations: `@EnabledIfSystemProperty`, `@EnabledIfEnvironmentVariable`,
+                `@DisabledOnOs`, `@EnabledOnJre`, or with assumptions inside the test (`assumeTrue`), which mark the test
+                as skipped rather than failed.

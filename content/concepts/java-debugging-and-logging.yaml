@@ -1,0 +1,669 @@
+slug: java-debugging-and-logging
+title: Debugging and Logging in Java Test Projects
+summary: Find out why a test fails instead of guessing — reading stack traces, the IntelliJ IDEA debugger (breakpoints, stepping, conditional and exception breakpoints, evaluate expression), debugging Maven test runs, and logging with SLF4J and Logback, including per-test context with MDC and assertions on log output.
+baseDifficulty: beginner
+estMinutes: 55
+technologies: [java]
+techVersionNote: Run on JDK 21.0.3 with Maven 3.9.9, SLF4J 2.0.20, Logback 1.6.8 and JUnit 6.1.3 (release 21).
+provenance:
+  authorKind: ai
+  model: claude-opus-5-5
+  promptVersion: java-core-1
+prerequisites:
+  - { slug: java-exceptions, strength: required }
+  - { slug: java-files-io-and-properties, strength: recommended }
+objectives:
+  beginner:
+    - Read a stack trace and find the line in your own code that failed.
+    - Debug a test in IntelliJ IDEA with breakpoints, step over/into/out and the Variables view.
+    - Explain SLF4J versus Logback and log with levels and {} placeholders.
+    - Configure test logging with logback-test.xml.
+  intermediate:
+    - Use conditional breakpoints, exception breakpoints and evaluate expression to debug flaky and data-driven tests.
+    - Attach the debugger to a Maven test run with maven.surefire.debug.
+    - Add per-test context with MDC, write logs to a file per run and keep secrets out of logs.
+    - Assert on log output with a Logback ListAppender.
+references:
+  - url: https://www.jetbrains.com/help/idea/debugging-code.html
+    title: IntelliJ IDEA — Debug code
+    publisher: JetBrains
+    isOfficial: true
+  - url: https://www.slf4j.org/manual.html
+    title: SLF4J user manual
+    publisher: SLF4J
+    isOfficial: true
+  - url: https://logback.qos.ch/manual/configuration.html
+    title: Logback — Configuration
+    publisher: QOS.ch
+    isOfficial: true
+  - url: https://logback.qos.ch/manual/mdc.html
+    title: Logback — Mapped Diagnostic Context
+    publisher: QOS.ch
+    isOfficial: true
+  - url: https://maven.apache.org/surefire/maven-surefire-plugin/examples/debugging.html
+    title: Surefire — Debugging tests
+    publisher: Apache Maven
+    isOfficial: true
+
+levels:
+  beginner:
+    what_is:
+      blocks:
+        - type: list
+          items:
+            - '**Debugging** means running code under control of a **debugger**: pause at a line (a **breakpoint**), look at every variable, and move forward one step at a time.'
+            - 'A **stack trace** is the list of method calls that were active when an exception happened — the map from the error to the line that caused it.'
+            - '**Logging** means writing timestamped messages about what the code does to the console or a file, with a **level** (ERROR, WARN, INFO, DEBUG, TRACE) so you can choose how much detail to see.'
+            - '**SLF4J** is the logging API your code calls; **Logback** is an implementation that decides where and how messages are written. Libraries log through SLF4J too, so one configuration controls them all.'
+    why_exists:
+      blocks:
+        - type: paragraph
+          text: >-
+            A red test says *that* something is wrong, not *why*. Without a debugger, people add `System.out.println`
+            everywhere, rerun, and guess. With a debugger you pause right before the failing check and see the actual
+            values. On CI there is no debugger — there, good logs are all you have: which test ran, what request was
+            sent, what came back, on which thread. Debugging and logging are how a tester turns "the build is red" into
+            a precise defect report or a quick fix to the test.
+    analogy:
+      blocks:
+        - type: paragraph
+          text: >-
+            The debugger is a pause button and slow-motion replay for your code: you stop the match at any moment and
+            look at every player. Logs are the match report written while the game is played — you cannot pause it
+            afterwards, but if the reporter wrote the right details, you can reconstruct what happened.
+    simple_explanation:
+      blocks:
+        - type: heading
+          text: Reading a stack trace
+        - type: code
+          language: text
+          caption: A typical failure, read from the top
+          code: |
+            java.lang.IllegalArgumentException: quantity must be 1..10 but was 0        <- 1. WHAT happened
+                at com.example.shop.Cart.add(Cart.java:14)                              <- 2. WHERE it was thrown
+                at com.example.shop.CheckoutTest.emptyQuantity(CheckoutTest.java:31)    <- 3. the first line of YOUR test
+                at java.base/java.lang.reflect.Method.invoke(Method.java:580)           <- framework frames: skip them
+                ...
+            Caused by: ...                                                              <- 4. if present, the root cause
+        - type: heading
+          text: The debugger in IntelliJ IDEA
+        - type: table
+          headers: [Action, How, What it does]
+          rows:
+            - ['Set a breakpoint', 'Click the gutter next to a line number', 'Execution pauses before that line runs']
+            - ['Debug a test', 'Right-click the test → Debug, or the bug icon next to the green arrow', 'Runs the test under the debugger']
+            - ['Step Over (F8)', 'Debug tool window', 'Run the current line, stop at the next one']
+            - ['Step Into (F7)', '', 'Go inside the method called on this line']
+            - ['Step Out (Shift+F8)', '', 'Finish the current method and return to the caller']
+            - ['Resume (F9)', '', 'Run until the next breakpoint']
+            - ['Evaluate Expression (Alt+F8)', '', 'Run any Java expression with the current variables, e.g. `cart.items().size()`']
+            - ['Variables / Watches', 'Debug tool window', 'Current values; watches keep an expression visible']
+        - type: callout
+          tone: note
+          text: >-
+            Shortcuts are the IntelliJ IDEA defaults on Windows and Linux; macOS uses different keys. Every action is
+            also a button in the Debug tool window.
+        - type: heading
+          text: SLF4J and Logback
+        - type: code
+          language: java
+          caption: Logging in four lines
+          code: |
+            private static final Logger log = LoggerFactory.getLogger(CheckoutTest.class);
+
+            log.info("Creating order for {} with {} items", user, items.size());   // {} placeholders, no string +
+            log.debug("Request body: {}", body);                                    // only written if DEBUG is enabled
+            log.error("Payment failed for order {}", orderId, exception);           // a Throwable as last argument logs the stack trace
+        - type: table
+          caption: Levels, from most to least severe
+          headers: [Level, Use in test code for]
+          rows:
+            - ['ERROR', 'Something failed that needs attention (rare in tests — failures are reported by JUnit)']
+            - ['WARN', 'Something unexpected but handled: a retry, a fallback, a skipped cleanup']
+            - ['INFO', 'Test steps: "open login page", "create user alice", "POST /orders → 201"']
+            - ['DEBUG', 'Details: request and response bodies, locators, timings']
+            - ['TRACE', 'Very fine-grained internals; usually off']
+    practical_implementation:
+      blocks:
+        - type: code
+          language: xml
+          caption: pom.xml
+          code: |
+            <?xml version="1.0" encoding="UTF-8"?>
+            <project xmlns="http://maven.apache.org/POM/4.0.0"
+                     xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+                     xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
+              <modelVersion>4.0.0</modelVersion>
+              <groupId>com.example</groupId>
+              <artifactId>java-logging</artifactId>
+              <version>1.0-SNAPSHOT</version>
+
+              <properties>
+                <maven.compiler.release>21</maven.compiler.release>
+                <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
+              </properties>
+
+              <dependencies>
+                <!-- The API your code calls -->
+                <dependency>
+                  <groupId>org.slf4j</groupId>
+                  <artifactId>slf4j-api</artifactId>
+                  <version>2.0.20</version>
+                </dependency>
+                <!-- The implementation: only needed when tests run -->
+                <dependency>
+                  <groupId>ch.qos.logback</groupId>
+                  <artifactId>logback-classic</artifactId>
+                  <version>1.6.8</version>
+                  <scope>test</scope>
+                </dependency>
+                <dependency>
+                  <groupId>org.junit.jupiter</groupId>
+                  <artifactId>junit-jupiter</artifactId>
+                  <version>6.1.3</version>
+                  <scope>test</scope>
+                </dependency>
+              </dependencies>
+
+              <build>
+                <plugins>
+                  <plugin>
+                    <groupId>org.apache.maven.plugins</groupId>
+                    <artifactId>maven-compiler-plugin</artifactId>
+                    <version>3.16.0</version>
+                  </plugin>
+                  <plugin>
+                    <groupId>org.apache.maven.plugins</groupId>
+                    <artifactId>maven-surefire-plugin</artifactId>
+                    <version>3.6.1</version>
+                  </plugin>
+                </plugins>
+              </build>
+            </project>
+        - type: code
+          language: xml
+          caption: src/test/resources/logback-test.xml
+          code: |
+            <configuration>
+              <!-- Console: time, level, thread, test name from the MDC, logger, message -->
+              <appender name="CONSOLE" class="ch.qos.logback.core.ConsoleAppender">
+                <encoder>
+                  <pattern>%d{HH:mm:ss.SSS} %-5level [%thread] [%X{test:-no-test}] %logger{0} - %msg%n</pattern>
+                </encoder>
+              </appender>
+
+              <!-- File: everything at DEBUG, kept with the build output for CI to archive -->
+              <appender name="FILE" class="ch.qos.logback.core.FileAppender">
+                <file>target/test-logs/tests.log</file>
+                <append>false</append>
+                <encoder>
+                  <pattern>%d{ISO8601} %-5level [%thread] [%X{test:-no-test}] %logger - %msg%n</pattern>
+                </encoder>
+              </appender>
+
+              <!-- Our code: DEBUG; noisy libraries could be set to WARN here -->
+              <logger name="com.example" level="DEBUG"/>
+
+              <root level="INFO">
+                <appender-ref ref="CONSOLE"/>
+                <appender-ref ref="FILE"/>
+              </root>
+            </configuration>
+        - type: code
+          language: java
+          caption: src/main/java/com/example/logging/OrderClient.java
+          code: |
+            package com.example.logging;
+
+            import java.util.HashMap;
+            import java.util.Map;
+            import org.slf4j.Logger;
+            import org.slf4j.LoggerFactory;
+
+            /** A fake API client that logs what it does, the way a real one in a test framework should. */
+            public class OrderClient {
+
+                private static final Logger log = LoggerFactory.getLogger(OrderClient.class);
+
+                private final Map<String, Integer> stock = new HashMap<>(Map.of("SKU-1", 5, "SKU-2", 0));
+
+                public int placeOrder(String sku, int quantity, String token) {
+                    log.info("POST /orders sku={} quantity={}", sku, quantity);
+                    log.debug("Authorization: Bearer {}", mask(token));
+                    Integer available = stock.get(sku);
+                    if (available == null) {
+                        log.warn("Unknown SKU {}, returning 404", sku);
+                        return 404;
+                    }
+                    if (quantity > available) {
+                        log.warn("Insufficient stock for {}: requested {}, available {}", sku, quantity, available);
+                        return 409;
+                    }
+                    stock.put(sku, available - quantity);
+                    log.info("Order accepted, {} left of {}", available - quantity, sku);
+                    return 201;
+                }
+
+                /** Never log secrets: keep only the last four characters. */
+                static String mask(String secret) {
+                    if (secret == null || secret.length() <= 4) {
+                        return "****";
+                    }
+                    return "****" + secret.substring(secret.length() - 4);
+                }
+            }
+        - type: code
+          language: java
+          caption: src/test/java/com/example/logging/OrderClientTest.java
+          code: |
+            package com.example.logging;
+
+            import static org.junit.jupiter.api.Assertions.assertEquals;
+
+            import org.junit.jupiter.api.AfterEach;
+            import org.junit.jupiter.api.BeforeEach;
+            import org.junit.jupiter.api.Test;
+            import org.junit.jupiter.api.TestInfo;
+            import org.slf4j.Logger;
+            import org.slf4j.LoggerFactory;
+            import org.slf4j.MDC;
+
+            class OrderClientTest {
+
+                private static final Logger log = LoggerFactory.getLogger(OrderClientTest.class);
+
+                private final OrderClient client = new OrderClient();
+
+                @BeforeEach
+                void startTest(TestInfo info) {
+                    MDC.put("test", info.getTestMethod().orElseThrow().getName());   // shown as %X{test} in every line
+                    log.info("=== start ===");
+                }
+
+                @AfterEach
+                void endTest() {
+                    log.info("=== end ===");
+                    MDC.remove("test");
+                }
+
+                @Test
+                void ordersInStockAreAccepted() {
+                    assertEquals(201, client.placeOrder("SKU-1", 2, "eyJhbGciOi.secret-token-9f3a"));
+                }
+
+                @Test
+                void ordersAboveStockAreRejected() {
+                    assertEquals(409, client.placeOrder("SKU-2", 1, "eyJhbGciOi.secret-token-9f3a"));
+                }
+
+                @Test
+                void secretsAreMasked() {
+                    assertEquals("****9f3a", OrderClient.mask("eyJhbGciOi.secret-token-9f3a"));
+                    assertEquals("****", OrderClient.mask("abc"));
+                }
+            }
+        - type: code
+          language: text
+          caption: Console output of mvn test (the lines of one test)
+          code: |
+            12:04:37.434 INFO  [main] [ordersInStockAreAccepted] OrderClientTest - === start ===
+            12:04:37.435 INFO  [main] [ordersInStockAreAccepted] OrderClient - POST /orders sku=SKU-1 quantity=2
+            12:04:37.437 DEBUG [main] [ordersInStockAreAccepted] OrderClient - Authorization: Bearer ****9f3a
+            12:04:37.439 INFO  [main] [ordersInStockAreAccepted] OrderClient - Order accepted, 3 left of SKU-1
+            12:04:37.441 INFO  [main] [ordersInStockAreAccepted] OrderClientTest - === end ===
+        - type: list
+          items:
+            - '`logback-test.xml` in `src/test/resources` is picked up automatically during tests, and wins over a `logback.xml`.'
+            - '`%X{test:-no-test}` prints the MDC value "test", or "no-test" when it is not set.'
+            - 'The client logs at DEBUG, and DEBUG is visible because `com.example` is set to DEBUG; the root logger (all libraries) stays at INFO.'
+            - 'The token is masked before it is logged — logs from CI are often readable by many people.'
+            - 'The FILE appender writes `target/test-logs/tests.log`; archive it in CI next to the Surefire reports.'
+    common_mistakes:
+      blocks:
+        - type: list
+          items:
+            - '**Reading only the last line of a stack trace.** Start at the top (what), then find the first frame from your own package (where), then the last "Caused by" (why).'
+            - '**`System.out.println` instead of a logger.** No levels, no timestamps, no thread names, and it cannot be switched off.'
+            - '**String concatenation in log calls** (`log.debug("body " + body)`). The string is built even when DEBUG is off; use `{}`.'
+            - '**`log.error("failed: " + e.getMessage())`** — the stack trace is lost. Pass the exception as the last argument.'
+            - '**Several SLF4J implementations on the classpath** (Logback plus slf4j-simple, for example). SLF4J warns and picks one; keep exactly one.'
+            - '**Logging passwords, tokens or personal data.** Mask them.'
+            - '**Leaving breakpoints with "suspend all"** in shared run configurations — the next person''s run seems to hang.'
+    exercises_beginner:
+      blocks:
+        - type: exercise
+          prompt: 'In this trace, which line do you open first and why? IllegalStateException: expected success but got 404 / at com.example.api.ApiResponse.bodyOrThrow(ApiResponse.java:31) / at com.example.tests.BookTest.readsBook(BookTest.java:22) / at java.base/java.lang.reflect.Method.invoke(...)'
+          solution: >-
+            `BookTest.java:22` — the first frame in your test code. `ApiResponse.java:31` only shows where the helper
+            threw; the test line shows which request returned 404. Then check whether the test data (does the book exist?)
+            or the API is wrong.
+        - type: exercise
+          prompt: Add logging to the OrderClient for an invalid quantity (zero or negative) that returns 400, at the right level and with the values in the message.
+          solution: |
+            ```java
+            if (quantity < 1) {
+                log.warn("Invalid quantity {} for {}, returning 400", quantity, sku);
+                return 400;
+            }
+            ```
+            WARN fits: the client handled it, but it is unusual. Put the check before the stock lookup.
+        - type: exercise
+          prompt: Change logback-test.xml so that only WARN and ERROR from com.example reach the console, while the file still gets DEBUG. Hint — appenders can have filters.
+          solution: |
+            ```xml
+            <appender name="CONSOLE" class="ch.qos.logback.core.ConsoleAppender">
+              <filter class="ch.qos.logback.classic.filter.ThresholdFilter">
+                <level>WARN</level>
+              </filter>
+              <encoder>
+                <pattern>%d{HH:mm:ss.SSS} %-5level [%thread] [%X{test:-no-test}] %logger{0} - %msg%n</pattern>
+              </encoder>
+            </appender>
+            ```
+            The logger level (DEBUG) decides what is created; the ThresholdFilter on one appender decides what that appender writes.
+    interview_questions:
+      blocks:
+        - type: qa
+          items:
+            - q: How do you debug a failing automated test?
+              a: >-
+                Read the failure and stack trace, find the first line in test code, reproduce locally, run the single test
+                in debug mode with a breakpoint before the failing step, inspect values (and the browser or response at
+                that moment), and form a hypothesis. For CI-only failures, use logs, screenshots and reports; add logging
+                where information was missing.
+            - q: What is the difference between SLF4J and Logback?
+              a: >-
+                SLF4J is a logging facade — an API with no output of its own. Logback (or Log4j 2 via a binding) is the
+                implementation that formats and writes the messages. Code depends only on SLF4J, so the implementation
+                can be swapped or configured without code changes.
+            - q: Why use {} placeholders instead of string concatenation in log statements?
+              a: >-
+                The message is only formatted if the level is enabled, which avoids wasted work, and the code is easier to
+                read. A Throwable as the last argument is logged with its stack trace.
+            - q: What is the difference between Step Over and Step Into?
+              a: >-
+                Step Over runs the current line completely, including any methods it calls, and stops at the next line.
+                Step Into enters the method called on the current line so you can follow it line by line.
+    topic_assessment:
+      blocks:
+        - type: qa
+          items:
+            - q: Which file configures Logback for tests, and where does it go?
+              a: '`logback-test.xml` in `src/test/resources`.'
+            - q: Which log level would you use for full request and response bodies?
+              a: DEBUG.
+            - q: In a stack trace, what does "Caused by" show?
+              a: The original exception that was wrapped — usually the root cause.
+  intermediate:
+    internals:
+      blocks:
+        - type: heading
+          text: Debugger features for test problems
+        - type: list
+          items:
+            - '**Conditional breakpoint:** right-click a breakpoint and enter a condition such as `username.equals("carol")`. Essential in loops and parameterized tests — the debugger stops only for the interesting row.'
+            - '**Exception breakpoint:** Run → View Breakpoints → + → Java Exception Breakpoints, for example `NoSuchElementException`. The debugger stops where it is thrown, even if something catches it later.'
+            - '**Logging breakpoint:** uncheck "Suspend" and enable "Evaluate and log" — prints a value without stopping and without changing the code.'
+            - '**Evaluate Expression:** run code at the paused moment — check `driver.getCurrentUrl()`, call `driver.findElements(...)` to test a locator, or `mapper.writeValueAsString(body)` to see a payload.'
+            - '**Drop Frame / Reset Frame:** go back to the start of the current method and run it again after changing a value.'
+            - '**Timing changes behaviour:** a paused test gives the page time to load, so a flaky wait problem may disappear under the debugger. Use logging or a logging breakpoint for timing bugs.'
+        - type: heading
+          text: Debugging a Maven test run
+        - type: code
+          language: bash
+          caption: Attach the IDE to a test run started by Maven
+          code: |
+            mvn test -Dtest=OrderClientTest -Dmaven.surefire.debug
+            # Surefire prints: Listening for transport dt_socket at address: 5005
+            # The JVM waits. In IntelliJ: Run -> Attach to Process (or a "Remote JVM Debug" configuration on port 5005).
+        - type: paragraph
+          text: >-
+            This is useful when a test behaves differently under Maven than in the IDE — different JDK, system
+            properties, profiles or classpath. The same JDWP agent options can be used to debug a test JVM inside a
+            Docker container or on a CI agent (with the port forwarded).
+        - type: heading
+          text: MDC and parallel tests
+        - type: paragraph
+          text: >-
+            The **MDC** (Mapped Diagnostic Context) is a per-thread map whose values are added to every log line by the
+            pattern (`%X{key}`). Put the test name (and perhaps browser or user) into it at the start of each test, and
+            remove it at the end. In parallel runs, lines from different tests interleave; the MDC column lets you filter
+            the log for one test. Because the MDC is thread-based, values do not automatically flow into threads your test
+            starts — copy them with `MDC.getCopyOfContextMap()` if needed.
+    practical_implementation:
+      blocks:
+        - type: paragraph
+          text: >-
+            A JUnit extension puts the test name into the MDC for every test and logs failures, so test classes stay
+            clean. A second test captures log events with Logback's `ListAppender` to assert on what was logged — for
+            example "no secret ever appears in the log" or "a retry was logged as WARN".
+        - type: code
+          language: java
+          caption: src/test/java/com/example/logging/LoggingExtension.java
+          code: |
+            package com.example.logging;
+
+            import java.util.Optional;
+            import org.junit.jupiter.api.extension.BeforeEachCallback;
+            import org.junit.jupiter.api.extension.ExtensionContext;
+            import org.junit.jupiter.api.extension.TestWatcher;
+            import org.slf4j.Logger;
+            import org.slf4j.LoggerFactory;
+            import org.slf4j.MDC;
+
+            /** Adds the test name to the MDC and logs the result of every test. */
+            public class LoggingExtension implements BeforeEachCallback, TestWatcher {
+
+                private static final Logger log = LoggerFactory.getLogger("test-lifecycle");
+
+                @Override
+                public void beforeEach(ExtensionContext context) {
+                    MDC.put("test", context.getRequiredTestClass().getSimpleName() + "." + context.getRequiredTestMethod().getName());
+                    log.info("START");
+                }
+
+                // Exactly one of the TestWatcher methods is called per test, after it has finished.
+                @Override
+                public void testFailed(ExtensionContext context, Throwable cause) {
+                    log.error("FAILED", cause);   // full stack trace goes to the log file
+                    MDC.remove("test");
+                }
+
+                @Override
+                public void testSuccessful(ExtensionContext context) {
+                    log.info("PASSED");
+                    MDC.remove("test");
+                }
+
+                @Override
+                public void testAborted(ExtensionContext context, Throwable cause) {
+                    log.warn("ABORTED: {}", cause.getMessage());
+                    MDC.remove("test");
+                }
+
+                @Override
+                public void testDisabled(ExtensionContext context, Optional<String> reason) {
+                    log.info("DISABLED: {}", reason.orElse("no reason"));   // beforeEach did not run for it
+                }
+            }
+        - type: code
+          language: java
+          caption: src/test/java/com/example/logging/LogCaptureTest.java
+          code: |
+            package com.example.logging;
+
+            import static org.junit.jupiter.api.Assertions.assertEquals;
+            import static org.junit.jupiter.api.Assertions.assertTrue;
+
+            import ch.qos.logback.classic.Level;
+            import ch.qos.logback.classic.Logger;
+            import ch.qos.logback.classic.spi.ILoggingEvent;
+            import ch.qos.logback.core.read.ListAppender;
+            import java.util.List;
+            import org.junit.jupiter.api.AfterEach;
+            import org.junit.jupiter.api.BeforeEach;
+            import org.junit.jupiter.api.Test;
+            import org.junit.jupiter.api.extension.ExtendWith;
+            import org.slf4j.LoggerFactory;
+
+            @ExtendWith(LoggingExtension.class)
+            class LogCaptureTest {
+
+                private final Logger clientLogger = (Logger) LoggerFactory.getLogger(OrderClient.class);  // Logback's Logger
+                private final ListAppender<ILoggingEvent> captured = new ListAppender<>();
+
+                @BeforeEach
+                void captureLogs() {
+                    captured.start();
+                    clientLogger.addAppender(captured);
+                }
+
+                @AfterEach
+                void stopCapturing() {
+                    clientLogger.detachAppender(captured);
+                }
+
+                @Test
+                void insufficientStockIsLoggedAsWarning() {
+                    new OrderClient().placeOrder("SKU-2", 3, "token-abcd1234");
+
+                    List<ILoggingEvent> warnings = captured.list.stream()
+                        .filter(event -> event.getLevel() == Level.WARN)
+                        .toList();
+                    assertEquals(1, warnings.size());
+                    assertEquals("Insufficient stock for SKU-2: requested 3, available 0", warnings.get(0).getFormattedMessage());
+                }
+
+                @Test
+                void tokensNeverAppearInTheLog() {
+                    String token = "eyJhbGciOi.secret-token-9f3a";
+                    new OrderClient().placeOrder("SKU-1", 1, token);
+
+                    assertEquals(3, captured.list.size());   // INFO request, DEBUG authorization, INFO accepted
+                    assertTrue(captured.list.stream().noneMatch(event -> event.getFormattedMessage().contains(token)));
+                    assertTrue(captured.list.stream().anyMatch(event -> event.getFormattedMessage().endsWith("****9f3a")));
+                }
+
+                @Test
+                void mdcValueIsOnEveryEvent() {
+                    new OrderClient().placeOrder("SKU-9", 1, "x");
+                    for (ILoggingEvent event : captured.list) {
+                        assertEquals("LogCaptureTest.mdcValueIsOnEveryEvent", event.getMDCPropertyMap().get("test"));
+                    }
+                }
+            }
+        - type: code
+          language: text
+          caption: mvn test (summary)
+          code: |
+            12:04:37.253 INFO  [main] [LogCaptureTest.insufficientStockIsLoggedAsWarning] test-lifecycle - START
+            12:04:37.321 INFO  [main] [LogCaptureTest.insufficientStockIsLoggedAsWarning] test-lifecycle - PASSED
+            ...
+            [INFO] Tests run: 3, Failures: 0, Errors: 0, Skipped: 0 -- in com.example.logging.LogCaptureTest
+            [INFO] Tests run: 3, Failures: 0, Errors: 0, Skipped: 0 -- in com.example.logging.OrderClientTest
+            [INFO] Tests run: 6, Failures: 0, Errors: 0, Skipped: 0
+            [INFO] BUILD SUCCESS
+        - type: list
+          items:
+            - '`LoggerFactory.getLogger` returns the SLF4J interface; casting to `ch.qos.logback.classic.Logger` gives access to Logback-specific methods such as `addAppender`. That is why logback-classic must be on the test classpath.'
+            - '`ListAppender` keeps events in memory (`captured.list`); `getFormattedMessage()` returns the message with the `{}` filled in.'
+            - 'Each event carries a copy of the MDC at the time it was logged (`getMDCPropertyMap()`), which is how the pattern can print it later.'
+            - '`TestWatcher` gives the extension the test result, so failures are logged with their stack trace into the same file as the test''s steps.'
+    scenarios:
+      blocks:
+        - type: paragraph
+          text: >-
+            **The test that passed under the debugger.** A checkout test failed one run in five on CI but never while
+            debugging. Pausing at a breakpoint gave the page time to finish an AJAX call, hiding a missing wait. The team
+            switched to a logging breakpoint that printed the element state without suspending, saw the stale value, and
+            added an explicit wait for the total to update.
+        - type: paragraph
+          text: >-
+            **Finding the 37th row.** A data-driven test with 200 CSV rows failed for one user. Instead of stepping
+            through 36 passing rows, a conditional breakpoint `username.equals("carol.o'neil")` stopped exactly on the
+            failing case: the apostrophe broke a hand-built JSON string. Switching to Jackson for the payload fixed it.
+        - type: paragraph
+          text: >-
+            **Untangling a parallel run.** A nightly run with 8 threads produced one mixed log. With the test name in the
+            MDC and the thread name in the pattern, `grep "CheckoutTest.payWithCard" tests.log` gave the complete story of
+            one failing test, including the request that returned 500.
+        - type: paragraph
+          text: >-
+            **A token in the build log.** A security review found bearer tokens in CI logs because the HTTP client logged
+            all headers at DEBUG. The team masked the Authorization header in their logging filter and added a
+            log-capture test like `tokensNeverAppearInTheLog` so it cannot come back.
+    common_mistakes:
+      blocks:
+        - type: list
+          items:
+            - '**Forgetting `MDC.remove`/`MDC.clear`** — with thread pools, the next test inherits the previous test''s name.'
+            - '**DEBUG logging for every library in CI** — gigabytes of logs that nobody can read. Keep the root at INFO or WARN and raise only your packages.'
+            - '**Capturing logs with a shared appender in parallel tests** without filtering by thread or MDC — tests see each other''s events.'
+            - '**Committing code with temporary `System.out.println` debugging.** Remove it or turn it into proper DEBUG logging.'
+            - '**Debugging only in the IDE when the failure is CI-only.** Compare JDK, environment variables, timezone, locale and parallelism first, or attach with `-Dmaven.surefire.debug`.'
+    exercises_intermediate:
+      blocks:
+        - type: exercise
+          prompt: Extend LoggingExtension so the browser name from the system property "browser" (default "chrome") is also put into the MDC, and add it to the console pattern.
+          solution: |
+            ```java
+            @Override
+            public void beforeEach(ExtensionContext context) {
+                MDC.put("test", context.getRequiredTestClass().getSimpleName() + "." + context.getRequiredTestMethod().getName());
+                MDC.put("browser", System.getProperty("browser", "chrome"));
+                log.info("START");
+            }
+            ```
+            ```xml
+            <pattern>%d{HH:mm:ss.SSS} %-5level [%thread] [%X{test:-no-test}] [%X{browser:-}] %logger{0} - %msg%n</pattern>
+            ```
+        - type: exercise
+          prompt: Write a log-capture test that fails if OrderClient logs anything at ERROR level while placing five valid orders.
+          solution: |
+            ```java
+            @Test
+            void validOrdersLogNoErrors() {
+                OrderClient client = new OrderClient();
+                for (int i = 0; i < 5; i++) {
+                    client.placeOrder("SKU-1", 1, "token-" + i);
+                }
+                List<String> errors = captured.list.stream()
+                    .filter(e -> e.getLevel().isGreaterOrEqual(Level.ERROR))
+                    .map(ILoggingEvent::getFormattedMessage)
+                    .toList();
+                assertTrue(errors.isEmpty(), "unexpected errors: " + errors);
+            }
+            ```
+            SKU-1 has five items in stock, so all five orders succeed; a sixth would log a WARN (not an ERROR) for insufficient stock.
+        - type: exercise
+          prompt: A test passes in IntelliJ and fails under mvn test with a different date format in an assertion. List three things you check, and how you would debug the Maven run.
+          solution: >-
+            Check the JDK (`mvn -version` vs the IDE project SDK), the default locale and timezone (`user.language`,
+            `user.timezone`, CI agent settings), and system properties or profiles set in the POM's Surefire
+            configuration. Then run `mvn test -Dtest=TheTest -Dmaven.surefire.debug`, attach the IDE on port 5005, and
+            inspect `Locale.getDefault()` and the formatter at a breakpoint. Fix the test by formatting with an explicit
+            Locale/zone.
+    interview_questions:
+      blocks:
+        - type: qa
+          items:
+            - q: What is MDC and how does it help in parallel test runs?
+              a: >-
+                The Mapped Diagnostic Context is a per-thread key–value map that the logging pattern adds to every line.
+                Putting the test name (and browser, user) in it at test start makes interleaved logs from parallel tests
+                filterable per test. It must be cleared at the end of each test.
+            - q: How can you assert that something was logged?
+              a: >-
+                Attach an in-memory appender (Logback's ListAppender) to the logger in setup, run the code, then assert on
+                the captured events' level and formatted message; detach it in teardown. Libraries such as LogCaptor wrap
+                this.
+            - q: What are conditional and exception breakpoints?
+              a: >-
+                A conditional breakpoint suspends only when a boolean expression is true — useful in loops and
+                data-driven tests. An exception breakpoint suspends where a chosen exception type is thrown, even if it is
+                caught later.
+            - q: How do you debug a test that only fails on CI?
+              a: >-
+                Collect evidence first: logs with test context, screenshots, HTTP traces, Surefire reports. Compare the
+                environment (JDK, OS, locale, timezone, parallelism, data). Reproduce with the same settings locally or in
+                the same container; if needed, attach a remote debugger to the CI JVM via the JDWP port.

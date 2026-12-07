@@ -1,0 +1,635 @@
+slug: sql-for-testers-basics
+title: SQL Basics for Testers
+summary: Read and change data in a relational database with SQL — SELECT, WHERE, ORDER BY, LIMIT, NULL handling, INSERT, UPDATE and DELETE, and the constraints that protect data — practised on a small shop database in PostgreSQL.
+baseDifficulty: beginner
+estMinutes: 50
+technologies: [sql]
+techVersionNote: All queries were run on PostgreSQL 18.7 (Docker image postgres:18) with psql.
+provenance:
+  authorKind: ai
+  model: claude-opus-5-5
+  promptVersion: batch10-1
+prerequisites:
+  - { slug: software-testing-fundamentals, strength: recommended }
+  - { slug: docker-for-testers, strength: recommended }
+objectives:
+  beginner:
+    - Start a PostgreSQL database in Docker and load a practice schema.
+    - Read rows with SELECT, filter them with WHERE, sort with ORDER BY and limit them with LIMIT.
+    - Handle NULL correctly with IS NULL and COALESCE.
+    - Insert, update and delete rows safely, and use a transaction to undo changes.
+    - Explain what PRIMARY KEY, UNIQUE, NOT NULL, CHECK and FOREIGN KEY constraints protect.
+  intermediate:
+    - Read a constraint error message and turn it into a precise bug report.
+    - Explain why identity values have gaps and why tests must not hard-code generated IDs.
+    - Write negative tests that prove the database rejects bad data.
+references:
+  - url: https://www.postgresql.org/docs/18/tutorial-sql.html
+    title: The SQL Language (tutorial)
+    publisher: PostgreSQL documentation
+    isOfficial: true
+  - url: https://www.postgresql.org/docs/18/queries.html
+    title: Queries
+    publisher: PostgreSQL documentation
+    isOfficial: true
+  - url: https://www.postgresql.org/docs/18/ddl-constraints.html
+    title: Constraints
+    publisher: PostgreSQL documentation
+    isOfficial: true
+  - url: https://www.postgresql.org/docs/18/functions-comparison.html
+    title: Comparison functions and operators (NULL handling)
+    publisher: PostgreSQL documentation
+    isOfficial: true
+  - url: https://hub.docker.com/_/postgres
+    title: postgres — Docker Official Image
+    publisher: Docker Hub
+    isOfficial: true
+
+levels:
+  beginner:
+    what_is:
+      blocks:
+        - type: paragraph
+          text: >-
+            **SQL** (Structured Query Language) is the language you use to talk to a **relational database** such as
+            PostgreSQL, MySQL, SQL Server or Oracle. The database stores data in **tables**: each table has fixed
+            **columns** (for example `email`, `country`) and any number of **rows** (one per customer, order, product).
+        - type: paragraph
+          text: >-
+            Testers mostly use four statements: **SELECT** to read data, **INSERT** to add rows, **UPDATE** to change
+            rows and **DELETE** to remove rows. Tables also carry **constraints** — rules such as "email must be
+            unique" — that the database enforces on every change.
+        - type: table
+          headers: [Statement, What it does, Typical testing use]
+          rows:
+            - ['SELECT', 'Reads rows', 'Check that the app saved what it said it saved']
+            - ['INSERT', 'Adds rows', 'Create test data quickly']
+            - ['UPDATE', 'Changes rows', 'Put a record into a state that is hard to reach through the UI']
+            - ['DELETE', 'Removes rows', 'Clean up test data after a run']
+    why_exists:
+      blocks:
+        - type: paragraph
+          text: >-
+            The user interface and the API only show what the application chooses to show. The database holds the
+            truth: whether the order really has three items, whether the password is stored hashed, whether a
+            cancelled order released its stock. A tester who can write SQL can confirm these facts directly, prepare
+            test data in seconds, and give developers a bug report with the exact row that is wrong.
+    analogy:
+      blocks:
+        - type: paragraph
+          text: >-
+            Think of a database as a set of very strict spreadsheets. Each sheet (table) has fixed column headings,
+            and each column only accepts one kind of value. SQL is how you ask the spreadsheet questions — "show me
+            all customers from India, sorted by name" — instead of scrolling and filtering by hand. Constraints are
+            the sheet refusing to accept a row that breaks the rules, like a second customer with the same email.
+    simple_explanation:
+      blocks:
+        - type: heading
+          text: Start a practice database
+        - type: paragraph
+          text: >-
+            Run PostgreSQL 18 in Docker. The container listens on port 5432 inside; `-p 5544:5432` makes it reachable
+            on port 5544 of your computer, so it does not clash with any PostgreSQL you may already have.
+        - type: code
+          language: bash
+          caption: Start PostgreSQL 18 and open psql inside the container
+          code: |
+            docker run -d --name shop-db -e POSTGRES_USER=shop -e POSTGRES_PASSWORD=shop-pass \
+              -e POSTGRES_DB=shop -p 5544:5432 postgres:18
+
+            # load the practice data (file below), then open an interactive prompt
+            docker exec -i shop-db psql -U shop -d shop < shop-setup.sql
+            docker exec -it shop-db psql -U shop -d shop
+        - type: paragraph
+          text: >-
+            The practice schema is a tiny online shop: customers place orders, orders have items, items point to
+            products, and payments come from an outside payment provider. Two rows are wrong **on purpose** (a
+            double payment and a payment for an order that does not exist) — you will find them in the next lessons.
+        - type: code
+          language: sql
+          caption: shop-setup.sql
+          code: |
+            -- shop-setup.sql : a tiny online shop for practising SQL
+            DROP TABLE IF EXISTS payments, order_items, orders, products, customers;
+
+            CREATE TABLE customers (
+              id         INT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+              email      TEXT NOT NULL UNIQUE,
+              full_name  TEXT NOT NULL,
+              country    CHAR(2) NOT NULL,
+              phone      TEXT,                                   -- optional, may be NULL
+              created_at DATE NOT NULL DEFAULT CURRENT_DATE
+            );
+
+            CREATE TABLE products (
+              id    INT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+              sku   TEXT NOT NULL UNIQUE,
+              name  TEXT NOT NULL,
+              price NUMERIC(10,2) NOT NULL CHECK (price > 0),
+              stock INT NOT NULL DEFAULT 0 CHECK (stock >= 0)
+            );
+
+            CREATE TABLE orders (
+              id          INT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+              customer_id INT NOT NULL REFERENCES customers(id),
+              status      TEXT NOT NULL CHECK (status IN ('NEW', 'PAID', 'SHIPPED', 'CANCELLED')),
+              ordered_at  DATE NOT NULL
+            );
+
+            CREATE TABLE order_items (
+              order_id   INT NOT NULL REFERENCES orders(id) ON DELETE CASCADE,
+              product_id INT NOT NULL REFERENCES products(id),
+              quantity   INT NOT NULL CHECK (quantity > 0),
+              unit_price NUMERIC(10,2) NOT NULL,
+              PRIMARY KEY (order_id, product_id)
+            );
+
+            -- Loaded from the payment provider's export: no foreign key on purpose
+            CREATE TABLE payments (
+              id       INT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+              order_id INT NOT NULL,
+              amount   NUMERIC(10,2) NOT NULL,
+              paid_at  DATE NOT NULL
+            );
+
+            INSERT INTO customers (email, full_name, country, phone, created_at) VALUES
+              ('asha@example.com', 'Asha Rao',    'IN', '+91 98000 11111', '2026-01-10'),
+              ('ben@example.com',  'Ben Carter',  'GB', NULL,              '2026-02-03'),
+              ('chen@example.com', 'Chen Li',     'SG', '+65 8000 2222',   '2026-02-20'),
+              ('dana@example.com', 'Dana Novak',  'DE', NULL,              '2026-03-15'),
+              ('eli@example.com',  'Eli Haddad',  'IN', '+91 98000 33333', '2026-04-01');
+
+            INSERT INTO products (sku, name, price, stock) VALUES
+              ('BK-001', 'Clean Test Code',  29.99,  40),
+              ('BK-002', 'SQL Pocket Guide', 19.50,  12),
+              ('MG-001', 'Coffee Mug',        8.00,   0),
+              ('PN-001', 'Gel Pen (3 pack)',  4.25, 150),
+              ('NB-001', 'Grid Notebook',     6.75,  60);
+
+            INSERT INTO orders (customer_id, status, ordered_at) VALUES
+              (1, 'PAID',      '2026-04-02'),
+              (1, 'SHIPPED',   '2026-04-10'),
+              (2, 'NEW',       '2026-04-11'),
+              (3, 'CANCELLED', '2026-04-12'),
+              (3, 'PAID',      '2026-04-15'),
+              (4, 'NEW',       '2026-04-20');   -- order 6 has no items yet
+
+            INSERT INTO order_items (order_id, product_id, quantity, unit_price) VALUES
+              (1, 1, 1, 29.99), (1, 4, 2, 4.25),
+              (2, 2, 1, 19.50),
+              (3, 5, 3, 6.75),  (3, 1, 1, 29.99),
+              (4, 3, 2, 8.00),
+              (5, 2, 2, 19.50), (5, 4, 1, 4.25);
+
+            INSERT INTO payments (order_id, amount, paid_at) VALUES
+              (1,  38.49, '2026-04-02'),
+              (2,  19.50, '2026-04-10'),
+              (5,  43.25, '2026-04-15'),
+              (5,  43.25, '2026-04-15'),   -- charged twice!
+              (99, 10.00, '2026-04-16');   -- order 99 does not exist
+        - type: callout
+          tone: tip
+          text: >-
+            SQL keywords are not case-sensitive — `select` works as well as `SELECT`. Writing keywords in capitals is
+            only a convention that makes queries easier to read. Text values in quotes **are** case-sensitive.
+    practical_implementation:
+      blocks:
+        - type: heading
+          text: Reading rows — SELECT, WHERE, ORDER BY, LIMIT
+        - type: paragraph
+          text: >-
+            Every query below was run against the shop database; the output under each query is the real psql
+            output, shown as comments.
+        - type: code
+          language: sql
+          caption: Choose columns with SELECT
+          code: |
+            SELECT id, full_name, country FROM customers;
+            --  id | full_name  | country
+            -- ----+------------+---------
+            --   1 | Asha Rao   | IN
+            --   2 | Ben Carter | GB
+            --   3 | Chen Li    | SG
+            --   4 | Dana Novak | DE
+            --   5 | Eli Haddad | IN
+            -- (5 rows)
+        - type: code
+          language: sql
+          caption: Filter with WHERE, sort with ORDER BY
+          code: |
+            SELECT name, price FROM products WHERE price < 10 ORDER BY price DESC;
+            --        name       | price
+            -- ------------------+-------
+            --  Coffee Mug       |  8.00
+            --  Grid Notebook    |  6.75
+            --  Gel Pen (3 pack) |  4.25
+            -- (3 rows)
+
+            SELECT id, status, ordered_at FROM orders
+            WHERE status IN ('NEW', 'PAID') AND ordered_at >= '2026-04-11'
+            ORDER BY ordered_at;
+            --  id | status | ordered_at
+            -- ----+--------+------------
+            --   3 | NEW    | 2026-04-11
+            --   5 | PAID   | 2026-04-15
+            --   6 | NEW    | 2026-04-20
+            -- (3 rows)
+        - type: code
+          language: sql
+          caption: The two most expensive products with LIMIT
+          code: |
+            SELECT name, price FROM products ORDER BY price DESC LIMIT 2;
+            --        name       | price
+            -- ------------------+-------
+            --  Clean Test Code  | 29.99
+            --  SQL Pocket Guide | 19.50
+            -- (2 rows)
+        - type: callout
+          tone: warning
+          text: >-
+            Without ORDER BY, the database may return rows in any order, and the order can change between runs. A
+            test that reads "the first row" must always sort, and `LIMIT` without `ORDER BY` gives an unpredictable
+            row.
+        - type: code
+          language: sql
+          caption: Pattern matching, ranges and unique values
+          code: |
+            -- LIKE is case-sensitive, ILIKE ignores case (PostgreSQL); % means "any characters"
+            SELECT email FROM customers WHERE email LIKE '%@example.com' AND full_name ILIKE 'a%';
+            --       email
+            -- ------------------
+            --  asha@example.com
+            -- (1 row)
+
+            -- BETWEEN includes both ends: 5 <= price <= 20
+            SELECT name FROM products WHERE price BETWEEN 5 AND 20 ORDER BY name;
+            --        name
+            -- ------------------
+            --  Coffee Mug
+            --  Grid Notebook
+            --  SQL Pocket Guide
+            -- (3 rows)
+
+            SELECT DISTINCT country FROM customers ORDER BY country;
+            --  country
+            -- ---------
+            --  DE
+            --  GB
+            --  IN
+            --  SG
+            -- (4 rows)
+        - type: heading
+          text: NULL means "unknown", not empty
+        - type: paragraph
+          text: >-
+            `NULL` is the absence of a value. Any comparison with NULL — even `NULL = NULL` — gives *unknown*, which
+            WHERE treats as false. That is why `phone = NULL` finds nothing. Use `IS NULL` / `IS NOT NULL`, and
+            `COALESCE(value, fallback)` to show a default. (In psql, `\pset null '(null)'` makes NULLs visible.)
+        - type: code
+          language: sql
+          caption: The classic NULL trap and the correct queries
+          code: |
+            SELECT full_name, phone FROM customers WHERE phone = NULL;
+            --  full_name | phone
+            -- -----------+-------
+            -- (0 rows)
+
+            SELECT full_name, phone FROM customers WHERE phone IS NULL;
+            --  full_name  | phone
+            -- ------------+--------
+            --  Ben Carter | (null)
+            --  Dana Novak | (null)
+            -- (2 rows)
+
+            SELECT full_name, COALESCE(phone, 'no phone') AS phone FROM customers ORDER BY full_name;
+            --  full_name  |      phone
+            -- ------------+-----------------
+            --  Asha Rao   | +91 98000 11111
+            --  Ben Carter | no phone
+            --  Chen Li    | +65 8000 2222
+            --  Dana Novak | no phone
+            --  Eli Haddad | +91 98000 33333
+            -- (5 rows)
+        - type: heading
+          text: Changing rows — INSERT, UPDATE, DELETE
+        - type: paragraph
+          text: >-
+            Columns you leave out get their DEFAULT (here `created_at` becomes today) or NULL. PostgreSQL's
+            `RETURNING` clause shows the row after the change, which is handy in tests because you get the generated
+            id without a second query.
+        - type: code
+          language: sql
+          caption: Insert, update and delete with RETURNING
+          code: |
+            INSERT INTO customers (email, full_name, country)
+            VALUES ('fay@example.com', 'Fay Moreau', 'FR')
+            RETURNING id, created_at = CURRENT_DATE AS created_today;
+            --  id | created_today
+            -- ----+---------------
+            --   6 | t
+            -- (1 row)
+            -- INSERT 0 1
+
+            UPDATE products SET stock = stock + 10 WHERE sku = 'MG-001' RETURNING sku, stock;
+            --   sku   | stock
+            -- --------+-------
+            --  MG-001 |    10
+            -- (1 row)
+            -- UPDATE 1
+
+            DELETE FROM customers WHERE email = 'fay@example.com';
+            -- DELETE 1
+        - type: callout
+          tone: danger
+          text: >-
+            An UPDATE or DELETE **without WHERE** changes every row in the table. Before running one, run the same
+            WHERE as a SELECT and check the row count; the command tag (`UPDATE 1`, `DELETE 1`) tells you how many
+            rows were affected.
+        - type: heading
+          text: Undo with a transaction
+        - type: paragraph
+          text: >-
+            `BEGIN` starts a transaction. Changes inside it are visible to you, but nobody else sees them until
+            `COMMIT`; `ROLLBACK` throws them away. This is a safe way to try a destructive statement.
+        - type: code
+          language: sql
+          caption: Delete inside a transaction, then roll back
+          code: |
+            BEGIN;
+            DELETE FROM order_items WHERE order_id = 3;
+            -- DELETE 2
+            SELECT count(*) FROM order_items WHERE order_id = 3;
+            --  count
+            -- -------
+            --      0
+            ROLLBACK;
+            SELECT count(*) FROM order_items WHERE order_id = 3;
+            --  count
+            -- -------
+            --      2
+        - type: heading
+          text: Constraints — the database says no
+        - type: paragraph
+          text: >-
+            Each statement below breaks one rule from `shop-setup.sql`. The database rejects it and the error names
+            the constraint — exactly what you want to see in a negative test. (These ran one after another after the
+            Fay insert above.)
+        - type: code
+          language: sql
+          caption: Constraint violations and the real error messages
+          code: |
+            -- UNIQUE compares exact text, so a different case is NOT a duplicate:
+            INSERT INTO customers (email, full_name, country) VALUES ('ASHA@example.com', 'Asha Copy', 'IN');
+            -- INSERT 0 1
+
+            INSERT INTO customers (email, full_name, country) VALUES ('asha@example.com', 'Asha Copy', 'IN');
+            -- ERROR:  duplicate key value violates unique constraint "customers_email_key"
+            -- DETAIL:  Key (email)=(asha@example.com) already exists.
+
+            INSERT INTO customers (email, country) VALUES ('gus@example.com', 'US');
+            -- ERROR:  null value in column "full_name" of relation "customers" violates not-null constraint
+            -- DETAIL:  Failing row contains (9, gus@example.com, null, US, null, 2026-12-07).
+
+            INSERT INTO products (sku, name, price) VALUES ('BK-009', 'Free Book', 0);
+            -- ERROR:  new row for relation "products" violates check constraint "products_price_check"
+            -- DETAIL:  Failing row contains (6, BK-009, Free Book, 0.00, 0).
+
+            UPDATE products SET stock = stock - 50 WHERE sku = 'MG-001';
+            -- ERROR:  new row for relation "products" violates check constraint "products_stock_check"
+            -- DETAIL:  Failing row contains (3, MG-001, Coffee Mug, 8.00, -40).
+
+            INSERT INTO orders (customer_id, status, ordered_at) VALUES (42, 'NEW', '2026-05-01');
+            -- ERROR:  insert or update on table "orders" violates foreign key constraint "orders_customer_id_fkey"
+            -- DETAIL:  Key (customer_id)=(42) is not present in table "customers".
+
+            INSERT INTO orders (customer_id, status, ordered_at) VALUES (1, 'LOST', '2026-05-01');
+            -- ERROR:  new row for relation "orders" violates check constraint "orders_status_check"
+            -- DETAIL:  Failing row contains (8, 1, LOST, 2026-05-01).
+
+            DELETE FROM customers WHERE id = 1;
+            -- ERROR:  update or delete on table "customers" violates foreign key constraint "orders_customer_id_fkey" on table "orders"
+            -- DETAIL:  Key (id)=(1) is still referenced from table "orders".
+        - type: table
+          headers: [Constraint, Rule it enforces, In the shop schema]
+          rows:
+            - ['PRIMARY KEY', 'Each row has a unique, non-NULL identifier', '`customers.id`, `(order_id, product_id)` in order_items']
+            - ['UNIQUE', 'No two rows share the value (NULLs are allowed)', '`customers.email`, `products.sku`']
+            - ['NOT NULL', 'A value is required', '`full_name`, `price`, `status`']
+            - ['CHECK', 'A condition must be true', '`price > 0`, `stock >= 0`, allowed status values']
+            - ['FOREIGN KEY (REFERENCES)', 'The value must exist in another table', '`orders.customer_id` → `customers.id`']
+            - ['DEFAULT', 'Value used when the column is left out (not a rule, but related)', '`created_at` = today, `stock` = 0']
+    common_mistakes:
+      blocks:
+        - type: list
+          items:
+            - 'Writing `= NULL` or `<> NULL`. Both never match; use `IS NULL` / `IS NOT NULL`.'
+            - 'Running UPDATE or DELETE without WHERE, or with a WHERE you did not check with a SELECT first.'
+            - 'Relying on row order without ORDER BY — tests pass locally and fail on another database or after a vacuum.'
+            - 'Using double quotes for text. In SQL, ''single quotes'' are text values; "double quotes" are names of columns or tables.'
+            - 'Assuming UNIQUE ignores case. `ASHA@example.com` and `asha@example.com` are different values unless the app lower-cases emails or the column uses a case-insensitive rule.'
+            - 'Testing against a shared database without cleaning up, so the next run finds yesterday''s rows.'
+    exercises_beginner:
+      blocks:
+        - type: exercise
+          prompt: List the SKU and stock of every product that is out of stock or has fewer than 20 units, lowest stock first.
+          solution: |-
+            `SELECT sku, stock FROM products WHERE stock < 20 ORDER BY stock;` — stock 0 is included because 0 < 20. On the fresh data it returns MG-001 (0) and BK-002 (12).
+        - type: exercise
+          prompt: Show all customers who have no phone number, displaying the text 'missing' instead of NULL.
+          solution: |-
+            `SELECT full_name, COALESCE(phone, 'missing') AS phone FROM customers WHERE phone IS NULL;` — returns Ben Carter and Dana Novak.
+        - type: exercise
+          prompt: Raise the price of every book (SKU starting with BK-) by 1.00, but make sure you can undo it.
+          solution: |-
+            ```
+            BEGIN;
+            SELECT sku, price FROM products WHERE sku LIKE 'BK-%';   -- check the rows first
+            UPDATE products SET price = price + 1.00 WHERE sku LIKE 'BK-%';  -- UPDATE 2
+            ROLLBACK;   -- or COMMIT when you are sure
+            ```
+        - type: exercise
+          prompt: Write one INSERT that should fail because of each constraint on the products table (UNIQUE sku, NOT NULL name, CHECK price, CHECK stock).
+          solution: |-
+            Duplicate SKU: `INSERT INTO products (sku, name, price) VALUES ('BK-001', 'X', 1);`
+            Missing name: `INSERT INTO products (sku, price) VALUES ('ZZ-1', 1);`
+            Price not positive: `INSERT INTO products (sku, name, price) VALUES ('ZZ-2', 'X', -5);`
+            Negative stock: `INSERT INTO products (sku, name, price, stock) VALUES ('ZZ-3', 'X', 5, -1);`
+            Each must end with an ERROR naming the constraint; if any succeeds, that is a bug in the schema.
+    interview_questions:
+      blocks:
+        - type: qa
+          items:
+            - q: What is the difference between DELETE, TRUNCATE and DROP?
+              a: >-
+                DELETE removes the rows that match a WHERE (or all rows) one by one, fires triggers and can be rolled
+                back. TRUNCATE empties the whole table quickly without a WHERE; in PostgreSQL it can also be rolled
+                back inside a transaction, but it takes a stronger lock. DROP TABLE removes the table itself —
+                structure and data.
+            - q: Why does `WHERE column = NULL` return no rows?
+              a: >-
+                NULL means unknown, so comparing anything with NULL gives unknown, not true. WHERE keeps only rows
+                where the condition is true. Use `IS NULL` or `IS NOT NULL`.
+            - q: What is the difference between a primary key and a unique key?
+              a: >-
+                Both forbid duplicate values. A table has at most one primary key and its columns can never be NULL;
+                it is the row's identity and the usual target of foreign keys. A table can have several UNIQUE
+                constraints, and they allow NULLs (in PostgreSQL, multiple NULLs by default).
+            - q: How would you use SQL while testing a "register user" feature?
+              a: >-
+                After registering through the UI or API, query the users table by the email used: exactly one row,
+                correct name and country, defaults filled (created date, active flag), password stored as a hash and
+                never as the plain text. Then try the negative cases — duplicate email, missing required fields — and
+                confirm no row was added. Finally delete the test row or use unique emails per run.
+            - q: What is a foreign key and what happens if you delete a referenced row?
+              a: >-
+                A foreign key says a column's value must exist in another table's key. Deleting a referenced row is
+                rejected by default (as with customer 1 above), unless the constraint says `ON DELETE CASCADE` (child
+                rows are deleted too, as with order_items) or `ON DELETE SET NULL`.
+    topic_assessment:
+      blocks:
+        - type: qa
+          items:
+            - q: Which clause decides the order of rows, and what happens without it?
+              a: 'ORDER BY. Without it the order is not guaranteed and can change between runs.'
+            - q: What does `COALESCE(phone, 'none')` return when phone is NULL? When it is '+65 1'?
+              a: "'none' when phone is NULL, '+65 1' otherwise — COALESCE returns its first non-NULL argument."
+            - q: How do you check how many rows an UPDATE will change before running it?
+              a: 'Run a SELECT count(*) with the same WHERE first, or run the UPDATE inside BEGIN and look at the command tag before COMMIT or ROLLBACK.'
+            - q: Which constraint stops an order pointing to a customer that does not exist?
+              a: 'The FOREIGN KEY `orders.customer_id REFERENCES customers(id)`.'
+
+  intermediate:
+    internals:
+      blocks:
+        - type: heading
+          text: What happens when a statement runs
+        - type: steps
+          items:
+            - title: Parse and plan
+              text: 'The server checks the SQL syntax and the names, then the planner chooses how to read the data — a full table scan or an index — based on table statistics.'
+            - title: Execute inside a transaction
+              text: 'Every statement runs in a transaction. In psql (autocommit on), a single statement is its own transaction and is committed at once; between BEGIN and COMMIT, all statements form one unit.'
+            - title: Check constraints
+              text: 'NOT NULL, CHECK, UNIQUE and FOREIGN KEY checks run for each changed row. One failure aborts the whole statement — no rows of that statement are kept.'
+            - title: Return a command tag
+              text: 'The server returns rows (for SELECT or RETURNING) and a tag such as `INSERT 0 1` or `UPDATE 3`. Drivers expose this as the affected row count.'
+        - type: heading
+          text: Generated IDs have gaps
+        - type: paragraph
+          text: >-
+            An identity column takes its next number from a sequence, and a sequence never gives a number back. In
+            the run above, the failed insert for gus@example.com still used id 9 (see the DETAIL line), and the failed
+            order insert for customer 42 used order id 7, so the next attempt showed id 8. Rolled-back transactions
+            also leave gaps. That is normal and correct, so tests must never assume "the new customer will be id 6".
+            Read the id from `RETURNING` or from the API response instead.
+        - type: heading
+          text: An error inside a transaction
+        - type: paragraph
+          text: >-
+            In PostgreSQL, after any error inside BEGIN … COMMIT, the transaction is *aborted*: every further
+            statement fails with "current transaction is aborted, commands ignored until end of transaction block"
+            until you ROLLBACK (or roll back to a savepoint — see the advanced SQL lesson). Test code that catches an
+            expected constraint error inside a transaction must roll back before it can continue.
+        - type: heading
+          text: Text, numbers and dates
+        - type: list
+          items:
+            - '`NUMERIC(10,2)` stores exact decimals — right for money. `REAL`/`DOUBLE PRECISION` are approximate and can show 0.30000000000000004-style results.'
+            - '`CHAR(2)` pads to two characters; `TEXT` / `VARCHAR` store exactly what you give.'
+            - 'Dates are compared as dates when the column is DATE: `ordered_at >= ''2026-04-11''` converts the text to a date first.'
+            - '`TIMESTAMPTZ` stores a moment in time and displays it in the session''s time zone — a common source of "off by some hours" test failures.'
+    practical_implementation:
+      blocks:
+        - type: heading
+          text: Turning a constraint error into a test result
+        - type: paragraph
+          text: >-
+            A good negative database test checks two things: the statement fails **with the expected constraint**,
+            and **no row changed**. Every driver exposes the SQLSTATE code, which is more stable than the message
+            text.
+        - type: table
+          headers: [SQLSTATE, Name, Raised by]
+          rows:
+            - ['23505', 'unique_violation', 'Duplicate value in a PRIMARY KEY or UNIQUE column']
+            - ['23502', 'not_null_violation', 'Missing value in a NOT NULL column']
+            - ['23514', 'check_violation', 'A CHECK condition is false']
+            - ['23503', 'foreign_key_violation', 'Reference to a missing row, or delete of a referenced row']
+        - type: code
+          language: sql
+          caption: A manual negative test you can paste into psql
+          code: |
+            BEGIN;
+            SELECT count(*) FROM customers WHERE lower(email) = 'asha@example.com';  -- 1
+            INSERT INTO customers (email, full_name, country) VALUES ('asha@example.com', 'X', 'IN');
+            -- ERROR:  duplicate key value violates unique constraint "customers_email_key"
+            ROLLBACK;
+            SELECT count(*) FROM customers WHERE lower(email) = 'asha@example.com';  -- still 1
+        - type: paragraph
+          text: >-
+            The `database-testing` lesson runs the same kind of checks from Java (JDBC) and Python (psycopg), with
+            a throw-away PostgreSQL started by Testcontainers.
+    scenarios:
+      blocks:
+        - type: qa
+          items:
+            - q: The UI shows an order as "Paid", but finance says the money never arrived. What do you check in the database?
+              a: >-
+                Find the order row and its status, then the payments for that order id (count and amounts), and
+                compare the amounts with the sum of the order items. Typical findings: no payment row (status set too
+                early), two payment rows (double charge) or an amount that does not match the items.
+            - q: A test that creates a customer passes on your laptop but fails in CI with a unique violation on email. Why?
+              a: >-
+                The CI database is shared or not reset, so the email from a previous run still exists. Generate a
+                unique email per run (for example with a random suffix) and delete the row in the test's cleanup, or
+                use a fresh database per run.
+            - q: Developers say "the app trims and lower-cases emails". How do you verify it at database level?
+              a: >-
+                Register `'  Mixed@Example.COM '` through the API, then `SELECT email FROM customers WHERE id = <returned
+                id>` and assert it equals `mixed@example.com`. Then register `mixed@example.com` again and expect a
+                409/validation error and still one row.
+    common_mistakes:
+      blocks:
+        - type: list
+          items:
+            - 'Hard-coding generated IDs in tests (`WHERE id = 6`). IDs depend on history and gaps; look rows up by a business key or by the returned id.'
+            - 'Asserting on the full error message text. Messages change between versions and languages; assert on SQLSTATE and the constraint name.'
+            - 'Catching an error inside a transaction and carrying on — every later statement fails until you roll back.'
+            - 'Storing money in floating-point columns and then failing exact comparisons.'
+            - 'Comparing timestamps without fixing the time zone of the session or the test.'
+    exercises_intermediate:
+      blocks:
+        - type: exercise
+          prompt: Inside one transaction, add a new product, try to add a second product with the same SKU, then make the first insert permanent.
+          hint: After the error, the transaction is aborted.
+          solution: |-
+            The second insert aborts the whole transaction, so COMMIT would only roll back. Either commit before the failing insert, or use a savepoint:
+            ```
+            BEGIN;
+            INSERT INTO products (sku, name, price) VALUES ('ST-001', 'Sticker', 1.50);
+            SAVEPOINT s1;
+            INSERT INTO products (sku, name, price) VALUES ('ST-001', 'Sticker 2', 1.50);  -- ERROR 23505
+            ROLLBACK TO SAVEPOINT s1;
+            COMMIT;   -- ST-001 is kept
+            ```
+        - type: exercise
+          prompt: The business rule is "a customer's country must be a two-letter upper-case code". The column is CHAR(2). Which bad values can still be stored, and what constraint would fix it?
+          solution: |-
+            CHAR(2) accepts 'in', '1X' and 'I' (padded to 'I '). A CHECK fixes it: `ALTER TABLE customers ADD CONSTRAINT country_code_format CHECK (country ~ '^[A-Z]{2}$');` — then test it with each bad value and expect SQLSTATE 23514.
+    interview_questions:
+      blocks:
+        - type: qa
+          items:
+            - q: Why are there gaps in auto-generated IDs, and does it matter for testing?
+              a: >-
+                Sequences hand out numbers outside the transaction and never take them back, so failed inserts and
+                rollbacks leave gaps. It is expected behaviour, not a bug. Tests must not predict ids; they read the
+                id returned by the insert or the API.
+            - q: How do you check in a test that a statement was rejected by a specific constraint?
+              a: >-
+                Catch the driver's exception and assert its SQLSTATE (23505, 23502, 23514, 23503) and, if needed,
+                the constraint name; then query the table to show nothing changed. Do not assert on the full message
+                text.
+            - q: What is the difference between CHAR, VARCHAR and TEXT in PostgreSQL?
+              a: >-
+                CHAR(n) is fixed length and pads with spaces; VARCHAR(n) has a maximum length; TEXT has no limit. In
+                PostgreSQL they perform the same, so TEXT or VARCHAR is usual; CHAR(n) mainly fits fixed codes.

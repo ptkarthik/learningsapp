@@ -1,0 +1,472 @@
+slug: testing-llm-applications
+title: Testing LLM Applications
+summary: Test features built on large language models — handle non-determinism, assert on structure instead of exact text, build evaluation sets with thresholds, use rubric and model-graded checks, catch prompt regressions, and keep cost and latency in budget, with a runnable offline pytest example.
+baseDifficulty: intermediate
+estMinutes: 60
+technologies: [ai-testing, python]
+techVersionNote: Python 3.11.9 and pytest 9.2.0. The model is a local fake so the suite runs offline; 13 tests passed.
+provenance:
+  authorKind: ai
+  model: claude-opus-5-5
+  promptVersion: batch9-1
+prerequisites:
+  - { slug: ai-in-testing-overview, strength: required }
+  - { slug: test-doubles, strength: required }
+  - { slug: api-testing-with-python-requests, strength: recommended }
+objectives:
+  beginner:
+    - Explain why LLM features cannot be tested with exact expected text.
+    - Assert on the structure and allowed values of a model's answer.
+    - Replace the paid model with a fake in automated tests.
+  intermediate:
+    - Build an evaluation set with labelled cases and a pass threshold.
+    - Use rubric-based and model-graded evaluation, knowing their limits.
+    - Detect prompt regressions and keep cost and latency within budgets.
+references:
+  - url: https://docs.anthropic.com/en/docs/test-and-evaluate/develop-tests
+    title: Create strong empirical evaluations
+    publisher: Anthropic
+    isOfficial: true
+  - url: https://platform.openai.com/docs/guides/evals
+    title: Evaluations
+    publisher: OpenAI
+    isOfficial: true
+  - url: https://docs.pytest.org/en/stable/how-to/parametrize.html
+    title: How to parametrize fixtures and test functions
+    publisher: pytest
+    isOfficial: true
+  - url: https://www.nist.gov/itl/ai-risk-management-framework
+    title: AI Risk Management Framework
+    publisher: NIST
+    isOfficial: true
+
+levels:
+  beginner:
+    what_is:
+      blocks:
+        - type: paragraph
+          text: >-
+            An **LLM application** is a product feature that sends text to a large language model and uses the
+            answer — a chatbot, a summary of a support ticket, an automatic bug triage. Testing it means checking
+            the code around the model (prompt building, parsing, error handling) **and** the quality of the model's
+            answers for your use case.
+    why_exists:
+      blocks:
+        - type: paragraph
+          text: >-
+            Classic tests compare an actual result with one expected result. LLM answers break that habit: the same
+            input can give different wording each time (**non-determinism**), "correct" is often a range of good
+            answers, a model update can change behaviour without any code change, and each call costs money and
+            time. Testers need other tools: checks on structure, scored evaluation sets, and budgets.
+    analogy:
+      blocks:
+        - type: paragraph
+          text: >-
+            Marking essays instead of multiple-choice tests. There is no single correct essay, so teachers use a
+            **marking scheme**: required points, format rules, a pass mark — and a sample of essays marked twice to
+            check the markers agree. LLM evaluation works the same way.
+    simple_explanation:
+      blocks:
+        - type: table
+          headers: [Check, Example, Kind of test]
+          rows:
+            - ['Structure / contract', 'Answer is valid JSON with keys severity, component, summary', 'Normal assertion — must always pass']
+            - ['Allowed values', 'severity is one of low, medium, high, critical; summary ≤ 100 characters', 'Normal assertion']
+            - ['Error handling', 'Prose instead of JSON is rejected with a clear error', 'Normal assertion with a fake broken model']
+            - ['Quality on many cases', 'Severity correct for at least 80% of labelled bug reports', 'Evaluation with a threshold']
+            - ['Qualities without one right answer', 'Summary is short, names the component, invents nothing', 'Rubric, graded by rules or a second model']
+            - ['Regression', 'New prompt version is not worse than the released one', 'Compare with a stored baseline']
+            - ['Cost and speed', 'Average tokens and slowest response within budget', 'Budget assertion']
+        - type: callout
+          tone: tip
+          text: >-
+            Use a **fake model** for fast tests of your own code (parsing, error paths) and in CI on every commit.
+            Run the evaluation set against the **real model** on a schedule or before releasing a prompt or model
+            change — it costs money and its results vary, so it is a measurement, not a unit test.
+    practical_implementation:
+      blocks:
+        - type: paragraph
+          text: >-
+            The example is a bug-triage feature. `triage_bug()` builds a prompt, calls a model and parses a JSON
+            answer. In production `model` would be a small adapter around your provider's SDK; in tests it is
+            `FakeModel`, which behaves like a model in the ways that matter (wording changes between calls, it can
+            return prose) but runs offline and free.
+        - type: code
+          language: python
+          caption: triage.py
+          code: |
+            """Bug triage feature: asks a language model to classify a bug report."""
+            import json
+            import time
+            from dataclasses import dataclass
+
+            PROMPT_VERSION = "triage-v2"
+            SEVERITIES = {"low", "medium", "high", "critical"}
+
+            PROMPT_TEMPLATE = """You are a QA triage assistant.
+            Classify the bug report below. Reply with JSON only, using exactly these keys:
+            "severity" (one of: low, medium, high, critical), "component" (one word), "summary" (max 100 characters).
+
+            Bug report:
+            {report}"""
+
+
+            @dataclass
+            class ModelReply:
+                text: str
+                input_tokens: int
+                output_tokens: int
+
+
+            @dataclass
+            class TriageResult:
+                severity: str
+                component: str
+                summary: str
+                input_tokens: int
+                output_tokens: int
+                latency_ms: float
+
+
+            class TriageError(Exception):
+                """The model answered, but not in the agreed format."""
+
+
+            def triage_bug(report: str, model) -> TriageResult:
+                prompt = PROMPT_TEMPLATE.format(report=report)
+                start = time.perf_counter()
+                reply = model.complete(prompt)
+                latency_ms = (time.perf_counter() - start) * 1000
+                try:
+                    data = json.loads(reply.text)
+                except json.JSONDecodeError as exc:
+                    raise TriageError(f"model did not return JSON: {reply.text[:60]!r}") from exc
+                if data.get("severity") not in SEVERITIES:
+                    raise TriageError(f"unknown severity: {data.get('severity')!r}")
+                return TriageResult(data["severity"], data["component"], data["summary"],
+                                    reply.input_tokens, reply.output_tokens, latency_ms)
+        - type: code
+          language: python
+          caption: fake_model.py
+          code: |
+            """An offline stand-in for a paid model API, so the tests run anywhere for free.
+
+            It behaves like a real model in the ways that matter for testing:
+            the wording changes between calls, and it can be switched to a 'broken' mode.
+            """
+            import json
+            from triage import ModelReply
+
+            RULES = [  # (words in the report, severity)
+                (("crash", "data loss", "cannot log in"), "critical"),
+                (("payment", "checkout", "wrong total"), "high"),
+                (("typo", "spelling", "alignment"), "low"),
+            ]
+            COMPONENTS = {  # component: words that point to it
+                "checkout": ("checkout",), "login": ("login", "log in"), "search": ("search",),
+                "profile": ("profile",), "cart": ("cart",),
+            }
+
+
+            class FakeModel:
+                def __init__(self, broken: bool = False):
+                    self.calls = 0
+                    self.broken = broken
+
+                def complete(self, prompt: str) -> ModelReply:
+                    self.calls += 1
+                    report = prompt.split("Bug report:\n", 1)[1].lower()
+                    if self.broken:  # what a model sometimes does: chatty prose instead of JSON
+                        return ModelReply("Sure! This looks like a high severity bug.", len(prompt) // 4, 12)
+                    severity = next((sev for words, sev in RULES if any(w in report for w in words)), "medium")
+                    component = next((c for c, words in COMPONENTS.items() if any(w in report for w in words)), "general")
+                    # Non-determinism: the same input gets different wording on different calls.
+                    templates = ["{c}: {s} issue reported", "{s} problem in {c}"]
+                    summary = templates[self.calls % 2].format(c=component, s=severity)
+                    text = json.dumps({"severity": severity, "component": component, "summary": summary})
+                    return ModelReply(text, input_tokens=len(prompt) // 4, output_tokens=len(text) // 4)
+
+
+            class FakeJudge:
+                """Stand-in for a model that grades another model's answer against a rubric.
+
+                A real judge would be a second LLM call with the rubric in its prompt;
+                this one applies the same rubric with simple rules so the example runs offline.
+                """
+
+                def grade(self, report: str, result) -> dict:
+                    checks = {
+                        "summary_is_short": len(result.summary) <= 100,
+                        "summary_names_component": result.component in result.summary.lower(),
+                        "no_invented_details": all(word in report.lower() or word in {"issue", "reported", "problem", "in"}
+                                                   or word.strip(":") in {result.component, result.severity}
+                                                   for word in result.summary.lower().split()),
+                    }
+                    return {"score": sum(checks.values()) / len(checks), "checks": checks}
+        - type: code
+          language: json
+          caption: evals/bug_reports.json
+          code: |
+            [
+              {"id": "BUG-1", "report": "App crash when I open the cart with 0 items", "severity": "critical", "component": "cart"},
+              {"id": "BUG-2", "report": "Checkout shows wrong total after applying a coupon", "severity": "high", "component": "checkout"},
+              {"id": "BUG-3", "report": "Typo on the profile page: 'Adress'", "severity": "low", "component": "profile"},
+              {"id": "BUG-4", "report": "Search returns results in random order", "severity": "medium", "component": "search"},
+              {"id": "BUG-5", "report": "Users cannot log in after password reset", "severity": "critical", "component": "login"},
+              {"id": "BUG-6", "report": "Payment page loads slowly on mobile checkout", "severity": "high", "component": "checkout"}
+            ]
+        - type: code
+          language: json
+          caption: evals/baseline.json
+          code: |
+            {"prompt_version": "triage-v1", "severity_accuracy": 0.83, "avg_input_tokens": 70}
+        - type: code
+          language: ini
+          caption: pytest.ini
+          code: |
+            [pytest]
+            pythonpath = .
+            testpaths = tests
+        - type: code
+          language: python
+          caption: tests/test_triage.py
+          code: |
+            import json
+            from pathlib import Path
+
+            import pytest
+
+            from fake_model import FakeJudge, FakeModel
+            from triage import PROMPT_VERSION, SEVERITIES, TriageError, triage_bug
+
+            EVAL_SET = json.loads(Path("evals/bug_reports.json").read_text())
+            BASELINE = json.loads(Path("evals/baseline.json").read_text())
+            PRICE_PER_MILLION = {"input": 3.00, "output": 15.00}  # example prices in USD, not a real price list
+
+
+            @pytest.fixture
+            def model():
+                return FakeModel()
+
+
+            # 1. Structure: assert on the contract, never on the exact wording.
+            def test_reply_has_the_agreed_structure(model):
+                result = triage_bug("Checkout button does nothing", model)
+                assert result.severity in SEVERITIES
+                assert result.component.isalpha()
+                assert 0 < len(result.summary) <= 100
+
+
+            def test_same_input_can_be_worded_differently_but_classified_the_same(model):
+                first = triage_bug("Typo in search placeholder", model)
+                second = triage_bug("Typo in search placeholder", model)
+                assert first.summary != second.summary  # wording varies...
+                assert (first.severity, first.component) == (second.severity, second.component)  # ...facts do not
+
+
+            def test_non_json_reply_is_rejected_not_passed_on():
+                with pytest.raises(TriageError, match="did not return JSON"):
+                    triage_bug("Checkout button does nothing", FakeModel(broken=True))
+
+
+            # 2. Evaluation set: score many labelled cases and compare with a threshold.
+            def run_eval(model):
+                results = [(case, triage_bug(case["report"], model)) for case in EVAL_SET]
+                correct = sum(r.severity == case["severity"] for case, r in results)
+                return results, correct / len(results)
+
+
+            def test_severity_accuracy_meets_threshold(model):
+                results, accuracy = run_eval(model)
+                wrong = [(c["id"], c["severity"], r.severity) for c, r in results if r.severity != c["severity"]]
+                print(f"\n{PROMPT_VERSION}: severity accuracy {accuracy:.2f}, wrong: {wrong}")
+                assert accuracy >= 0.80
+
+
+            @pytest.mark.parametrize("case", EVAL_SET, ids=[c["id"] for c in EVAL_SET])
+            def test_component_is_identified(model, case):
+                assert triage_bug(case["report"], model).component == case["component"]
+
+
+            # 3. Model-graded eval: a judge scores each answer against a rubric.
+            def test_judge_scores_every_summary_at_least_two_thirds(model):
+                judge = FakeJudge()
+                for case in EVAL_SET:
+                    grade = judge.grade(case["report"], triage_bug(case["report"], model))
+                    assert grade["score"] >= 2 / 3, (case["id"], grade["checks"])
+
+
+            # 4. Prompt regression: a new prompt version must not score worse than the last release.
+            def test_new_prompt_is_not_worse_than_baseline(model):
+                _, accuracy = run_eval(model)
+                assert PROMPT_VERSION != BASELINE["prompt_version"], "update the baseline after a release"
+                assert accuracy >= BASELINE["severity_accuracy"]
+
+
+            # 5. Cost and latency budgets.
+            def test_cost_and_latency_stay_within_budget(model):
+                results, _ = run_eval(model)
+                total_in = sum(r.input_tokens for _, r in results)
+                total_out = sum(r.output_tokens for _, r in results)
+                cost = (total_in * PRICE_PER_MILLION["input"] + total_out * PRICE_PER_MILLION["output"]) / 1_000_000
+                avg_in = total_in / len(results)
+                print(f"\ntokens in={total_in} out={total_out}, cost=${cost:.6f}, avg input tokens={avg_in:.0f}")
+                assert avg_in <= BASELINE["avg_input_tokens"] * 1.2  # prompt grew by more than 20%? investigate
+                assert max(r.latency_ms for _, r in results) < 2000
+        - type: code
+          language: text
+          caption: Output of python -m pytest -q -s
+          code: |
+            ...
+            triage-v2: severity accuracy 1.00, wrong: []
+            .........
+            tokens in=403 out=128, cost=$0.003129, avg input tokens=67
+            .
+            13 passed in 0.05s
+        - type: list
+          items:
+            - 'Run it with `pip install pytest` and `python -m pytest -q -s` from the project folder (`-s` shows the printed scores).'
+            - 'The second test is the key idea: wording may differ between calls, the **facts** (severity, component) may not.'
+            - 'The eval test prints which cases were wrong — a score alone does not tell you what to fix.'
+            - 'With a real model the accuracy will rarely be exactly 1.00; the threshold (0.80) is a product decision, agreed with the team.'
+    common_mistakes:
+      blocks:
+        - type: list
+          items:
+            - '**Asserting exact text** from a model — the test is flaky by design.'
+            - '**Calling the paid API in every unit test** — slow, expensive and non-deterministic. Fake it.'
+            - '**Only testing the happy path** — no test for prose, empty answers, invalid values or timeouts.'
+            - '**A tiny eval set** (three cases) that cannot show a real difference between two prompts.'
+            - '**Passing model output straight to the UI or database** without validating it.'
+    exercises_beginner:
+      blocks:
+        - type: exercise
+          prompt: 'Add a test that a model answer with "severity": "urgent" is rejected. How do you produce that answer?'
+          solution: >-
+            Make a tiny fake whose `complete()` returns `ModelReply('{"severity": "urgent", "component": "cart",
+            "summary": "x"}', 10, 5)`, then `with pytest.raises(TriageError, match="unknown severity"):
+            triage_bug("anything", that_fake)`.
+        - type: exercise
+          prompt: 'Why does `test_same_input_can_be_worded_differently_but_classified_the_same` compare severity and component but not the summary?'
+          solution: >-
+            The summary is free text that legitimately changes between calls; asserting it exactly would be flaky.
+            Severity and component are facts the feature depends on, so they must be stable for the same input.
+    interview_questions:
+      blocks:
+        - type: qa
+          items:
+            - q: How do you test a feature whose output is non-deterministic?
+              a: >-
+                Assert on what must always be true — structure, allowed values, lengths, required facts — and
+                measure quality over many labelled cases with a threshold instead of one exact expected answer. Use a
+                fake model for fast tests of the surrounding code.
+            - q: Why use a fake model in tests?
+              a: >-
+                It is fast, free, deterministic and works offline, and it can simulate failures that are hard to get
+                from a real model (prose instead of JSON, timeouts). The real model is measured separately with an
+                evaluation set.
+    topic_assessment:
+      blocks:
+        - type: qa
+          items:
+            - q: What is an evaluation set?
+              a: 'A list of realistic inputs with labelled expected results, used to score a model or prompt with a pass threshold.'
+            - q: Name two checks that do not depend on exact wording.
+              a: 'Valid JSON with the right keys; values from an allowed list; maximum length; required facts present.'
+            - q: When do you run the eval set against the real model?
+              a: 'On a schedule and before releasing a prompt or model change — not on every unit-test run.'
+  intermediate:
+    internals:
+      blocks:
+        - type: heading
+          text: Sources of variation
+        - type: table
+          headers: [Source, Effect, Testing response]
+          rows:
+            - ['Sampling (temperature)', 'Different wording or even different answers per call', 'Lower temperature for classification tasks; repeat each eval case several times and report the spread']
+            - ['Model version changes', 'Behaviour shifts without code changes', 'Pin the model version; re-run the eval before switching']
+            - ['Prompt changes', 'Small edits can fix one case and break others', 'Version prompts (PROMPT_VERSION) and compare with a baseline']
+            - ['Context and retrieved data', 'Different input documents → different answers', 'Fix the inputs in eval cases; test retrieval separately']
+            - ['Provider load', 'Latency and rate-limit errors vary', 'Budgets with margin; tests for retry and timeout handling']
+        - type: heading
+          text: Model-graded evaluation (LLM as judge)
+        - type: paragraph
+          text: >-
+            Some qualities — helpfulness, tone, "invents nothing" — are hard to check with code. A common approach is
+            to give a second model the input, the answer and a **rubric** (clear yes/no criteria), and ask for a
+            score. In the example `FakeJudge` applies the rubric with rules so it runs offline; a real judge would be
+            another model call with the rubric in its prompt.
+        - type: list
+          items:
+            - 'Write rubric items as yes/no questions ("Does the summary name the component?"), not "rate quality 1–10".'
+            - 'Check the judge itself: grade 20–50 answers by hand and measure how often the judge agrees with you.'
+            - 'Judges have biases (they may prefer longer answers, or answers from their own model family); do not use the judge''s score as the only gate.'
+            - 'Keep code-based checks wherever possible — they are free, fast and exact.'
+    practical_implementation:
+      blocks:
+        - type: heading
+          text: Running evaluations in a team
+        - type: steps
+          items:
+            - title: Collect cases from reality
+              text: 'Use real (anonymised) inputs, including hard and odd ones, and past production failures. Label expected results with domain experts.'
+            - title: Split by purpose
+              text: 'A small "smoke" set (20–50 cases) for every prompt change; a larger set for releases; a red-team set for safety (see the AI security lesson).'
+            - title: Store results per version
+              text: 'Save prompt version, model version, score per case, tokens and latency, so you can compare runs and explain changes.'
+            - title: Gate releases
+              text: 'A prompt or model change ships only if it meets the threshold and is not worse than the baseline on the cases that matter most.'
+            - title: Monitor in production
+              text: 'Sample real answers, track parse errors, user feedback and cost per request; add new failures to the eval set.'
+        - type: heading
+          text: Cost and latency
+        - type: list
+          items:
+            - 'Cost = input tokens × input price + output tokens × output price. Prompts grow silently (more instructions, more examples), so budget-check the average input size, as the example does.'
+            - 'Measure latency percentiles (p50, p95) with the real model, not just the maximum of one run.'
+            - 'Test what users see when the model is slow or unavailable: timeouts, retries, a friendly error, no duplicate charges.'
+    scenarios:
+      blocks:
+        - type: paragraph
+          text: >-
+            A team improved their triage prompt to handle security bugs better. On the three examples they tried it
+            looked great. The eval set of 120 labelled reports showed severity accuracy dropping from 0.86 to 0.79:
+            the new instructions made the model mark many ordinary crashes as "critical security". They adjusted the
+            prompt, reached 0.88, and from then on no prompt change was merged without the eval report attached to
+            the pull request.
+    common_mistakes:
+      blocks:
+        - type: list
+          items:
+            - '**Trusting one run** of the eval with a real model — repeat and look at the spread.'
+            - '**Judging only by an LLM judge** that nobody has checked against human grading.'
+            - '**Eval sets that never change**, so new kinds of failures from production are never covered.'
+            - '**Updating the baseline without review**, so quality slowly drops release by release.'
+    exercises_intermediate:
+      blocks:
+        - type: exercise
+          prompt: 'Add a "security" component to the feature. Which files change and which eval cases would you add?'
+          solution: >-
+            Update the prompt (and the fake's COMPONENTS map), add labelled cases to `evals/bug_reports.json` —
+            several clear security reports, a crash that is not a security issue, and a borderline case — and check
+            that overall accuracy and the existing cases do not get worse compared with the baseline.
+        - type: exercise
+          prompt: 'Your real-model eval scores 0.82, 0.78 and 0.85 in three runs with the same prompt. The threshold is 0.80. Pass or fail?'
+          solution: >-
+            The spread shows the score is noisy; one run is not reliable. Decide a rule in advance — for example the
+            mean of 5 runs must reach the threshold (here about 0.82 over three runs), or use a lower temperature — and
+            look at which cases flip between runs; they may need clearer prompts or labels.
+    interview_questions:
+      blocks:
+        - type: qa
+          items:
+            - q: How would you test a prompt change before release?
+              a: >-
+                Run the evaluation set with the new prompt (several times if outputs vary), compare score per case,
+                token use and latency with the released baseline, review the cases that changed, and release only if
+                it meets the threshold and does not regress on important cases.
+            - q: What are the limits of using an LLM as a judge?
+              a: >-
+                It can be inconsistent and biased (length, style, own model family), and it costs money. Use clear
+                yes/no rubric items, measure its agreement with human graders, and prefer code-based checks where
+                possible.

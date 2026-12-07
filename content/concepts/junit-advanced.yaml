@@ -1,0 +1,827 @@
+slug: junit-advanced
+title: JUnit 6 Advanced — Data-Driven Tests, Extensions and Parallel Runs
+summary: Go beyond basic JUnit — parameterized tests with every argument source, parameterized classes, dynamic tests, tag expressions, assumptions, timeouts, extensions, test ordering and parallel execution configured in junit-platform.properties.
+baseDifficulty: intermediate
+estMinutes: 60
+technologies: [junit, java, maven]
+techVersionNote: JUnit 6.1.3 with Maven Surefire 3.6.1, run on Java 21 (compiled for Java 17). The dynamic test example calls the practice API on port 3412.
+provenance:
+  authorKind: ai
+  model: claude-opus-5-5
+  promptVersion: java-fw-1
+prerequisites:
+  - { slug: junit-fundamentals, strength: required }
+  - { slug: java-lambdas-and-streams, strength: recommended }
+  - { slug: java-enums-records-and-modern-features, strength: recommended }
+objectives:
+  beginner:
+    - Write parameterized tests with value, null/empty, enum, CSV, CSV file, method and field sources.
+    - Filter tests with tags and tag expressions from Maven.
+    - Use assumptions to skip tests that cannot run in the current environment.
+  intermediate:
+    - Generate tests at runtime with @TestFactory and run a whole class per parameter with @ParameterizedClass.
+    - Write extensions that time tests and react to results, and know where screenshots-on-failure hook in.
+    - Configure timeouts, test ordering and parallel execution safely.
+references:
+  - url: https://docs.junit.org/current/user-guide/#writing-tests-parameterized-tests
+    title: JUnit User Guide — Parameterized Tests
+    publisher: JUnit
+    isOfficial: true
+  - url: https://docs.junit.org/current/user-guide/#writing-tests-dynamic-tests
+    title: JUnit User Guide — Dynamic Tests
+    publisher: JUnit
+    isOfficial: true
+  - url: https://docs.junit.org/current/user-guide/#extensions
+    title: JUnit User Guide — Extension Model
+    publisher: JUnit
+    isOfficial: true
+  - url: https://docs.junit.org/current/user-guide/#writing-tests-parallel-execution
+    title: JUnit User Guide — Parallel Execution
+    publisher: JUnit
+    isOfficial: true
+  - url: https://maven.apache.org/surefire/maven-surefire-plugin/examples/junit-platform.html
+    title: Using JUnit Platform with Surefire
+    publisher: Apache Maven
+    isOfficial: true
+
+levels:
+  beginner:
+    what_is:
+      blocks:
+        - type: paragraph
+          text: >-
+            Basic JUnit gives you one test method per check. Real test suites need more: the same check over fifty input
+            values, tests generated from a file or an API, a way to say "only run this on staging", a hard time limit, a
+            screenshot when something fails, and a suite that finishes in minutes rather than hours. JUnit Jupiter
+            provides all of these through **parameterized tests**, **dynamic tests**, **tags**, **assumptions**,
+            **timeouts**, **extensions** and **parallel execution**.
+    why_exists:
+      blocks:
+        - type: paragraph
+          text: >-
+            Copy-pasted tests that differ only in their data are the most common source of bloat in automation suites.
+            When a rule changes, someone has to edit twenty copies — and misses one. Data-driven tests keep the logic in
+            one place and make the data easy to read and extend. Extensions do the same for cross-cutting behaviour such
+            as logging, timing, retries or screenshots, which would otherwise be pasted into every test class.
+    analogy:
+      blocks:
+        - type: paragraph
+          text: >-
+            A parameterized test is a form letter: one template, many recipients. Each row of data produces its own
+            letter (its own test result), so if one address is wrong you know exactly which one. Extensions are like the
+            office's post room rules — "stamp every letter, log every one that bounces" — applied to all letters without
+            the writers having to remember them.
+    simple_explanation:
+      blocks:
+        - type: paragraph
+          text: >-
+            Parameterized tests live in the `junit-jupiter-params` module, which the `junit-jupiter` aggregate artifact
+            already includes. Replace `@Test` with `@ParameterizedTest` and add one **source** annotation.
+        - type: table
+          caption: Argument sources
+          headers: [Source, Supplies, Good for]
+          rows:
+            - ['`@ValueSource(strings = {…})`', 'One literal argument per test: strings, ints, longs, doubles, booleans, chars, classes', 'A single varying input']
+            - ['`@NullSource`, `@EmptySource`, `@NullAndEmptySource`', '`null` and/or an empty string, list, array or map', 'Blank-input checks; combine with `@ValueSource`']
+            - ['`@EnumSource(Role.class)`', 'Every constant of an enum (or a filtered subset with `names` and `mode`)', 'Roles, browsers, environments']
+            - ['`@CsvSource({…})` or `textBlock`', 'Rows of comma-separated values, converted to the parameter types', 'Input + expected output tables']
+            - ['`@CsvFileSource(resources = "/file.csv")`', Rows from a CSV file on the classpath, Data owned by testers or business]
+            - ['`@MethodSource("name")`', 'A `Stream`, `List` or array from a static factory method (`Arguments.of(…)` for several parameters)', 'Objects, computed or generated data']
+            - ['`@FieldSource("name")`', 'Values from a static field (a list or a supplier)', 'Simple shared data sets']
+            - ['`@ArgumentsSource(MyProvider.class)`', 'Arguments from your own `ArgumentsProvider` class', 'Reusable sources, data read from a database or API']
+        - type: callout
+          tone: tip
+          text: >-
+            `@ParameterizedTest(name = "{index}: {0} -> {1}")` controls the display name of each invocation; `{0}` is the
+            first argument. Good names make a failing row obvious in the report.
+    practical_implementation:
+      blocks:
+        - type: paragraph
+          text: >-
+            The class under test checks passwords against a policy and returns a list of problems. The project uses the
+            same `pom.xml` as the JUnit fundamentals lesson (JUnit BOM 6.1.3 and Surefire 3.6.1) with the artifactId
+            `junit-advanced`.
+        - type: code
+          language: xml
+          caption: pom.xml
+          code: |
+            <?xml version="1.0" encoding="UTF-8"?>
+            <project xmlns="http://maven.apache.org/POM/4.0.0"
+                     xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+                     xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
+              <modelVersion>4.0.0</modelVersion>
+              <groupId>com.example</groupId>
+              <artifactId>junit-advanced</artifactId>
+              <version>1.0-SNAPSHOT</version>
+
+              <properties>
+                <maven.compiler.release>17</maven.compiler.release>
+                <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
+              </properties>
+
+              <dependencyManagement>
+                <dependencies>
+                  <dependency>
+                    <groupId>org.junit</groupId>
+                    <artifactId>junit-bom</artifactId>
+                    <version>6.1.3</version>
+                    <type>pom</type>
+                    <scope>import</scope>
+                  </dependency>
+                </dependencies>
+              </dependencyManagement>
+
+              <dependencies>
+                <dependency>
+                  <groupId>org.junit.jupiter</groupId>
+                  <artifactId>junit-jupiter</artifactId>
+                  <scope>test</scope>
+                </dependency>
+              </dependencies>
+
+              <build>
+                <plugins>
+                  <plugin>
+                    <groupId>org.apache.maven.plugins</groupId>
+                    <artifactId>maven-surefire-plugin</artifactId>
+                    <version>3.6.1</version>
+                  </plugin>
+                </plugins>
+              </build>
+            </project>
+        - type: code
+          language: java
+          caption: src/main/java/com/example/advanced/PasswordPolicy.java
+          code: |
+            package com.example.advanced;
+
+            import java.util.ArrayList;
+            import java.util.List;
+
+            public class PasswordPolicy {
+
+                public List<String> problems(String password) {
+                    List<String> problems = new ArrayList<>();
+                    if (password == null || password.isBlank()) {
+                        problems.add("required");
+                        return problems;
+                    }
+                    if (password.length() < 8) problems.add("too short");
+                    if (password.length() > 64) problems.add("too long");
+                    if (password.chars().noneMatch(Character::isDigit)) problems.add("needs a digit");
+                    if (password.chars().noneMatch(Character::isUpperCase)) problems.add("needs an upper-case letter");
+                    return problems;
+                }
+
+                public boolean isValid(String password) {
+                    return problems(password).isEmpty();
+                }
+            }
+        - type: code
+          language: java
+          caption: src/main/java/com/example/advanced/Role.java
+          code: |
+            package com.example.advanced;
+
+            public enum Role {
+                GUEST, CUSTOMER, SUPPORT, ADMIN;
+
+                public boolean canRefundOrders() {
+                    return this == SUPPORT || this == ADMIN;
+                }
+            }
+        - type: code
+          language: text
+          caption: src/test/resources/passwords.csv
+          code: |
+            password,valid,reason
+            Secret123,true,meets every rule
+            secret123,false,no upper-case letter
+            SECRETPASS,false,no digit
+            Ab1,false,too short
+        - type: code
+          language: java
+          caption: src/test/java/com/example/advanced/PasswordPolicyTest.java
+          code: |
+            package com.example.advanced;
+
+            import static org.junit.jupiter.api.Assertions.assertEquals;
+            import static org.junit.jupiter.api.Assertions.assertFalse;
+            import static org.junit.jupiter.api.Assertions.assertTrue;
+
+            import java.util.List;
+            import java.util.stream.Stream;
+            import org.junit.jupiter.api.Tag;
+            import org.junit.jupiter.params.ParameterizedTest;
+            import org.junit.jupiter.params.provider.Arguments;
+            import org.junit.jupiter.params.provider.CsvFileSource;
+            import org.junit.jupiter.params.provider.CsvSource;
+            import org.junit.jupiter.params.provider.EnumSource;
+            import org.junit.jupiter.params.provider.FieldSource;
+            import org.junit.jupiter.params.provider.MethodSource;
+            import org.junit.jupiter.params.provider.NullAndEmptySource;
+            import org.junit.jupiter.params.provider.ValueSource;
+
+            @Tag("fast")
+            class PasswordPolicyTest {
+
+                private final PasswordPolicy policy = new PasswordPolicy();
+
+                @ParameterizedTest(name = "valid: {0}")
+                @ValueSource(strings = {"Secret123", "Tr1cky-Passw0rd", "ABCDEFG8"})
+                void acceptsStrongPasswords(String password) {
+                    assertTrue(policy.isValid(password));
+                }
+
+                @ParameterizedTest(name = "blank: [{0}]")
+                @NullAndEmptySource
+                @ValueSource(strings = {"   ", "\t"})
+                void blankPasswordsAreRequired(String password) {
+                    assertEquals(List.of("required"), policy.problems(password));
+                }
+
+                @ParameterizedTest(name = "{0} -> {1}")
+                @CsvSource(textBlock = """
+                    secret123,  needs an upper-case letter
+                    SECRETPASS, needs a digit
+                    Ab1,        too short
+                    """)
+                void reportsTheBrokenRule(String password, String expectedProblem) {
+                    assertTrue(policy.problems(password).contains(expectedProblem),
+                            () -> "problems were " + policy.problems(password));
+                }
+
+                @ParameterizedTest(name = "{0}: {2}")
+                @CsvFileSource(resources = "/passwords.csv", numLinesToSkip = 1)
+                void rowsFromAFile(String password, boolean valid, String reason) {
+                    assertEquals(valid, policy.isValid(password), reason);
+                }
+
+                static Stream<Arguments> passwordsAndProblemCounts() {
+                    return Stream.of(
+                            Arguments.of("a", 3),                     // short, no digit, no upper case
+                            Arguments.of("A".repeat(65) + "1", 1),    // too long
+                            Arguments.of("abcdefgh", 2));             // no digit, no upper case
+                }
+
+                @ParameterizedTest(name = "{0} has {1} problem(s)")
+                @MethodSource("passwordsAndProblemCounts")
+                void countsProblems(String password, int expectedCount) {
+                    assertEquals(expectedCount, policy.problems(password).size());
+                }
+
+                static final List<String> LEAKED_PASSWORDS = List.of("password", "12345678", "qwerty");
+
+                @ParameterizedTest
+                @FieldSource("LEAKED_PASSWORDS")
+                void commonPasswordsAreRejected(String password) {
+                    assertFalse(policy.isValid(password));
+                }
+
+                @ParameterizedTest
+                @EnumSource(value = Role.class, names = {"SUPPORT", "ADMIN"})
+                void staffCanRefund(Role role) {
+                    assertTrue(role.canRefundOrders());
+                }
+
+                @ParameterizedTest
+                @EnumSource(value = Role.class, names = {"SUPPORT", "ADMIN"}, mode = EnumSource.Mode.EXCLUDE)
+                void othersCannotRefund(Role role) {
+                    assertFalse(role.canRefundOrders());
+                }
+            }
+        - type: code
+          language: text
+          caption: PasswordPolicyTest in the output of mvn test
+          code: |
+            [INFO] Running com.example.advanced.PasswordPolicyTest
+            [INFO] Tests run: 24, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.505 s -- in com.example.advanced.PasswordPolicyTest
+        - type: list
+          items:
+            - 'Eight methods produce 24 test results — one per row. Each row passes or fails on its own.'
+            - '`@NullAndEmptySource` plus `@ValueSource` gives four invocations: null, "", "   " and a tab.'
+            - 'The CSV values are trimmed, so `SECRETPASS,  needs a digit` gives "needs a digit". Wrap values in single quotes to keep spaces or commas: `''a, b''`.'
+            - 'The message `() -> "problems were " + …` is a supplier, built only when the assertion fails.'
+            - 'JUnit converts strings to `boolean`, `int`, enums, dates and more automatically (implicit conversion).'
+        - type: heading
+          text: Tags, tag expressions and assumptions
+        - type: paragraph
+          text: >-
+            `@Tag` works on classes and methods; a method inherits the class tags. Surefire passes **tag expressions** to
+            JUnit with `-Dgroups` and `-DexcludedGroups`.
+        - type: table
+          headers: [Command, Runs]
+          rows:
+            - ['`mvn test -Dgroups=fast`', 'Everything tagged `fast` (here, all of `PasswordPolicyTest`)']
+            - ['`mvn test -Dgroups="smoke | critical"`', Tagged smoke or critical]
+            - ['`mvn test -Dgroups="api & !slow"`', 'Tagged api and not slow']
+            - ['`mvn test -DexcludedGroups=flaky`', Everything except flaky]
+        - type: paragraph
+          text: >-
+            An **assumption** checks a precondition inside a test. If it is false, the test stops and is reported as
+            **skipped (aborted)**, not failed — exactly right for "this test needs the staging payment sandbox".
+        - type: code
+          language: java
+          caption: src/test/java/com/example/advanced/AssumptionsTest.java
+          code: |
+            package com.example.advanced;
+
+            import static org.junit.jupiter.api.Assertions.assertEquals;
+            import static org.junit.jupiter.api.Assumptions.assumeTrue;
+            import static org.junit.jupiter.api.Assumptions.assumingThat;
+
+            import org.junit.jupiter.api.Test;
+
+            class AssumptionsTest {
+
+                private final String env = System.getProperty("env", "local");
+
+                @Test
+                void refundsNeedThePaymentSandbox() {
+                    assumeTrue(env.equals("staging"), "payment sandbox only exists on staging");
+                    // ... the refund steps would run here
+                }
+
+                @Test
+                void policyRulesHoldEverywhere() {
+                    PasswordPolicy policy = new PasswordPolicy();
+                    assumingThat(env.equals("local"),
+                            () -> System.out.println("running the extra local-only check"));
+                    assertEquals(1, policy.problems("Secretpass").size());
+                }
+            }
+    common_mistakes:
+      blocks:
+        - type: list
+          items:
+            - '**Putting expected results and logic in the data source.** A `@MethodSource` that calls the code under test to compute the "expected" value proves nothing. Expected values must be independent facts.'
+            - '**Huge CSV blocks inside test classes.** Past about ten rows, move data to a `@CsvFileSource` file that reviewers can read.'
+            - '**Forgetting that `@MethodSource` methods must be `static`** (unless the class uses `@TestInstance(PER_CLASS)`).'
+            - '**Using `if (!staging) return;`** instead of an assumption. The test then reports as passed even though it checked nothing.'
+            - '**Unreadable invocation names** such as `[3] [Ljava.lang.String;@1b2c`. Give the `name` attribute a meaningful pattern.'
+    exercises_beginner:
+      blocks:
+        - type: exercise
+          prompt: 'Write a parameterized test that checks a 64-character password with an upper-case letter and a digit is valid, but a 65-character one has the problem "too long". Use `@CsvSource` with the lengths.'
+          solution: |
+            ```java
+            @ParameterizedTest(name = "length {0} valid={1}")
+            @CsvSource({"64, true", "65, false"})
+            void lengthLimit(int length, boolean valid) {
+                String password = "A1" + "x".repeat(length - 2);
+                assertEquals(valid, policy.isValid(password));
+            }
+            ```
+        - type: exercise
+          prompt: 'Which source would you use to run a test once for every value of an enum `Browser` except `SAFARI`?'
+          solution: '`@EnumSource(value = Browser.class, names = "SAFARI", mode = EnumSource.Mode.EXCLUDE)`.'
+        - type: exercise
+          prompt: What is the difference between a test that calls `assumeTrue(false)` and one that calls `assertTrue(false)`?
+          solution: 'The assumption aborts the test and reports it as skipped; the assertion fails the test. Assumptions express "this test does not apply here", assertions express "the product is wrong".'
+    interview_questions:
+      blocks:
+        - type: qa
+          items:
+            - q: How do you do data-driven testing in JUnit?
+              a: >-
+                With `@ParameterizedTest` and a source: `@ValueSource` for single values, `@CsvSource` or `@CsvFileSource`
+                for tables of inputs and expected results, `@MethodSource` or `@FieldSource` for objects or generated data,
+                `@EnumSource` for enum values and `@ArgumentsSource` for a reusable custom provider. Each row runs as a
+                separate test with its own name and result.
+            - q: How do you run only smoke tests in JUnit from Maven?
+              a: >-
+                Tag them with `@Tag("smoke")` and run `mvn test -Dgroups=smoke`. Tag expressions combine tags with `&`,
+                `|` and `!`, for example `-Dgroups="smoke & !slow"`.
+    topic_assessment:
+      blocks:
+        - type: qa
+          items:
+            - q: How many test results does `@NullAndEmptySource` with `@ValueSource(strings = {" "})` produce for a String parameter?
+              a: Three — null, the empty string and a single space.
+            - q: Where must a file used by `@CsvFileSource(resources = "/data.csv")` live in a Maven project?
+              a: 'In `src/test/resources/data.csv`, so it is copied to the test classpath root.'
+  intermediate:
+    internals:
+      blocks:
+        - type: heading
+          text: Dynamic tests and parameterized classes
+        - type: paragraph
+          text: >-
+            Parameterized tests are fixed at compile time: one method, many rows. A **dynamic test** is created while the
+            suite runs. A `@TestFactory` method returns a stream or collection of `DynamicTest` objects (optionally inside
+            `DynamicContainer`s), each with a name and an executable. Use it when the list of checks is itself data —
+            every endpoint in a contract file, every link on a page, every row in a test-data API.
+        - type: code
+          language: java
+          caption: src/test/java/com/example/advanced/EndpointStatusTest.java
+          code: |
+            package com.example.advanced;
+
+            import static org.junit.jupiter.api.Assertions.assertEquals;
+            import static org.junit.jupiter.api.DynamicTest.dynamicTest;
+
+            import java.net.URI;
+            import java.net.http.HttpClient;
+            import java.net.http.HttpRequest;
+            import java.net.http.HttpResponse;
+            import java.util.Map;
+            import java.util.stream.Stream;
+            import org.junit.jupiter.api.DynamicTest;
+            import org.junit.jupiter.api.Tag;
+            import org.junit.jupiter.api.TestFactory;
+
+            @Tag("api")
+            class EndpointStatusTest {
+
+                private static final String BASE_URL = System.getProperty("api.url", "http://localhost:3412");
+                private final HttpClient client = HttpClient.newHttpClient();
+
+                @TestFactory
+                Stream<DynamicTest> publicEndpointsAnswer() {
+                    // In a real suite this map could come from an OpenAPI file or a CSV owned by the team.
+                    Map<String, Integer> expected = Map.of(
+                            "/health", 200,
+                            "/books", 200,
+                            "/books/1", 200,
+                            "/books/9999", 404,
+                            "/no-such-path", 404);
+
+                    return expected.entrySet().stream()
+                            .sorted(Map.Entry.comparingByKey())
+                            .map(entry -> dynamicTest("GET " + entry.getKey() + " -> " + entry.getValue(),
+                                    () -> assertEquals(entry.getValue(), statusOf(entry.getKey()))));
+                }
+
+                private int statusOf(String path) throws Exception {
+                    HttpRequest request = HttpRequest.newBuilder(URI.create(BASE_URL + path)).build();
+                    return client.send(request, HttpResponse.BodyHandlers.discarding()).statusCode();
+                }
+            }
+        - type: callout
+          tone: warning
+          text: >-
+            Dynamic tests do not get `@BeforeEach` / `@AfterEach` around each dynamic test — those run once around the
+            whole `@TestFactory` method. Put per-check setup inside the executable.
+        - type: paragraph
+          text: >-
+            A **parameterized class** (`@ParameterizedClass`, added in JUnit 5.13) runs **every** test in the class once per
+            argument set — ideal for "run this whole suite for each role" or "for each locale". The argument is injected
+            into a field annotated with `@Parameter` (or into the constructor).
+        - type: code
+          language: java
+          caption: src/test/java/com/example/advanced/PerRoleTest.java
+          code: |
+            package com.example.advanced;
+
+            import static org.junit.jupiter.api.Assertions.assertNotNull;
+            import static org.junit.jupiter.api.Assertions.assertTrue;
+
+            import org.junit.jupiter.api.Test;
+            import org.junit.jupiter.params.Parameter;
+            import org.junit.jupiter.params.ParameterizedClass;
+            import org.junit.jupiter.params.provider.EnumSource;
+
+            @ParameterizedClass(name = "as {0}")
+            @EnumSource(Role.class)
+            class PerRoleTest {
+
+                @Parameter
+                Role role;
+
+                @Test
+                void roleHasAName() {
+                    assertNotNull(role.name());
+                }
+
+                @Test
+                void onlyStaffRefund() {
+                    assertTrue(role.canRefundOrders() == (role == Role.SUPPORT || role == Role.ADMIN));
+                }
+            }
+        - type: heading
+          text: The extension model
+        - type: paragraph
+          text: >-
+            An **extension** is a class that JUnit calls at defined points: before and after all tests, before and after
+            each test, around the test method itself, when parameters are resolved, when a test passes, fails or is
+            skipped, and when an exception is thrown. You register it with `@ExtendWith(MyExtension.class)` on a class or
+            a base class, with `@RegisterExtension` on a field (when it needs constructor arguments), or globally via
+            `META-INF/services` plus `junit.jupiter.extensions.autodetection.enabled=true`. Frameworks plug in this way:
+            `MockitoExtension`, the Allure and Spring extensions, Playwright's JUnit fixtures and Selenium screenshot
+            helpers are all extensions.
+        - type: table
+          headers: [Extension interface, Called]
+          rows:
+            - ['`BeforeAllCallback`, `AfterAllCallback`', Once around the class]
+            - ['`BeforeEachCallback`, `AfterEachCallback`', 'Around each test, outside `@BeforeEach`/`@AfterEach`']
+            - ['`BeforeTestExecutionCallback`, `AfterTestExecutionCallback`', 'Immediately around the test method only']
+            - ['`ParameterResolver`', 'To supply test method or constructor parameters (e.g. a `WebDriver`)']
+            - ['`TestWatcher`', 'After the result is known: `testSuccessful`, `testFailed`, `testAborted`, `testDisabled`']
+            - ['`TestExecutionExceptionHandler`', 'When the test throws; can swallow, translate or rethrow']
+            - ['`InvocationInterceptor`', Wraps the actual invocation — used for custom timeouts or running on another thread]
+    practical_implementation:
+      blocks:
+        - type: heading
+          text: Two extensions every framework ends up with
+        - type: code
+          language: java
+          caption: src/test/java/com/example/advanced/extensions/TimingExtension.java
+          code: |
+            package com.example.advanced.extensions;
+
+            import org.junit.jupiter.api.extension.AfterTestExecutionCallback;
+            import org.junit.jupiter.api.extension.BeforeTestExecutionCallback;
+            import org.junit.jupiter.api.extension.ExtensionContext;
+
+            /** Logs how long each test method took. State goes in the context's Store, not in fields. */
+            public class TimingExtension implements BeforeTestExecutionCallback, AfterTestExecutionCallback {
+
+                private static final ExtensionContext.Namespace NAMESPACE =
+                        ExtensionContext.Namespace.create(TimingExtension.class);
+
+                @Override
+                public void beforeTestExecution(ExtensionContext context) {
+                    context.getStore(NAMESPACE).put("start", System.nanoTime());
+                }
+
+                @Override
+                public void afterTestExecution(ExtensionContext context) {
+                    long start = context.getStore(NAMESPACE).remove("start", long.class);
+                    long millis = (System.nanoTime() - start) / 1_000_000;
+                    System.out.printf("[timing] %s took %d ms%n", context.getDisplayName(), millis);
+                }
+            }
+        - type: code
+          language: java
+          caption: src/test/java/com/example/advanced/extensions/ResultLoggerExtension.java
+          code: |
+            package com.example.advanced.extensions;
+
+            import java.util.Optional;
+            import org.junit.jupiter.api.extension.ExtensionContext;
+            import org.junit.jupiter.api.extension.TestWatcher;
+
+            /** Reacts to results. A UI framework takes its screenshot in testFailed. */
+            public class ResultLoggerExtension implements TestWatcher {
+
+                @Override
+                public void testSuccessful(ExtensionContext context) {
+                    System.out.println("[result] PASSED  " + context.getDisplayName());
+                }
+
+                @Override
+                public void testFailed(ExtensionContext context, Throwable cause) {
+                    System.out.println("[result] FAILED  " + context.getDisplayName() + ": " + cause.getMessage());
+                    // e.g. save a screenshot named after context.getRequiredTestMethod().getName()
+                }
+
+                @Override
+                public void testAborted(ExtensionContext context, Throwable cause) {
+                    System.out.println("[result] SKIPPED " + context.getDisplayName() + ": " + cause.getMessage());
+                }
+
+                @Override
+                public void testDisabled(ExtensionContext context, Optional<String> reason) {
+                    System.out.println("[result] DISABLED " + context.getDisplayName() + ": " + reason.orElse("-"));
+                }
+            }
+        - type: code
+          language: java
+          caption: src/test/java/com/example/advanced/CheckoutFlowTest.java
+          code: |
+            package com.example.advanced;
+
+            import static org.junit.jupiter.api.Assertions.assertEquals;
+            import static org.junit.jupiter.api.Assertions.assertTimeout;
+            import static org.junit.jupiter.api.Assumptions.assumeTrue;
+
+            import com.example.advanced.extensions.ResultLoggerExtension;
+            import com.example.advanced.extensions.TimingExtension;
+            import java.time.Duration;
+            import java.util.ArrayList;
+            import java.util.List;
+            import java.util.concurrent.TimeUnit;
+            import org.junit.jupiter.api.Disabled;
+            import org.junit.jupiter.api.MethodOrderer;
+            import org.junit.jupiter.api.Order;
+            import org.junit.jupiter.api.Test;
+            import org.junit.jupiter.api.TestInstance;
+            import org.junit.jupiter.api.TestMethodOrder;
+            import org.junit.jupiter.api.Timeout;
+            import org.junit.jupiter.api.extension.ExtendWith;
+            import org.junit.jupiter.api.parallel.Execution;
+            import org.junit.jupiter.api.parallel.ExecutionMode;
+
+            @ExtendWith({TimingExtension.class, ResultLoggerExtension.class})
+            @TestInstance(TestInstance.Lifecycle.PER_CLASS)        // one instance: steps share the list below
+            @TestMethodOrder(MethodOrderer.OrderAnnotation.class)  // run in @Order order
+            @Execution(ExecutionMode.SAME_THREAD)                  // ordered steps must not run in parallel
+            class CheckoutFlowTest {
+
+                private final List<String> steps = new ArrayList<>();
+
+                @Test
+                @Order(1)
+                void addToCart() {
+                    steps.add("cart");
+                }
+
+                @Test
+                @Order(2)
+                @Timeout(value = 2, unit = TimeUnit.SECONDS)   // fails the test if it runs longer
+                void enterAddress() throws InterruptedException {
+                    Thread.sleep(50);
+                    steps.add("address");
+                }
+
+                @Test
+                @Order(3)
+                void payment() {
+                    assertTimeout(Duration.ofMillis(500), () -> steps.add("payment"));
+                    assertEquals(List.of("cart", "address", "payment"), steps);
+                }
+
+                @Test
+                @Order(4)
+                void refund() {
+                    assumeTrue(System.getenv("PAYMENT_SANDBOX_URL") != null, "no payment sandbox configured");
+                }
+
+                @Test
+                @Order(5)
+                @Disabled("BUG-311: gift cards not released yet")
+                void giftCard() {
+                }
+            }
+        - type: code
+          language: text
+          caption: CheckoutFlowTest lines from the output of mvn test
+          code: |
+            [timing] addToCart() took 18 ms
+            [result] PASSED  addToCart()
+            [timing] enterAddress() took 75 ms
+            [result] PASSED  enterAddress()
+            [timing] payment() took 9 ms
+            [result] PASSED  payment()
+            [timing] refund() took 6 ms
+            [result] SKIPPED refund(): Assumption failed: no payment sandbox configured
+            [result] DISABLED giftCard(): BUG-311: gift cards not released yet
+            [WARNING] Tests run: 5, Failures: 0, Errors: 0, Skipped: 2, Time elapsed: 0.325 s -- in com.example.advanced.CheckoutFlowTest
+        - type: callout
+          tone: warning
+          text: >-
+            Ordered, state-sharing tests are shown here to teach the annotations — use them sparingly. When step 1 fails,
+            steps 2 to 5 fail for the wrong reason. Prefer independent tests that each set up their own state through
+            the API, and keep ordering for genuinely sequential checks such as a create-read-update-delete smoke flow.
+        - type: table
+          caption: Timeouts
+          headers: [Tool, Behaviour]
+          rows:
+            - ['`@Timeout(5)`', 'Fails the test (and lifecycle methods it annotates) after 5 seconds; by default the test runs in the same thread and is interrupted']
+            - ['`assertTimeout(duration, code)`', 'Runs the code in the same thread, waits for it to finish, then fails if it took too long']
+            - ['`assertTimeoutPreemptively(duration, code)`', 'Runs the code in a **different thread** and abandons it at the deadline — breaks code that relies on ThreadLocal, such as a ThreadLocal WebDriver or a transaction']
+            - ['`junit.jupiter.execution.timeout.default = 5 m`', 'A default timeout for every test, set in junit-platform.properties']
+        - type: heading
+          text: Parallel execution
+        - type: paragraph
+          text: >-
+            JUnit runs tests in one thread unless you enable parallel execution in `src/test/resources/junit-platform.properties`.
+            Two settings decide what runs concurrently: `mode.default` for methods within a class and
+            `mode.classes.default` for top-level classes. A common, safe start for UI and API suites is "classes in
+            parallel, methods in a class one after another".
+        - type: code
+          language: properties
+          caption: src/test/resources/junit-platform.properties
+          code: |
+            # Run test classes in parallel; methods inside one class run sequentially.
+            junit.jupiter.execution.parallel.enabled = true
+            junit.jupiter.execution.parallel.mode.default = same_thread
+            junit.jupiter.execution.parallel.mode.classes.default = concurrent
+            # Fixed pool of 4 threads (the "dynamic" strategy uses factor x CPU cores instead).
+            junit.jupiter.execution.parallel.config.strategy = fixed
+            junit.jupiter.execution.parallel.config.fixed.parallelism = 4
+        - type: code
+          language: java
+          caption: src/test/java/com/example/advanced/SharedResourceTest.java
+          code: |
+            package com.example.advanced;
+
+            import static org.junit.jupiter.api.Assertions.assertEquals;
+
+            import org.junit.jupiter.api.Test;
+            import org.junit.jupiter.api.parallel.ResourceLock;
+
+            class SharedResourceTest {
+
+                static int counter = 0;   // shared state: guarded by the lock below
+
+                @Test
+                @ResourceLock("counter")
+                void incrementsTheSharedCounter() {
+                    int before = counter;
+                    counter = before + 1;
+                    System.out.println("[parallel] " + Thread.currentThread().getName() + " ran SharedResourceTest");
+                    assertEquals(before + 1, counter);
+                }
+            }
+        - type: list
+          items:
+            - 'With this file in place, `mvn test` ran all 45 tests of the project with classes in parallel: the console lines of different classes interleave, for example `[parallel] ForkJoinPool-1-worker-2 ran SharedResourceTest` appears between two `CheckoutFlowTest` steps, and the summary is `Tests run: 45, Failures: 0, Errors: 0, Skipped: 3`.'
+            - '`@Execution(ExecutionMode.SAME_THREAD)` or `CONCURRENT` overrides the default for one class or method.'
+            - '`@ResourceLock("name")` makes every test that declares the same lock run one at a time, while others still run in parallel. Use it for a shared account, file or database table.'
+            - '`@Isolated` runs a class completely alone.'
+            - 'Parallel execution only helps if the tests are independent: one WebDriver per test, unique test data, no static mutable fields.'
+    scenarios:
+      blocks:
+        - type: paragraph
+          text: >-
+            **From 40 minutes to 12.** A team's REST Assured suite of 600 tests ran sequentially. Turning on
+            `mode.default = concurrent` immediately produced random failures: two tests created a user with the same
+            e-mail address, and a static `RequestSpecification` was being modified by a helper. They first switched to
+            `mode.classes.default = concurrent` with methods sequential, generated unique e-mail addresses per test, made
+            the specification immutable and added `@ResourceLock("admin-settings")` to the four tests that changed global
+            settings. The suite stayed green and finished in 12 minutes on 4 threads.
+        - type: paragraph
+          text: >-
+            **Data owned by the business.** Product owners maintained a spreadsheet of discount rules. Exporting it as
+            `discount-rules.csv` and feeding it into a `@CsvFileSource` test meant a new rule became a new test without a
+            code change, and each failing row appeared by name in the report.
+    common_mistakes:
+      blocks:
+        - type: list
+          items:
+            - '**Storing extension state in instance fields.** JUnit may reuse one extension instance for many tests and threads; use `context.getStore(namespace)`.'
+            - '**Enabling parallel execution before tests are independent.** Fix shared data, static fields and shared browser sessions first.'
+            - '**Relying on the default method order.** It is deterministic but intentionally not obvious; use `@TestMethodOrder` when order really matters.'
+            - '**Using `assertTimeoutPreemptively` with Selenium or Spring transactions.** The code runs on another thread, so ThreadLocal state is missing.'
+            - '**A `@TestFactory` that returns tests nobody can identify.** Give every dynamic test a descriptive name.'
+    exercises_intermediate:
+      blocks:
+        - type: exercise
+          prompt: Turn `EndpointStatusTest` into dynamic tests grouped by expected status, so the report shows a container "200" and a container "404".
+          solution: |
+            ```java
+            @TestFactory
+            Stream<DynamicContainer> groupedByStatus() {
+                Map<Integer, List<String>> byStatus = Map.of(
+                        200, List.of("/health", "/books", "/books/1"),
+                        404, List.of("/books/9999", "/no-such-path"));
+                return byStatus.entrySet().stream().map(group -> DynamicContainer.dynamicContainer(
+                        String.valueOf(group.getKey()),
+                        group.getValue().stream().map(path -> dynamicTest("GET " + path,
+                                () -> assertEquals(group.getKey(), statusOf(path))))));
+            }
+            ```
+            (Import `org.junit.jupiter.api.DynamicContainer` and `java.util.List`.)
+        - type: exercise
+          prompt: Write a `ParameterResolver` extension that injects a `BaseUrl` parameter (a record `BaseUrl(String value)`) filled from the system property `base.url`.
+          solution: |
+            ```java
+            public record BaseUrl(String value) {}
+
+            public class BaseUrlResolver implements ParameterResolver {
+                @Override
+                public boolean supportsParameter(ParameterContext p, ExtensionContext e) {
+                    return p.getParameter().getType() == BaseUrl.class;
+                }
+
+                @Override
+                public Object resolveParameter(ParameterContext p, ExtensionContext e) {
+                    return new BaseUrl(System.getProperty("base.url", "http://localhost:3412"));
+                }
+            }
+
+            // usage
+            @ExtendWith(BaseUrlResolver.class)
+            class SomeApiTest {
+                @Test
+                void health(BaseUrl baseUrl) { /* use baseUrl.value() */ }
+            }
+            ```
+        - type: exercise
+          prompt: Configure JUnit so every method of every class runs in parallel using one thread per CPU core. Which setting do you change in the properties file shown, and what risk does it bring?
+          solution: 'Set `junit.jupiter.execution.parallel.mode.default = concurrent` and `junit.jupiter.execution.parallel.config.strategy = dynamic` with `junit.jupiter.execution.parallel.config.dynamic.factor = 1`. Now methods of the same class also run at the same time, so any shared instance state (with `PER_CLASS`) or static state becomes a race condition.'
+    interview_questions:
+      blocks:
+        - type: qa
+          items:
+            - q: How would you take a screenshot when a JUnit Selenium test fails?
+              a: >-
+                Write an extension that implements `TestWatcher.testFailed` (or `AfterTestExecutionCallback` and check
+                `context.getExecutionException()`), get the driver of the current test — from the test instance, a
+                ThreadLocal or the extension store — call `getScreenshotAs`, and save or attach it to the report under the
+                test's name. Register it once on a base test class with `@ExtendWith`.
+            - q: How do you run JUnit tests in parallel and keep them safe?
+              a: >-
+                Enable it in `junit-platform.properties` (`parallel.enabled`, `mode.default`, `mode.classes.default` and a
+                strategy). Make tests independent — one driver per test, unique data, no shared mutable statics — and use
+                `@ResourceLock` or `@Execution(SAME_THREAD)` for the few tests that need a shared resource.
+            - q: What is the difference between a parameterized test and a dynamic test?
+              a: >-
+                A parameterized test is one method declared at compile time and invoked for each set of arguments from a
+                source. A dynamic test is created at runtime by a `@TestFactory`, so the number and names of tests can
+                depend on data discovered while running. Dynamic tests do not get per-test `@BeforeEach`/`@AfterEach`.
+            - q: When would you use @ParameterizedClass instead of @ParameterizedTest?
+              a: >-
+                When every test in a class should run for each argument — for example the whole permissions suite once
+                per role, or a checkout suite per locale — instead of parameterizing each method separately.

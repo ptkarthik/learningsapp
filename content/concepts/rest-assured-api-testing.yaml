@@ -1,0 +1,556 @@
+slug: rest-assured-api-testing
+title: API Testing with REST Assured (Java)
+summary: Test REST APIs in Java with REST Assured and JUnit — the given/when/then style, GPath assertions, extracting values, reusable specifications, object mapping and data-driven negative tests.
+baseDifficulty: intermediate
+estMinutes: 55
+technologies: [api-testing, java]
+techVersionNote: REST Assured 7.0 and JUnit 6.1 on Java 17 or later. REST Assured 7 moved the path engine into a separate json-path-gpath dependency.
+provenance:
+  authorKind: ai
+  model: claude-opus-5-5
+  promptVersion: batch5-1
+prerequisites:
+  - { slug: api-testing-fundamentals, strength: required }
+  - { slug: unit-testing, strength: recommended }
+objectives:
+  beginner:
+    - Set up a Maven project with REST Assured and JUnit.
+    - Write tests in the given/when/then style and assert on status, headers and body.
+    - Use GPath expressions to check values inside JSON lists.
+  intermediate:
+    - Extract values and chain requests, such as logging in and using the token.
+    - Reuse configuration with RequestSpecBuilder and ResponseSpecBuilder.
+    - Deserialise responses into Java records and write parameterized negative tests.
+references:
+  - url: https://rest-assured.io/docs/getting-started/
+    title: REST Assured — Getting started
+    publisher: REST Assured
+    isOfficial: true
+  - url: https://rest-assured.io/docs/usage/setup/
+    title: REST Assured — Path engines and static imports
+    publisher: REST Assured
+    isOfficial: true
+  - url: https://rest-assured.io/docs/usage/specification-reuse/
+    title: REST Assured — Specification re-use
+    publisher: REST Assured
+    isOfficial: true
+  - url: https://docs.junit.org/current/user-guide/
+    title: JUnit User Guide
+    publisher: JUnit
+    isOfficial: true
+
+levels:
+  beginner:
+    what_is:
+      blocks:
+        - type: paragraph
+          text: >-
+            **REST Assured** is an open-source Java library for testing HTTP APIs. It gives you a readable,
+            behaviour-driven style — `given()` the request details, `when()` you send it, `then()` check the response —
+            and runs inside a normal test framework such as JUnit or TestNG.
+        - type: code
+          language: java
+          caption: The shape of every REST Assured test
+          code: |
+            given()                       // request: headers, auth, body, parameters
+                .contentType(ContentType.JSON)
+                .body(newBook)
+            .when()                       // action: method and path
+                .post("/books")
+            .then()                       // assertions on the response
+                .statusCode(201)
+                .body("title", equalTo("Effective Java"));
+    why_exists:
+      blocks:
+        - type: paragraph
+          text: >-
+            Many companies build their back ends in Java, and their automation frameworks follow. REST Assured removes the
+            boilerplate of raw HTTP clients — building requests, parsing JSON, comparing values — so tests read almost like
+            the API's specification. It is one of the most frequently requested skills in Java SDET job descriptions.
+    analogy:
+      blocks:
+        - type: paragraph
+          text: >-
+            A test written with REST Assured reads like a recipe card in three parts: the ingredients (given), the cooking
+            step (when) and how the dish must look and taste (then). Anyone can follow it without knowing how the oven
+            works.
+    simple_explanation:
+      blocks:
+        - type: heading
+          text: Setting up the project
+        - type: paragraph
+          text: >-
+            Install a JDK (17 or later) and Maven, then create this `pom.xml`. Since REST Assured 7.0.0 the JSON path
+            engine is a separate module, `json-path-gpath`; without it, any path assertion such as `body("title", …)` fails
+            with a message telling you to add it. The `json-schema-validator` module adds schema checks and brings Jackson,
+            which REST Assured uses to turn Java maps and objects into JSON and back.
+        - type: code
+          language: xml
+          caption: pom.xml
+          code: |
+            <?xml version="1.0" encoding="UTF-8"?>
+            <project xmlns="http://maven.apache.org/POM/4.0.0"
+                     xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+                     xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
+              <modelVersion>4.0.0</modelVersion>
+              <groupId>com.example</groupId>
+              <artifactId>api-tests</artifactId>
+              <version>1.0-SNAPSHOT</version>
+
+              <properties>
+                <maven.compiler.release>17</maven.compiler.release>
+                <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
+                <rest-assured.version>7.0.0</rest-assured.version>
+              </properties>
+
+              <dependencies>
+                <!-- REST Assured first, before JUnit, so the right Hamcrest version is used -->
+                <dependency>
+                  <groupId>io.rest-assured</groupId>
+                  <artifactId>rest-assured</artifactId>
+                  <version>${rest-assured.version}</version>
+                  <scope>test</scope>
+                </dependency>
+                <dependency>
+                  <groupId>io.rest-assured</groupId>
+                  <artifactId>json-path-gpath</artifactId>
+                  <version>${rest-assured.version}</version>
+                  <scope>test</scope>
+                </dependency>
+                <dependency>
+                  <groupId>io.rest-assured</groupId>
+                  <artifactId>json-schema-validator</artifactId>
+                  <version>${rest-assured.version}</version>
+                  <scope>test</scope>
+                </dependency>
+                <dependency>
+                  <groupId>org.junit.jupiter</groupId>
+                  <artifactId>junit-jupiter</artifactId>
+                  <version>6.1.3</version>
+                  <scope>test</scope>
+                </dependency>
+              </dependencies>
+
+              <build>
+                <plugins>
+                  <plugin>
+                    <groupId>org.apache.maven.plugins</groupId>
+                    <artifactId>maven-surefire-plugin</artifactId>
+                    <version>3.5.4</version>
+                  </plugin>
+                </plugins>
+              </build>
+            </project>
+        - type: table
+          caption: The assertions you will use most
+          headers: [Code, Checks]
+          rows:
+            - ['`.statusCode(201)`', The status code]
+            - ['`.contentType(ContentType.JSON)`', The response content type]
+            - ['`.header("Location", matchesPattern("/books/\\d+"))`', A header value against a Hamcrest matcher]
+            - ['`.body("title", equalTo("Refactoring"))`', A value at a GPath in the JSON body]
+            - ['`.body("items.title", hasItem("Clean Code"))`', 'A list of values: `items.title` collects `title` from every item']
+            - ['`.body("items.size()", equalTo(3))`', The number of items]
+            - ['`.time(lessThan(2000L))`', Response time in milliseconds]
+    practical_implementation:
+      blocks:
+        - type: paragraph
+          text: >-
+            Save this class as `src/test/java/com/example/api/BooksApiTest.java`, start the practice API, and run
+            `mvn test`.
+        - type: code
+          language: java
+          caption: BooksApiTest.java
+          code: |
+            package com.example.api;
+
+            import static io.restassured.RestAssured.given;
+            import static io.restassured.RestAssured.when;
+            import static org.hamcrest.Matchers.contains;
+            import static org.hamcrest.Matchers.equalTo;
+            import static org.hamcrest.Matchers.hasItem;
+            import static org.hamcrest.Matchers.hasKey;
+            import static org.hamcrest.Matchers.lessThan;
+            import static org.hamcrest.Matchers.matchesPattern;
+            import static org.hamcrest.Matchers.not;
+            import static org.hamcrest.Matchers.notNullValue;
+
+            import io.restassured.RestAssured;
+            import io.restassured.http.ContentType;
+            import java.util.Map;
+            import org.junit.jupiter.api.BeforeAll;
+            import org.junit.jupiter.api.BeforeEach;
+            import org.junit.jupiter.api.Test;
+
+            class BooksApiTest {
+
+                @BeforeAll
+                static void configure() {
+                    RestAssured.baseURI = "http://localhost";
+                    RestAssured.port = 3333;
+                    // Print the request and response only when an assertion fails.
+                    RestAssured.enableLoggingOfRequestAndResponseIfValidationFails();
+                }
+
+                @BeforeEach
+                void resetData() {
+                    when().post("/reset").then().statusCode(204);
+                }
+
+                static String tokenFor(String username, String password) {
+                    return given()
+                            .contentType(ContentType.JSON)
+                            .body(Map.of("username", username, "password", password))
+                        .when()
+                            .post("/auth/login")
+                        .then()
+                            .statusCode(200)
+                            .extract().path("token");
+                }
+
+                @Test
+                void listsTheStartingBooks() {
+                    when()
+                        .get("/books")
+                    .then()
+                        .statusCode(200)
+                        .contentType(ContentType.JSON)
+                        .body("total", equalTo(3))
+                        .body("items.title", contains("Clean Code", "The Pragmatic Programmer", "Refactoring"))
+                        .body("items.findAll { it.year < 2000 }.author", hasItem("Martin Fowler"));
+                }
+
+                @Test
+                void readsOneBookWithoutInternalFields() {
+                    given()
+                        .pathParam("id", 1)
+                    .when()
+                        .get("/books/{id}")
+                    .then()
+                        .statusCode(200)
+                        .body("title", equalTo("Clean Code"))
+                        .body("year", equalTo(2008))
+                        .body("$", not(hasKey("ownerId")));
+                }
+
+                @Test
+                void unknownBookReturns404() {
+                    when()
+                        .get("/books/9999")
+                    .then()
+                        .statusCode(404)
+                        .body("error", equalTo("Book not found"));
+                }
+
+                @Test
+                void createsABook() {
+                    String token = tokenFor("alice", "alice-pass");
+
+                    String location =
+                        given()
+                            .header("Authorization", "Bearer " + token)
+                            .contentType(ContentType.JSON)
+                            .body(Map.of("title", "Effective Java", "author", "Joshua Bloch", "year", 2018))
+                        .when()
+                            .post("/books")
+                        .then()
+                            .statusCode(201)
+                            .header("Location", matchesPattern("/books/\\d+"))
+                            .body("id", notNullValue())
+                            .body("available", equalTo(true))
+                            .time(lessThan(2000L))
+                            .extract().header("Location");
+
+                    // The book was really stored.
+                    when().get(location).then().statusCode(200).body("title", equalTo("Effective Java"));
+                }
+
+                @Test
+                void creatingABookNeedsAToken() {
+                    given()
+                        .contentType(ContentType.JSON)
+                        .body(Map.of("title", "T", "author", "A", "year", 2000))
+                    .when()
+                        .post("/books")
+                    .then()
+                        .statusCode(401)
+                        .header("WWW-Authenticate", "Bearer");
+                }
+            }
+        - type: list
+          items:
+            - '`.extract().path("token")` pulls one value out of the response so the next request can use it.'
+            - '`items.findAll { it.year < 2000 }.author` is a GPath (Groovy) expression: it filters the list, then collects the authors.'
+            - '`"$"` means the whole JSON body, so `not(hasKey("ownerId"))` checks the internal owner field never leaks.'
+            - 'Static imports of `RestAssured` and Hamcrest `Matchers` methods are what make tests read like sentences.'
+        - type: code
+          language: text
+          caption: mvn test (summary)
+          code: |
+            [INFO] Tests run: 5, Failures: 0, Errors: 0, Skipped: 0
+            [INFO] BUILD SUCCESS
+    common_mistakes:
+      blocks:
+        - type: list
+          items:
+            - '**Missing `json-path-gpath` with REST Assured 7.** Path assertions fail with "no JSON path engine is on the classpath".'
+            - '**Forgetting `contentType(ContentType.JSON)`** when sending a body — the server may reject it with `415`.'
+            - '**Comparing numbers of the wrong type:** JSON integers come back as `Integer`, so use `equalTo(2008)`, not `equalTo(2008L)`.'
+            - '**Asserting only `statusCode(200)`** and never the body.'
+    exercises_beginner:
+      blocks:
+        - type: exercise
+          prompt: 'Write a test that checks `GET /books?author=hunt` returns exactly one book, "The Pragmatic Programmer".'
+          solution: |
+            ```java
+            @Test
+            void filtersByAuthor() {
+                given()
+                    .queryParam("author", "hunt")
+                .when()
+                    .get("/books")
+                .then()
+                    .statusCode(200)
+                    .body("total", equalTo(1))
+                    .body("items.title", contains("The Pragmatic Programmer"));
+            }
+            ```
+        - type: exercise
+          prompt: 'What does the GPath `items.findAll { it.available == false }.title` return for the starting data?'
+          solution: 'A list with one title: `["Refactoring"]` — the only book with `available: false`.'
+    interview_questions:
+      blocks:
+        - type: qa
+          items:
+            - q: Explain given, when and then in REST Assured.
+              a: >-
+                `given()` builds the request — headers, authentication, parameters and body. `when()` sends it with a
+                method and path. `then()` returns a validatable response for assertions on status, headers, body and
+                time. The style comes from behaviour-driven development and keeps each test readable.
+            - q: How do you pass a value from one response to the next request?
+              a: >-
+                Extract it — `.extract().path("token")`, `.extract().header("Location")` or `.extract().as(Type.class)` —
+                store it in a variable and use it when building the next request.
+    topic_assessment:
+      blocks:
+        - type: qa
+          items:
+            - q: Which dependency does REST Assured 7 need for `body("title", equalTo("x"))` to work?
+              a: '`io.rest-assured:json-path-gpath` (or `json-path-jayway` for JSONPath syntax).'
+            - q: What does `body("items.title", hasItem("Clean Code"))` check?
+              a: That the list of titles collected from every element of `items` contains "Clean Code".
+  intermediate:
+    internals:
+      blocks:
+        - type: heading
+          text: Specifications, object mapping and parameterized tests
+        - type: paragraph
+          text: >-
+            In a real suite, setting `RestAssured.baseURI` in every class and repeating headers gets messy. A
+            **RequestSpecification** bundles shared request settings and a **ResponseSpecification** bundles shared
+            checks; tests pass them to `given(spec)` and `then().spec(spec)`. Responses can be deserialised into Java
+            records with `.extract().as(Book.class)`, and JUnit's `@ParameterizedTest` runs one test per row of data.
+        - type: code
+          language: java
+          caption: BookRulesTest.java
+          code: |
+            package com.example.api;
+
+            import static io.restassured.RestAssured.given;
+            import static org.hamcrest.Matchers.equalTo;
+            import static org.hamcrest.Matchers.lessThan;
+            import static org.hamcrest.Matchers.empty;
+            import static org.hamcrest.Matchers.not;
+            import static org.junit.jupiter.api.Assertions.assertEquals;
+
+            import io.restassured.builder.RequestSpecBuilder;
+            import io.restassured.builder.ResponseSpecBuilder;
+            import io.restassured.http.ContentType;
+            import io.restassured.specification.RequestSpecification;
+            import io.restassured.specification.ResponseSpecification;
+            import java.util.Map;
+            import org.junit.jupiter.api.BeforeAll;
+            import org.junit.jupiter.api.BeforeEach;
+            import org.junit.jupiter.api.Test;
+            import org.junit.jupiter.params.ParameterizedTest;
+            import org.junit.jupiter.params.provider.CsvSource;
+
+            class BookRulesTest {
+
+                record Book(int id, String title, String author, int year, boolean available) {}
+
+                static RequestSpecification api;
+                static ResponseSpecification json;
+
+                @BeforeAll
+                static void buildSpecifications() {
+                    api = new RequestSpecBuilder()
+                        .setBaseUri(System.getProperty("api.baseUri", "http://localhost:3333"))
+                        .setContentType(ContentType.JSON)
+                        .build();
+                    json = new ResponseSpecBuilder()
+                        .expectContentType(ContentType.JSON)
+                        .expectResponseTime(lessThan(2000L))
+                        .build();
+                }
+
+                /** A request specification for a logged-in user (practice passwords are "<name>-pass"). */
+                static RequestSpecification asUser(String username) {
+                    String token = given(api)
+                        .body(Map.of("username", username, "password", username + "-pass"))
+                        .post("/auth/login")
+                        .then().statusCode(200)
+                        .extract().path("token");
+                    return new RequestSpecBuilder()
+                        .addRequestSpecification(api)
+                        .addHeader("Authorization", "Bearer " + token)
+                        .build();
+                }
+
+                @BeforeEach
+                void resetData() {
+                    given(api).post("/reset").then().statusCode(204);
+                }
+
+                @Test
+                void deserialisesABookIntoARecord() {
+                    Book book = given(api)
+                        .get("/books/2")
+                        .then().spec(json).statusCode(200)
+                        .extract().as(Book.class);
+
+                    assertEquals(new Book(2, "The Pragmatic Programmer", "Andrew Hunt and David Thomas", 1999, true), book);
+                }
+
+                @ParameterizedTest(name = "{0}")
+                @CsvSource(delimiter = '|', textBlock = """
+                    empty title           | {"title": "", "author": "A", "year": 2000}
+                    missing author        | {"title": "T", "year": 2000}
+                    year below 1450       | {"title": "T", "author": "A", "year": 1449}
+                    year as a string      | {"title": "T", "author": "A", "year": "2000"}
+                    available as a string | {"title": "T", "author": "A", "year": 2000, "available": "yes"}
+                    unknown field         | {"title": "T", "author": "A", "year": 2000, "isbn": "1"}
+                    """)
+                void rejectsInvalidBooks(String description, String body) {
+                    given(asUser("alice"))
+                        .body(body)
+                    .when()
+                        .post("/books")
+                    .then()
+                        .spec(json)
+                        .statusCode(400)
+                        .body("error", equalTo("Validation failed"))
+                        .body("details", not(empty()));
+
+                    given(api).get("/books").then().body("total", equalTo(3)); // nothing was stored
+                }
+
+                @Test
+                void usersCannotChangeOtherUsersBooks() {
+                    int id = given(asUser("alice"))
+                        .body(Map.of("title", "Mine", "author", "Alice", "year", 2024))
+                        .post("/books")
+                        .then().statusCode(201)
+                        .extract().path("id");
+
+                    given(asUser("bob"))
+                        .body(Map.of("title", "Hacked", "author", "Bob", "year", 2024))
+                        .put("/books/{id}", id)
+                        .then().statusCode(403);
+
+                    given(api).get("/books/{id}", id).then().body("title", equalTo("Mine"));
+                }
+
+                @ParameterizedTest(name = "{0} deletes book 1 -> {1}")
+                @CsvSource({"alice, 403", "bob, 403", "admin, 204"})
+                void onlyAdminsCanDelete(String username, int expectedStatus) {
+                    given(asUser(username)).delete("/books/1").then().statusCode(expectedStatus);
+                }
+            }
+        - type: list
+          items:
+            - '`System.getProperty("api.baseUri", …)` lets CI point the same tests at another environment: `mvn test -Dapi.baseUri=https://test-api.example.com`.'
+            - '`addRequestSpecification(api)` builds a new specification on top of the shared one, adding only the token.'
+            - 'The `textBlock` of `@CsvSource` uses `|` as the delimiter because the JSON bodies contain commas.'
+            - 'A Java **record** is an ideal response model: concise, immutable and compared by value in `assertEquals`.'
+        - type: callout
+          tone: note
+          text: >-
+            `RestAssured.baseURI` and similar static settings are global, shared by every test in the JVM. Prefer
+            specifications passed to `given(spec)`, especially before running tests in parallel; the REST Assured
+            documentation has a page on parallel tests.
+    practical_implementation:
+      blocks:
+        - type: heading
+          text: Running in CI and debugging
+        - type: code
+          language: bash
+          code: |
+            mvn test                                         # all tests
+            mvn test -Dtest=BookRulesTest                    # one class
+            mvn test -Dapi.baseUri=http://localhost:3333     # choose the environment
+            # Surefire writes JUnit XML reports to target/surefire-reports/ for CI to publish.
+        - type: table
+          caption: Logging options
+          headers: [Code, Logs]
+          rows:
+            - ['`given().log().all()`', 'The full request: method, URI, headers and body']
+            - ['`then().log().body()`', The response body]
+            - ['`then().log().ifValidationFails()`', 'The response, only when an assertion in that chain fails']
+            - ['`RestAssured.enableLoggingOfRequestAndResponseIfValidationFails()`', 'Both, for every failing test — a good global default']
+    scenarios:
+      blocks:
+        - type: paragraph
+          text: >-
+            A team upgraded from REST Assured 5 to 7 and 300 tests failed at once with "no JSON path engine is on the
+            classpath". Nothing was wrong with the API: version 7 made the path engine an explicit dependency. Adding
+            `json-path-gpath` fixed every test. Read the release notes before major-version upgrades of test libraries —
+            and upgrade on a branch where the suite can prove the change is safe.
+    common_mistakes:
+      blocks:
+        - type: list
+          items:
+            - '**Logging in inside every test step.** Build the authorised specification once per test (or once per class for read-only users).'
+            - '**Giant test methods** checking ten endpoints. One behaviour per test makes failures easy to understand.'
+            - '**Hard-coded environment URLs** in test classes. Read them from system properties or environment variables.'
+    exercises_intermediate:
+      blocks:
+        - type: exercise
+          prompt: 'Add a parameterized test for the `limit` query parameter: 0, 51 and -1 must return 400; 1 and 50 must return 200.'
+          solution: |
+            ```java
+            @ParameterizedTest
+            @CsvSource({"0, 400", "51, 400", "-1, 400", "1, 200", "50, 200"})
+            void validatesLimit(int limit, int expectedStatus) {
+                given(api).queryParam("limit", limit).get("/books").then().statusCode(expectedStatus);
+            }
+            ```
+        - type: exercise
+          prompt: 'Extract the whole list of books from `GET /books` into a `List<Book>` and assert that exactly one is unavailable.'
+          solution: |
+            ```java
+            @Test
+            void oneBookIsUnavailable() {
+                List<Book> books = given(api).get("/books").then().statusCode(200)
+                    .extract().jsonPath().getList("items", Book.class);
+
+                assertEquals(1, books.stream().filter(book -> !book.available()).count());
+            }
+            ```
+            (Add `import java.util.List;`.)
+    interview_questions:
+      blocks:
+        - type: qa
+          items:
+            - q: What are RequestSpecification and ResponseSpecification used for?
+              a: >-
+                To reuse common configuration. A RequestSpecification holds shared request settings — base URI, content
+                type, authentication headers — and a ResponseSpecification holds shared expectations such as content type
+                and maximum response time. Tests apply them with `given(spec)` and `then().spec(spec)`, which removes
+                duplication and keeps environment details in one place.
+            - q: How would you design a REST Assured framework?
+              a: >-
+                Maven or Gradle with JUnit or TestNG; configuration from system properties or environment variables;
+                request and response specifications; API client classes per resource that return responses; records or
+                POJOs for payloads; test-data builders; JSON schema validation; logging on failure; tagging or groups for
+                smoke and regression runs; and JUnit XML or Allure reports in CI.

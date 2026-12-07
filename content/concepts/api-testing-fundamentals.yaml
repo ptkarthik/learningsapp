@@ -1,0 +1,463 @@
+slug: api-testing-fundamentals
+title: API Testing Fundamentals
+summary: What API testing is, what to check in every response, how to design positive and negative API tests — and a local practice API that every lesson in this course uses.
+baseDifficulty: beginner
+estMinutes: 45
+technologies: [api-testing]
+provenance:
+  authorKind: ai
+  model: claude-opus-5-5
+  promptVersion: batch5-1
+prerequisites:
+  - { slug: http-basics, strength: required }
+  - { slug: test-design-techniques, strength: recommended }
+objectives:
+  beginner:
+    - Explain what API testing is and why teams test below the user interface.
+    - List what to check in an API response — status, headers, body, structure and time.
+    - Run the practice API and send your first requests to it.
+  intermediate:
+    - Design negative tests with equivalence partitions and boundary values for an endpoint.
+    - Explain idempotency and test it for PUT and DELETE.
+    - Keep API tests independent with reliable test-data setup.
+references:
+  - url: https://www.rfc-editor.org/rfc/rfc9110
+    title: 'RFC 9110: HTTP Semantics'
+    publisher: IETF
+    isOfficial: true
+  - url: https://developer.mozilla.org/en-US/docs/Web/HTTP/Status
+    title: HTTP response status codes
+    publisher: MDN Web Docs
+    isOfficial: false
+  - url: https://nodejs.org/en/download
+    title: Download Node.js
+    publisher: Node.js
+    isOfficial: true
+
+levels:
+  beginner:
+    what_is:
+      blocks:
+        - type: paragraph
+          text: >-
+            An **API** (application programming interface) is the way one program asks another to do something. A web
+            API receives HTTP requests — for example `GET /books/1` — and returns HTTP responses, usually with a JSON
+            body. **API testing** means sending those requests directly from a test and checking the responses, without
+            going through a user interface.
+        - type: paragraph
+          text: >-
+            Most modern applications are a front end (web or mobile) talking to one or more APIs. The business rules —
+            prices, permissions, validation, stored data — live behind the API, so testing the API tests the heart of
+            the system.
+    why_exists:
+      blocks:
+        - type: list
+          items:
+            - '**Faster and more stable than UI tests.** A request takes milliseconds and does not break when a button moves.'
+            - '**Earlier.** The API often exists before the screens do, so testing can start sooner.'
+            - '**Deeper.** You can send inputs the UI never allows — missing fields, wrong types, huge values — and check that the server rejects them safely.'
+            - '**Wider.** The same API may serve a website, mobile apps and partners; testing it once protects all of them.'
+        - type: paragraph
+          text: >-
+            This is why the test pyramid puts many API (service-level) tests below a smaller number of end-to-end UI
+            tests.
+    analogy:
+      blocks:
+        - type: paragraph
+          text: >-
+            Testing a restaurant by sending order tickets straight to the kitchen, instead of sitting at a table and
+            ordering through a waiter. You check that each ticket produces the right dish, that impossible orders are
+            refused politely, and that the kitchen never serves a dish to someone who did not pay — all much faster than
+            eating every meal in the dining room.
+    simple_explanation:
+      blocks:
+        - type: heading
+          text: What to check in every response
+        - type: table
+          headers: [Check, Example]
+          rows:
+            - [Status code, '`201 Created` after creating a book; `404 Not Found` for an unknown id']
+            - [Headers, '`Content-Type: application/json`; a `Location` header pointing at the new resource']
+            - [Body values, 'The returned `title` equals the title you sent']
+            - [Body structure (schema), 'Every book has an integer `id`, string `title`, boolean `available` — and nothing secret such as an internal owner id']
+            - [Error responses, 'A clear message and the right status code, never a stack trace']
+            - [Side effects, 'After `DELETE`, a `GET` of the same id returns `404`']
+            - [Response time, 'Within an agreed limit, for example under 500 ms in the test environment']
+        - type: heading
+          text: REST conventions you will test against
+        - type: table
+          headers: [Request, Meaning, Usual success response]
+          rows:
+            - ['`GET /books`', List books, '`200 OK` with a list']
+            - ['`GET /books/1`', Read one book, '`200 OK`; `404` if it does not exist']
+            - ['`POST /books`', Create a book, '`201 Created` with a `Location` header']
+            - ['`PUT /books/1`', Replace book 1, '`200 OK` (or `204 No Content`)']
+            - ['`DELETE /books/1`', Delete book 1, '`204 No Content`']
+        - type: callout
+          tone: note
+          text: >-
+            These are conventions, not laws. Every API documents its own behaviour — usually in an OpenAPI specification —
+            and that documentation is your test basis.
+    practical_implementation:
+      blocks:
+        - type: heading
+          text: The practice API
+        - type: paragraph
+          text: >-
+            Public practice APIs come and go, limit requests and cannot be reset. So this course uses a small API you run
+            on your own computer. It needs only Node.js 18 or later — no packages to install. Save the file below as
+            `practice-api.mjs`, then run `node practice-api.mjs` in a terminal. It prints
+            `Practice API on http://localhost:3333` and keeps running until you press Ctrl+C.
+        - type: code
+          language: javascript
+          caption: practice-api.mjs
+          code: |
+            // practice-api.mjs — a small REST API to practise API testing against.
+            // Needs only Node.js 18 or later. Start it with:  node practice-api.mjs
+            // It listens on http://localhost:3333 (set PORT to change) and keeps data in memory.
+            import { createServer } from 'node:http';
+            import { createHmac, timingSafeEqual } from 'node:crypto';
+
+            const PORT = Number(process.env.PORT ?? 3333);
+            const SECRET = 'practice-only-secret'; // never hard-code a real signing key
+            const USERS = {
+              alice: { id: 1, password: 'alice-pass', role: 'user' },
+              bob: { id: 2, password: 'bob-pass', role: 'user' },
+              admin: { id: 3, password: 'admin-pass', role: 'admin' },
+            };
+            let books, nextId;
+            function reset() {
+              books = [
+                { id: 1, title: 'Clean Code', author: 'Robert C. Martin', year: 2008, available: true, ownerId: 3 },
+                { id: 2, title: 'The Pragmatic Programmer', author: 'Andrew Hunt and David Thomas', year: 1999, available: true, ownerId: 3 },
+                { id: 3, title: 'Refactoring', author: 'Martin Fowler', year: 1999, available: false, ownerId: 3 },
+              ];
+              nextId = 4;
+            }
+            reset();
+
+            // --- tokens: a minimal HS256 JSON Web Token (JWT) ---
+            const b64url = (s) => Buffer.from(s).toString('base64url');
+            const sign = (data) => createHmac('sha256', SECRET).update(data).digest('base64url');
+            function issueToken(name) {
+              const now = Math.floor(Date.now() / 1000);
+              const user = USERS[name];
+              const body = `${b64url(JSON.stringify({ alg: 'HS256', typ: 'JWT' }))}.${b64url(
+                JSON.stringify({ sub: String(user.id), name, role: user.role, iat: now, exp: now + 3600 }))}`;
+              return `${body}.${sign(body)}`;
+            }
+            function verifyToken(header) {
+              const [scheme, token] = (header ?? '').split(' ');
+              if (scheme !== 'Bearer' || !token) return null;
+              const [h, p, s] = token.split('.');
+              if (!h || !p || !s) return null;
+              const expected = Buffer.from(sign(`${h}.${p}`));
+              const given = Buffer.from(s);
+              if (expected.length !== given.length || !timingSafeEqual(expected, given)) return null;
+              try {
+                const claims = JSON.parse(Buffer.from(p, 'base64url').toString());
+                return claims.exp > Date.now() / 1000 ? claims : null;
+              } catch { return null; }
+            }
+
+            // --- validation of a book sent by the client ---
+            function validateBook(input) {
+              const details = [];
+              if (typeof input !== 'object' || input === null || Array.isArray(input)) return ['body must be a JSON object'];
+              for (const key of Object.keys(input))
+                if (!['title', 'author', 'year', 'available'].includes(key)) details.push(`unknown field: ${key}`);
+              if (typeof input.title !== 'string' || input.title.trim().length < 1 || input.title.length > 200)
+                details.push('title must be a string of 1 to 200 characters');
+              if (typeof input.author !== 'string' || input.author.trim().length < 1 || input.author.length > 100)
+                details.push('author must be a string of 1 to 100 characters');
+              const maxYear = new Date().getFullYear();
+              if (!Number.isInteger(input.year) || input.year < 1450 || input.year > maxYear)
+                details.push(`year must be an integer from 1450 to ${maxYear}`);
+              if (input.available !== undefined && typeof input.available !== 'boolean') details.push('available must be a boolean');
+              return details;
+            }
+            const publicBook = ({ ownerId, ...book }) => book;
+
+            // --- HTTP plumbing ---
+            function send(res, status, body, headers = {}) {
+              res.writeHead(status, body === undefined ? headers : { 'Content-Type': 'application/json; charset=utf-8', ...headers });
+              res.end(body === undefined ? undefined : JSON.stringify(body));
+            }
+            async function readJson(req) {
+              if (!(req.headers['content-type'] ?? '').startsWith('application/json')) return { status: 415 };
+              let raw = '';
+              for await (const chunk of req) raw += chunk;
+              try { return { value: JSON.parse(raw) }; } catch { return { status: 400 }; }
+            }
+            const unauthorized = (res) => send(res, 401, { error: 'Missing or invalid token' }, { 'WWW-Authenticate': 'Bearer' });
+
+            const server = createServer(async (req, res) => {
+              const url = new URL(req.url, `http://${req.headers.host}`);
+              const path = url.pathname;
+              const idMatch = path.match(/^\/books\/(\d+)$/);
+              const book = idMatch && books.find((b) => b.id === Number(idMatch[1]));
+
+              if (req.method === 'GET' && path === '/health') return send(res, 200, { status: 'ok' });
+              if (req.method === 'POST' && path === '/reset') { reset(); return send(res, 204); }
+
+              if (req.method === 'POST' && path === '/auth/login') {
+                const body = await readJson(req);
+                if (body.status === 415) return send(res, 415, { error: 'Content-Type must be application/json' });
+                const { username, password } = body.value ?? {};
+                if (typeof username !== 'string' || typeof password !== 'string')
+                  return send(res, 400, { error: 'username and password are required' });
+                if (USERS[username]?.password !== password) return send(res, 401, { error: 'Invalid username or password' });
+                return send(res, 200, { token: issueToken(username), tokenType: 'Bearer', expiresIn: 3600 });
+              }
+
+              if (req.method === 'GET' && path === '/books') {
+                const limit = Number(url.searchParams.get('limit') ?? 10);
+                const offset = Number(url.searchParams.get('offset') ?? 0);
+                if (!Number.isInteger(limit) || limit < 1 || limit > 50 || !Number.isInteger(offset) || offset < 0)
+                  return send(res, 400, { error: 'limit must be 1 to 50 and offset 0 or more' });
+                const author = url.searchParams.get('author');
+                const matching = books.filter((b) => !author || b.author.toLowerCase().includes(author.toLowerCase()));
+                return send(res, 200, { items: matching.slice(offset, offset + limit).map(publicBook), total: matching.length, limit, offset });
+              }
+              if (req.method === 'GET' && idMatch) return book ? send(res, 200, publicBook(book)) : send(res, 404, { error: 'Book not found' });
+
+              if (['POST', 'PUT', 'DELETE'].includes(req.method) && (path === '/books' || idMatch)) {
+                const user = verifyToken(req.headers.authorization);
+                if (!user) return unauthorized(res);
+                if (req.method !== 'POST' && !book) return send(res, 404, { error: 'Book not found' });
+                if (req.method === 'DELETE') {
+                  if (user.role !== 'admin') return send(res, 403, { error: 'Only admins can delete books' });
+                  books = books.filter((b) => b !== book);
+                  return send(res, 204);
+                }
+                if (req.method === 'PUT' && user.role !== 'admin' && book.ownerId !== Number(user.sub))
+                  return send(res, 403, { error: 'You can only change your own books' });
+                const body = await readJson(req);
+                if (body.status === 415) return send(res, 415, { error: 'Content-Type must be application/json' });
+                if (body.status === 400) return send(res, 400, { error: 'Malformed JSON' });
+                const details = validateBook(body.value);
+                if (details.length) return send(res, 400, { error: 'Validation failed', details });
+                const fields = { title: body.value.title, author: body.value.author, year: body.value.year, available: body.value.available ?? true };
+                if (req.method === 'PUT') { Object.assign(book, fields); return send(res, 200, publicBook(book)); }
+                const created = { id: nextId++, ...fields, ownerId: Number(user.sub) };
+                books.push(created);
+                return send(res, 201, publicBook(created), { Location: `/books/${created.id}` });
+              }
+              return send(res, 404, { error: 'Not found' });
+            });
+            server.listen(PORT, () => console.log(`Practice API on http://localhost:${PORT}`));
+        - type: table
+          caption: Practice API endpoints
+          headers: [Request, Auth needed, Responses]
+          rows:
+            - ['`GET /health`', 'No', '`200` `{"status":"ok"}`']
+            - ['`POST /auth/login`', 'No', '`200` with a token; `400` missing fields; `401` wrong password']
+            - ['`GET /books?author=&limit=&offset=`', 'No', '`200` `{items, total, limit, offset}`; `400` if limit is not 1–50']
+            - ['`GET /books/{id}`', 'No', '`200` the book; `404` unknown id']
+            - ['`POST /books`', 'Yes', '`201` + `Location`; `400` validation; `401`; `415` not JSON']
+            - ['`PUT /books/{id}`', 'Yes — owner or admin', '`200`; `400`; `401`; `403` not your book; `404`']
+            - ['`DELETE /books/{id}`', 'Yes — admin only', '`204`; `401`; `403`; `404`']
+            - ['`POST /reset`', 'No', '`204` — restores the three starting books (for test isolation)']
+        - type: paragraph
+          text: >-
+            Users: `alice` / `alice-pass` and `bob` / `bob-pass` (role `user`), and `admin` / `admin-pass` (role
+            `admin`). A book needs `title` (1–200 characters), `author` (1–100 characters) and `year` (an integer from
+            1450 to the current year); `available` is an optional boolean. Unknown fields are rejected.
+        - type: heading
+          text: Your first requests
+        - type: paragraph
+          text: >-
+            With the API running, open a second terminal. `curl` is included in Windows 10 and later, macOS and Linux;
+            in Windows PowerShell type `curl.exe`, because `curl` there is an alias for a different command. The `-i`
+            option shows the status line and headers as well as the body.
+        - type: code
+          language: bash
+          caption: 'Exploring the API with curl (bash, macOS/Linux terminal or Git Bash)'
+          code: |
+            curl -i http://localhost:3333/books/1
+            curl -i http://localhost:3333/books/99
+            curl -i "http://localhost:3333/books?author=fowler"
+            curl -i -X POST http://localhost:3333/auth/login \
+              -H "Content-Type: application/json" \
+              -d '{"username":"alice","password":"wrong"}'
+        - type: paragraph
+          text: >-
+            Exploring by hand is useful, but tests must check results automatically. Here is the same first check as a
+            small program in each language: it reads book 1 and an unknown book and prints what came back.
+        - type: code_variants
+          caption: A first automated check
+          variants:
+            python: |
+              # pip install requests
+              import requests
+
+              BASE = "http://localhost:3333"
+
+              found = requests.get(f"{BASE}/books/1", timeout=5)
+              print(found.status_code)  # 200
+              print(found.headers["Content-Type"])  # application/json; charset=utf-8
+              print(found.json()["title"])  # Clean Code
+
+              missing = requests.get(f"{BASE}/books/99", timeout=5)
+              print(missing.status_code)  # 404
+              print(missing.json())  # {'error': 'Book not found'}
+            javascript: |
+              // Node.js 18+ has fetch built in
+              const BASE = 'http://localhost:3333';
+
+              const found = await fetch(`${BASE}/books/1`);
+              console.log(found.status); // 200
+              console.log(found.headers.get('content-type')); // application/json; charset=utf-8
+              console.log((await found.json()).title); // Clean Code
+
+              const missing = await fetch(`${BASE}/books/99`);
+              console.log(missing.status); // 404
+              console.log(await missing.json()); // { error: 'Book not found' }
+            java: |
+              import java.net.URI;
+              import java.net.http.HttpClient;
+              import java.net.http.HttpRequest;
+              import java.net.http.HttpResponse;
+
+              public class Main {
+                  static final String BASE = "http://localhost:3333";
+
+                  public static void main(String[] args) throws Exception {
+                      HttpClient client = HttpClient.newHttpClient();
+
+                      HttpResponse<String> found = client.send(
+                          HttpRequest.newBuilder(URI.create(BASE + "/books/1")).build(),
+                          HttpResponse.BodyHandlers.ofString());
+                      System.out.println(found.statusCode()); // 200
+                      System.out.println(found.headers().firstValue("Content-Type").orElse("")); // application/json; charset=utf-8
+                      System.out.println(found.body().contains("\"title\":\"Clean Code\"")); // true
+
+                      HttpResponse<String> missing = client.send(
+                          HttpRequest.newBuilder(URI.create(BASE + "/books/99")).build(),
+                          HttpResponse.BodyHandlers.ofString());
+                      System.out.println(missing.statusCode()); // 404
+                      System.out.println(missing.body()); // {"error":"Book not found"}
+                  }
+              }
+        - type: callout
+          tone: tip
+          text: >-
+            Printing is only a first step. The next lessons turn these checks into real tests with assertions, using
+            Postman, pytest, REST Assured and Playwright.
+    common_mistakes:
+      blocks:
+        - type: list
+          items:
+            - '**Checking only the status code.** A `200` with the wrong data, or with someone else''s data, is still a defect.'
+            - '**Testing only the happy path.** Most API defects hide in invalid, missing and unexpected input.'
+            - '**Ignoring headers** such as `Content-Type`, `Location` and caching headers.'
+            - '**Tests that depend on each other** — test B passes only if test A ran first and created the data.'
+            - '**No timeout on requests.** A hanging server then hangs the whole test run.'
+    exercises_beginner:
+      blocks:
+        - type: exercise
+          prompt: 'Using curl or the first-check program, find out what the practice API returns for `GET /books?limit=0`. Which status code and why?'
+          solution: '`400 Bad Request` with `{"error":"limit must be 1 to 50 and offset 0 or more"}` — 0 is below the allowed range of 1 to 50.'
+        - type: exercise
+          prompt: 'List five things you would check after `POST /books` creates a book.'
+          solution: 'The status is `201`; the `Location` header points to the new book (for example `/books/4`); the body contains the sent title, author and year plus a new id; `available` defaults to `true` when not sent; and a follow-up `GET` of the `Location` returns the same book.'
+    interview_questions:
+      blocks:
+        - type: qa
+          items:
+            - q: Why test at the API level rather than only through the UI?
+              a: >-
+                API tests are faster, more stable and can start before the UI exists. They exercise the business logic
+                directly, can send inputs the UI blocks (to test server-side validation and security), and protect every
+                client that uses the API. UI tests are still needed, but fewer of them.
+            - q: What do you verify in an API response?
+              a: >-
+                The status code, important headers (content type, location, caching), the body values and structure
+                (often with a schema), error messages for invalid requests, side effects such as data really being stored
+                or deleted, and response time.
+    topic_assessment:
+      blocks:
+        - type: qa
+          items:
+            - q: Which status code should creating a resource usually return?
+              a: '`201 Created`, typically with a `Location` header pointing at the new resource.'
+            - q: Why does a request in a test need a timeout?
+              a: Without one, a server that never responds makes the test — and the whole run — hang instead of failing.
+  intermediate:
+    internals:
+      blocks:
+        - type: heading
+          text: Designing negative tests for an endpoint
+        - type: paragraph
+          text: >-
+            Apply the same test design techniques you use anywhere else. For `POST /books`, each field has valid and
+            invalid partitions, and each numeric or length limit has boundaries.
+        - type: table
+          caption: Test conditions for POST /books
+          headers: [Area, Valid examples, Invalid examples, Expected for invalid]
+          rows:
+            - [title length, '1 and 200 characters', 'empty, 201 characters', '`400` with a details message']
+            - [year, '1450 and the current year', '1449, next year, `"1999"` (a string), 1999.5', '`400`']
+            - [available, 'true, false, missing (defaults to true)', '`"yes"`', '`400`']
+            - [Unknown field, '—', '`{"isbn": "…"}` added', '`400` unknown field']
+            - [Body, 'Valid JSON object', 'Malformed JSON, a JSON array', '`400`']
+            - [Content type, '`application/json`', '`text/plain`', '`415 Unsupported Media Type`']
+            - [Authentication, 'Valid bearer token', 'No token, tampered token', '`401` with `WWW-Authenticate: Bearer`']
+        - type: heading
+          text: Idempotency
+        - type: paragraph
+          text: >-
+            RFC 9110 defines `PUT` and `DELETE` (as well as the safe methods `GET`, `HEAD`, `OPTIONS` and `TRACE`) as
+            **idempotent**: sending the same request several times has the same intended effect on the server as sending
+            it once. That is what makes it safe for clients and gateways to retry them after a network error. `POST` is
+            not idempotent — sending it twice may create two resources.
+        - type: paragraph
+          text: >-
+            Idempotency is about the server's state, not the response. Deleting book 3 twice returns `204` then `404`, but
+            after both requests the state is the same: book 3 is gone. A good test checks the state, for example with a
+            follow-up `GET`.
+        - type: heading
+          text: Independent tests and test data
+        - type: list
+          items:
+            - '**Each test creates what it needs** (or starts from a known state) and does not rely on the order tests run in.'
+            - '**Reset or clean up.** The practice API has `POST /reset`; real systems use setup APIs, database fixtures, unique names per test or disposable environments.'
+            - '**Unique data** — for example a title with a random suffix — lets tests run in parallel without colliding.'
+    scenarios:
+      blocks:
+        - type: paragraph
+          text: >-
+            A team's API test suite fails at random in CI. Investigation shows two tests both create a book titled
+            "Test book" and one deletes "the book titled Test book" — whichever ran first. Giving each test a unique title
+            and deleting by the id returned from its own `POST` makes the suite reliable, and allows it to run in parallel.
+    common_mistakes:
+      blocks:
+        - type: list
+          items:
+            - '**Asserting on the whole error message text** when only the status and the field matter; small wording changes then break many tests.'
+            - '**Assuming `POST` is safe to retry.** A retry after a timeout can create duplicates unless the API supports idempotency keys.'
+            - '**Testing against shared data** that other people or tests change.'
+    exercises_intermediate:
+      blocks:
+        - type: exercise
+          prompt: 'Write boundary-value tests (inputs and expected status) for the `limit` query parameter of `GET /books`.'
+          solution: '`limit=0` → `400`; `limit=1` → `200` with at most 1 item; `limit=50` → `200`; `limit=51` → `400`. Also non-integers such as `limit=abc` or `limit=2.5` → `400`.'
+        - type: exercise
+          prompt: 'Is sending `PUT /books/1` with the same body twice idempotent? How would you test it?'
+          solution: 'Yes. Send it twice; both responses are `200` with the same body, and a following `GET /books/1` returns exactly the data sent — the same state as after one request.'
+    interview_questions:
+      blocks:
+        - type: qa
+          items:
+            - q: What is idempotency and why does it matter for API testing?
+              a: >-
+                A method is idempotent when repeating a request has the same intended effect on the server as making it
+                once. GET, PUT and DELETE are idempotent; POST is not. It matters because clients retry failed requests:
+                tests should check that retried PUT or DELETE requests leave the state correct, and that the API protects
+                against duplicate POSTs where that matters, for example with an idempotency key.
+            - q: How do you design negative tests for an API?
+              a: >-
+                For each input, identify valid and invalid partitions and boundaries — missing fields, wrong types,
+                out-of-range and too-long values, unknown fields, malformed JSON, wrong content type, missing or invalid
+                authentication and insufficient permissions — and check that each returns the documented 4xx status and
+                error, and that nothing was changed on the server.

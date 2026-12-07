@@ -1,0 +1,336 @@
+slug: playwright-visual-and-accessibility-testing
+title: Visual and Accessibility Testing with Playwright
+summary: Catch what functional assertions miss — screenshot comparison with toHaveScreenshot, masking and thresholds, aria snapshots of page structure, automated accessibility scans with axe, and keyboard checks.
+baseDifficulty: intermediate
+estMinutes: 50
+technologies: [playwright]
+techVersionNote: Playwright 1.65 (TypeScript) with @axe-core/playwright 4.14, tested with Chromium.
+provenance:
+  authorKind: ai
+  model: claude-opus-5-5
+  promptVersion: batch7-1
+prerequisites:
+  - { slug: playwright-network-mocking, strength: recommended }
+objectives:
+  beginner:
+    - Explain what visual regression testing is and how baseline screenshots work.
+    - Write toHaveScreenshot tests and update baselines on purpose.
+    - Run an automated accessibility scan with axe and read its results.
+  intermediate:
+    - Make screenshot tests stable with masks, mocked data, thresholds and one rendering environment.
+    - Check page structure with aria snapshots.
+    - Decide what automated accessibility checks cover and what still needs manual testing.
+references:
+  - url: https://playwright.dev/docs/test-snapshots
+    title: Visual comparisons
+    publisher: Playwright
+    isOfficial: true
+  - url: https://playwright.dev/docs/aria-snapshots
+    title: Snapshot testing (aria snapshots)
+    publisher: Playwright
+    isOfficial: true
+  - url: https://playwright.dev/docs/accessibility-testing
+    title: Accessibility testing
+    publisher: Playwright
+    isOfficial: true
+  - url: https://github.com/dequelabs/axe-core/blob/develop/doc/rule-descriptions.md
+    title: axe-core rule descriptions
+    publisher: Deque
+    isOfficial: true
+  - url: https://www.w3.org/WAI/standards-guidelines/wcag/
+    title: WCAG overview
+    publisher: W3C WAI
+    isOfficial: true
+
+levels:
+  beginner:
+    what_is:
+      blocks:
+        - type: paragraph
+          text: >-
+            **Visual testing** compares a screenshot of the page with an approved **baseline** image and fails when
+            pixels differ. **Accessibility testing** checks that people using screen readers, keyboards or zoom can use
+            the page; tools such as **axe** scan the page for rule violations like missing labels, missing alt text or
+            low colour contrast.
+    why_exists:
+      blocks:
+        - type: paragraph
+          text: >-
+            A test can confirm that "Add to cart" exists and works while the button is white text on a white
+            background, or overlaps the price. Screenshot comparison catches layout and style regressions that no
+            text assertion would. Automated accessibility scans catch a large share of common, mechanical barriers on
+            every run, and accessibility is a legal requirement in many countries.
+    analogy:
+      blocks:
+        - type: paragraph
+          text: >-
+            Spot-the-difference puzzles: the computer compares today's picture with the approved one and circles every
+            change. You decide whether each change is a bug or the new approved picture.
+    simple_explanation:
+      blocks:
+        - type: steps
+          items:
+            - title: First run creates the baseline
+              text: 'There is no baseline yet, so the test fails with "A snapshot doesn''t exist … writing actual" and saves the screenshot as the baseline. Look at it; if it is right, commit it. From the next run on, the test compares against it.'
+            - title: Later runs compare
+              text: 'Each run takes a new screenshot and compares it with the baseline. Differences above the threshold fail the test.'
+            - title: A failure produces three images
+              text: '`…-expected.png` (baseline), `…-actual.png` and `…-diff.png` with the changed pixels highlighted; the HTML report shows them side by side.'
+            - title: Intentional change
+              text: 'When the design changed on purpose, update the baselines with `--update-snapshots` and review the new images in the pull request.'
+        - type: callout
+          tone: warning
+          text: >-
+            Fonts and anti-aliasing differ between operating systems and even machines, so baselines are stored per
+            browser and platform (for example `login-chromium-win32.png`). Generate and compare them in one fixed
+            environment — usually the official Playwright Docker image, locally and in CI.
+    practical_implementation:
+      blocks:
+        - type: paragraph
+          text: >-
+            Install the axe integration with `npm i -D @axe-core/playwright`. The examples use the practice website
+            (save `practice-web.mjs` next to the config).
+        - type: code
+          language: typescript
+          caption: playwright.config.ts
+          code: |
+            import { defineConfig, devices } from '@playwright/test';
+
+            export default defineConfig({
+              testDir: './tests',
+              reporter: 'list',
+              expect: {
+                toHaveScreenshot: { maxDiffPixels: 100 }, // allow tiny anti-aliasing noise, not real changes
+              },
+              use: { baseURL: 'http://localhost:3334' },
+              projects: [{ name: 'chromium', use: { ...devices['Desktop Chrome'] } }],
+              webServer: {
+                command: 'node practice-web.mjs',
+                url: 'http://localhost:3334',
+                reuseExistingServer: !process.env.CI,
+              },
+            });
+        - type: code
+          language: typescript
+          caption: tests/visual.spec.ts
+          code: |
+            import { test, expect } from '@playwright/test';
+
+            test('login page looks right', async ({ page }) => {
+              await page.goto('/login');
+              await expect(page).toHaveScreenshot('login.png');
+            });
+
+            test('product list looks right', async ({ page }) => {
+              await page.goto('/shop');
+              await expect(page.locator('#products')).toHaveScreenshot('products.png'); // just one element
+            });
+
+            test('catalog with fixed data and a masked status', async ({ page }) => {
+              // Mocked data keeps the screenshot stable even when real products change.
+              await page.route('**/api/products*', (route) =>
+                route.fulfill({ json: [{ id: 1, name: 'Fixed Product', price: 10 }] }),
+              );
+              await page.goto('/catalog');
+              await expect(page.getByTestId('catalog-item')).toHaveCount(1);
+
+              await expect(page).toHaveScreenshot('catalog.png', {
+                mask: [page.getByRole('status')], // drawn as a solid box, so its text is ignored
+                fullPage: true,
+              });
+            });
+        - type: code
+          language: typescript
+          caption: tests/accessibility.spec.ts
+          code: |
+            import { test, expect } from '@playwright/test';
+            import AxeBuilder from '@axe-core/playwright';
+
+            const WCAG_AA = ['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa'];
+
+            for (const path of ['/login', '/shop', '/checkout', '/form']) {
+              test(`${path} has no detectable WCAG A/AA violations`, async ({ page }) => {
+                await page.goto(path);
+                const results = await new AxeBuilder({ page }).withTags(WCAG_AA).analyze();
+                expect(results.violations).toEqual([]);
+              });
+            }
+
+            test('axe reports what is wrong on a broken page', async ({ page }) => {
+              await page.setContent(`<!doctype html><html lang="en"><head><title>Bad page</title></head>
+                <body><main><h1>Newsletter</h1>
+                  <img src="data:image/gif;base64,R0lGODlhAQABAAAAACw=">
+                  <button><svg width="10" height="10"></svg></button>
+                  <p style="color:#aaa;background:#fff">Unsubscribe at any time.</p>
+                </main></body></html>`);
+
+              const results = await new AxeBuilder({ page }).withTags(['wcag2a', 'wcag2aa']).analyze();
+
+              expect(results.violations.map((v) => `${v.id} (${v.impact})`)).toEqual([
+                'button-name (critical)', // a button with only an icon and no accessible name
+                'color-contrast (serious)', // #aaa on white is below 4.5:1
+                'image-alt (critical)', // an image without alt text
+              ]);
+            });
+        - type: list
+          items:
+            - '`toHaveScreenshot` waits until two screenshots in a row are identical before comparing, disables CSS animations and hides the text cursor, which removes common sources of flakiness.'
+            - 'Element screenshots (`expect(locator).toHaveScreenshot()`) are less fragile than full pages: a change elsewhere does not fail them.'
+            - 'Each axe violation lists the rule id, impact, a help text and URL, and the affected nodes with CSS targets — attach `results.violations` to the report to make fixes easy.'
+    common_mistakes:
+      blocks:
+        - type: list
+          items:
+            - '**Updating baselines without looking at them**, which approves the bug.'
+            - '**Comparing screenshots from different machines** (a developer''s Mac against Linux CI) and fighting font differences.'
+            - '**Full-page screenshots of pages with dates, ads or live data** — mask them or mock the data.'
+            - '**Believing "no axe violations" means accessible** — automated rules find only part of the problems.'
+    exercises_beginner:
+      blocks:
+        - type: exercise
+          prompt: 'The marketing team changes the login button colour on purpose. What do you do?'
+          solution: 'Run `npx playwright test tests/visual.spec.ts --update-snapshots` in the same environment as CI (for example the Playwright Docker image), open the new `login-chromium-<platform>.png`, check only the button changed, and commit it with the design change so reviewers see the new baseline.'
+        - type: exercise
+          prompt: 'Change one accessibility test so it ignores a third-party chat widget with the selector "#chat-widget".'
+          solution: '`new AxeBuilder({ page }).withTags(WCAG_AA).exclude(''#chat-widget'').analyze()`. Report the widget''s problems to its vendor separately — excluding it hides them from your results, not from users.'
+    interview_questions:
+      blocks:
+        - type: qa
+          items:
+            - q: How does visual regression testing work in Playwright?
+              a: >-
+                `expect(page or locator).toHaveScreenshot(name)` compares a new screenshot with a stored baseline, per
+                browser and platform. Later runs fail when
+                the difference exceeds the allowed amount (`maxDiffPixels`, `maxDiffPixelRatio`, `threshold`) and
+                attach expected, actual and diff images. A missing baseline is written on the first run; intended
+                changes are approved with `--update-snapshots`.
+            - q: How do you automate accessibility testing?
+              a: >-
+                Run an engine such as axe-core in the page (in Playwright via `@axe-core/playwright`), filter to the
+                WCAG levels you target, and fail on violations. Add keyboard-navigation tests, and combine with manual
+                checks with screen readers, because automated rules cannot judge things like meaningful alt text or a
+                logical reading order.
+    topic_assessment:
+      blocks:
+        - type: qa
+          items:
+            - q: Which flag replaces existing baseline screenshots after an intended change?
+              a: '`--update-snapshots` (short `-u`). Missing baselines are written automatically on the first run.'
+            - q: Which axe tags select WCAG 2.1 level A and AA rules?
+              a: '`wcag2a`, `wcag2aa`, `wcag21a` and `wcag21aa`.'
+  intermediate:
+    internals:
+      blocks:
+        - type: heading
+          text: Aria snapshots — structure instead of pixels
+        - type: paragraph
+          text: >-
+            An **aria snapshot** is a YAML description of the accessibility tree: roles, names and text, which is what a
+            screen reader announces. `toMatchAriaSnapshot` compares part of the page with such a template. It is far
+            less fragile than pixels (styling changes do not break it) and still catches missing labels, renamed
+            buttons and changed structure. Templates match partially: you list the parts you care about, and text can
+            be a regular expression.
+        - type: code
+          language: typescript
+          caption: tests/structure.spec.ts
+          code: |
+            import { test, expect } from '@playwright/test';
+
+            test('login form structure', async ({ page }) => {
+              await page.goto('/login');
+              await expect(page.locator('form')).toMatchAriaSnapshot(`
+                - textbox "Username"
+                - textbox "Password"
+                - button "Log in"
+              `);
+            });
+
+            test('catalog structure', async ({ page }) => {
+              await page.goto('/catalog');
+              await expect(page.locator('body')).toMatchAriaSnapshot(`
+                - heading "Catalog" [level=1]
+                - searchbox "Search"
+                - status: /\\d+ products/
+                - list:
+                  - listitem: /Testing Mug £\\d+\\.\\d{2}/
+              `);
+            });
+
+            test('login form can be used with the keyboard', async ({ page }) => {
+              await page.goto('/login');
+              await page.getByLabel('Username').focus();
+              await page.keyboard.type('alice');
+              await page.keyboard.press('Tab');
+              await expect(page.getByLabel('Password')).toBeFocused();
+              await page.keyboard.type('alice-pass');
+              await page.keyboard.press('Tab');
+              await expect(page.getByRole('button', { name: 'Log in' })).toBeFocused();
+
+              await page.keyboard.press('Enter');
+
+              await expect(page.getByRole('status')).toHaveText('Welcome, alice!');
+            });
+        - type: list
+          items:
+            - 'Get a starting template with `await locator.ariaSnapshot()`, which returns the YAML. Or call `toMatchAriaSnapshot()` with no template: Playwright then keeps the snapshot in a separate `.aria.yml` file next to the test, written on the first run like a screenshot baseline.'
+            - 'The catalog template leaves out the navigation, the "Search" label text and two of the three list items — partial matching ignores what is not listed.'
+            - 'Inside a JavaScript template string, regex backslashes are doubled (`\\d`).'
+    practical_implementation:
+      blocks:
+        - type: heading
+          text: Stable screenshots in practice
+        - type: table
+          headers: [Source of noise, Remedy]
+          rows:
+            - ['Different OS, fonts, GPU', 'Run visual tests in one Docker image (`mcr.microsoft.com/playwright:v1.65.2-noble`) locally and in CI']
+            - ['Changing data (prices, dates, user names)', 'Mock the API, freeze time with `page.clock`, or `mask` the elements']
+            - ['Animations, carousels, blinking cursor', 'Disabled by default in `toHaveScreenshot`; use `stylePath` with CSS to hide anything else']
+            - ['Tiny rendering differences', '`maxDiffPixels` / `maxDiffPixelRatio` / per-pixel `threshold` (0–1, default 0.2). Keep them small: `maxDiffPixelRatio: 0.01` on a 1280×720 page allows about 9,200 changed pixels — enough for a button to change colour unnoticed']
+            - ['Too many baselines to maintain', 'Screenshot key components and pages, not every step of every test']
+        - type: heading
+          text: What automated accessibility checks cannot tell you
+        - type: list
+          items:
+            - 'Whether alt text actually describes the image, or a label actually explains the field.'
+            - 'Whether the reading and focus order make sense, and focus is managed after dialogs open and close.'
+            - 'Whether a screen-reader user can complete the task (test with NVDA, JAWS or VoiceOver).'
+            - 'Whether content works at 200–400% zoom and with reduced motion.'
+    scenarios:
+      blocks:
+        - type: paragraph
+          text: >-
+            A CSS refactor changed a shared variable, and the "Place order" button became light grey on white in the
+            dark theme. All 400 functional tests passed. Two checks caught it in the pull request: the checkout
+            screenshot test showed the faded button in its diff image, and the axe scan reported a `color-contrast`
+            violation on the button. The fix took minutes, instead of a customer complaint after release.
+    common_mistakes:
+      blocks:
+        - type: list
+          items:
+            - '**Disabling axe rules to make the build green** instead of fixing or tracking the issues.'
+            - '**Huge thresholds** (for example 20% of pixels) that let real regressions through.'
+            - '**Aria snapshots that list every node**, so any small content change breaks them — keep templates focused.'
+            - '**Running visual tests in every browser and viewport** without need — the number of baselines multiplies quickly.'
+    exercises_intermediate:
+      blocks:
+        - type: exercise
+          prompt: 'Write an aria snapshot check that the shop''s first product has the text "Testing Mug £12.50" and an "Add to cart" button.'
+          solution: |
+            `await expect(page.getByTestId('product').first()).toMatchAriaSnapshot(` then the template `- listitem:` / `  - text: Testing Mug £12.50` / `  - button "Add to cart"`, closing with a backtick and `)`. `locator.ariaSnapshot()` on that element returns exactly this structure.
+        - type: exercise
+          prompt: 'Your screenshot test of the catalog fails only on a colleague''s Mac. What is the cause and the fix?'
+          solution: 'The baseline was made on another platform: macOS renders fonts differently, and the file name carries the platform (`-darwin` vs `-linux`). Run visual tests in the same Docker image everywhere (e.g. `docker run --rm --ipc=host -v $(pwd):/work -w /work mcr.microsoft.com/playwright:v1.65.2-noble npx playwright test`) and keep only those baselines.'
+    interview_questions:
+      blocks:
+        - type: qa
+          items:
+            - q: What causes flaky screenshot tests and how do you prevent them?
+              a: >-
+                Rendering differences between environments, dynamic data, animations and timing. Use one fixed rendering
+                environment (Docker), mock or mask dynamic content, rely on Playwright's stable-screenshot logic and
+                disabled animations, set sensible thresholds, and prefer element screenshots.
+            - q: What is an aria snapshot and when would you use it instead of a screenshot?
+              a: >-
+                A YAML representation of the accessibility tree (roles, accessible names, text). Use it to check
+                structure and labels — which also verifies accessibility basics — when the exact pixels do not matter.
+                It is less brittle than a screenshot and readable in code review.

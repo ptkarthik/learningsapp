@@ -1,0 +1,512 @@
+slug: selenium-waits
+title: Selenium Waits and Synchronisation
+summary: Make Selenium tests reliable on dynamic pages — why elements are not ready, explicit waits with expected conditions, implicit and fluent waits, custom conditions, stale elements and timeouts.
+baseDifficulty: intermediate
+estMinutes: 45
+technologies: [selenium]
+techVersionNote: Selenium 4.54 (Python and Java).
+provenance:
+  authorKind: ai
+  model: claude-opus-5-5
+  promptVersion: batch6-1
+prerequisites:
+  - { slug: selenium-locators, strength: required }
+objectives:
+  beginner:
+    - Explain why tests fail on dynamic pages without synchronisation.
+    - Use explicit waits with expected conditions.
+    - Avoid fixed sleeps.
+  intermediate:
+    - Configure fluent waits and write custom wait conditions.
+    - Explain implicit waits and why they should not be mixed with explicit waits.
+    - Handle stale element references and set page-load and script timeouts.
+references:
+  - url: https://www.selenium.dev/documentation/webdriver/waits/
+    title: Waiting strategies
+    publisher: Selenium
+    isOfficial: true
+  - url: https://www.selenium.dev/documentation/webdriver/support_features/expected_conditions/
+    title: Expected conditions
+    publisher: Selenium
+    isOfficial: true
+  - url: https://www.selenium.dev/documentation/webdriver/troubleshooting/errors/
+    title: Understanding common errors
+    publisher: Selenium
+    isOfficial: true
+
+levels:
+  beginner:
+    what_is:
+      blocks:
+        - type: paragraph
+          text: >-
+            Modern pages change after they load: JavaScript fetches data, shows spinners, adds rows and enables buttons.
+            Selenium runs commands much faster than those changes happen. **Synchronisation** means making the test wait
+            until the page is in the state it needs — no longer, and no shorter.
+        - type: paragraph
+          text: >-
+            An **explicit wait** repeatedly checks a **condition** — "this element is visible", "this button is
+            clickable", "the URL is /secure" — until it is true or a timeout expires.
+    why_exists:
+      blocks:
+        - type: table
+          caption: What goes wrong without waits
+          headers: [Error, Typical cause]
+          rows:
+            - ['`NoSuchElementException`', 'The element has not been added to the page yet']
+            - ['`ElementNotInteractableException`', 'The element exists but is hidden, covered or disabled']
+            - ['`StaleElementReferenceException`', 'The element was found, then the page re-rendered and replaced it']
+            - ['A wrong value in an assertion', 'The test read the text before the page finished updating']
+        - type: paragraph
+          text: >-
+            These failures are **flaky**: they pass when the machine is fast and fail when it is slow, so teams stop
+            trusting the suite. Correct waits are the cure.
+    analogy:
+      blocks:
+        - type: paragraph
+          text: >-
+            Waiting for a kettle. A fixed sleep is boiling it and walking away for exactly five minutes — too long when it
+            boils in two, too short when the water was cold. An explicit wait is listening for the click and pouring the
+            moment it comes, while giving up after ten minutes if it never does.
+    simple_explanation:
+      blocks:
+        - type: table
+          caption: Frequently used expected conditions
+          headers: [Python (`EC.`), Java (`ExpectedConditions.`), Waits until]
+          rows:
+            - ['`presence_of_element_located`', '`presenceOfElementLocated`', 'The element is in the DOM (it may be hidden)']
+            - ['`visibility_of_element_located`', '`visibilityOfElementLocated`', 'The element is in the DOM and visible']
+            - ['`element_to_be_clickable`', '`elementToBeClickable`', 'Visible and enabled']
+            - ['`invisibility_of_element_located`', '`invisibilityOfElementLocated`', 'Hidden or removed — for spinners']
+            - ['`text_to_be_present_in_element`', '`textToBePresentInElement…`', 'The element''s text contains a value']
+            - ['`url_to_be`, `url_contains`', '`urlToBe`, `urlContains`', 'The browser has navigated']
+            - ['`alert_is_present`', '`alertIsPresent`', 'A JavaScript alert is open']
+            - ['`number_of_windows_to_be`', '`numberOfWindowsToBe`', 'A new window or tab has opened']
+        - type: callout
+          tone: warning
+          text: >-
+            `time.sleep(3)` / `Thread.sleep(3000)` is not synchronisation. It always costs the full time and still fails
+            when the page takes longer. Replace every sleep with a wait for the condition you actually need.
+    practical_implementation:
+      blocks:
+        - type: paragraph
+          text: >-
+            The practice website's /dynamic page has a "Start" button that shows "Hello World!" after 1.5 seconds, an
+            "Add a message" button that adds a paragraph after 1 second, and an input that becomes enabled 2 seconds after
+            clicking "Enable the input".
+        - type: code_variants
+          caption: test_waits.py / WaitsTest.java
+          variants:
+            python: |
+              import time
+
+              import pytest
+              from selenium import webdriver
+              from selenium.common.exceptions import NoSuchElementException, TimeoutException
+              from selenium.webdriver.common.by import By
+              from selenium.webdriver.support import expected_conditions as EC
+              from selenium.webdriver.support.ui import WebDriverWait
+
+              BASE_URL = "http://localhost:3334"
+
+
+              @pytest.fixture
+              def driver():
+                  options = webdriver.ChromeOptions()
+                  options.add_argument("--headless=new")
+                  driver = webdriver.Chrome(options=options)
+                  driver.get(f"{BASE_URL}/dynamic")
+                  yield driver
+                  driver.quit()
+
+
+              def test_without_a_wait_the_result_is_not_visible_yet(driver):
+                  driver.find_element(By.ID, "start").click()
+
+                  # The element exists from the start but is hidden while "Loading…" shows.
+                  assert not driver.find_element(By.ID, "finish").is_displayed()
+
+
+              def test_explicit_wait_for_visibility(driver):
+                  driver.find_element(By.ID, "start").click()
+
+                  heading = WebDriverWait(driver, 5).until(EC.visibility_of_element_located((By.CSS_SELECTOR, "#finish h2")))
+
+                  assert heading.text == "Hello World!"
+                  assert WebDriverWait(driver, 5).until(EC.invisibility_of_element_located((By.ID, "loading")))
+
+
+              def test_wait_for_an_element_that_is_added_later(driver):
+                  driver.find_element(By.ID, "add").click()
+
+                  with pytest.raises(NoSuchElementException):
+                      driver.find_element(By.CLASS_NAME, "message")  # not in the DOM yet
+
+                  message = WebDriverWait(driver, 5).until(EC.presence_of_element_located((By.CLASS_NAME, "message")))
+                  assert message.text == "Message 1"
+
+
+              def test_wait_until_an_input_is_enabled(driver):
+                  driver.find_element(By.ID, "enable").click()
+
+                  field = WebDriverWait(driver, 5).until(EC.element_to_be_clickable((By.ID, "delayed-input")))
+                  field.send_keys("ready")
+
+                  assert field.get_attribute("value") == "ready"
+
+
+              def test_a_wait_that_never_succeeds_fails_after_its_timeout(driver):
+                  start = time.monotonic()
+
+                  with pytest.raises(TimeoutException):
+                      WebDriverWait(driver, 1).until(EC.visibility_of_element_located((By.ID, "never-there")))
+
+                  assert time.monotonic() - start < 3
+            java: |
+              package com.example.ui;
+
+              import static org.junit.jupiter.api.Assertions.assertEquals;
+              import static org.junit.jupiter.api.Assertions.assertFalse;
+              import static org.junit.jupiter.api.Assertions.assertThrows;
+              import static org.junit.jupiter.api.Assertions.assertTrue;
+
+              import java.time.Duration;
+              import org.junit.jupiter.api.AfterEach;
+              import org.junit.jupiter.api.BeforeEach;
+              import org.junit.jupiter.api.Test;
+              import org.openqa.selenium.By;
+              import org.openqa.selenium.NoSuchElementException;
+              import org.openqa.selenium.TimeoutException;
+              import org.openqa.selenium.WebDriver;
+              import org.openqa.selenium.WebElement;
+              import org.openqa.selenium.chrome.ChromeDriver;
+              import org.openqa.selenium.chrome.ChromeOptions;
+              import org.openqa.selenium.support.ui.ExpectedConditions;
+              import org.openqa.selenium.support.ui.WebDriverWait;
+
+              class WaitsTest {
+
+                  WebDriver driver;
+                  WebDriverWait wait;
+
+                  @BeforeEach
+                  void openDynamicPage() {
+                      driver = new ChromeDriver(new ChromeOptions().addArguments("--headless=new"));
+                      wait = new WebDriverWait(driver, Duration.ofSeconds(5));
+                      driver.get("http://localhost:3334/dynamic");
+                  }
+
+                  @AfterEach
+                  void quitBrowser() {
+                      driver.quit();
+                  }
+
+                  @Test
+                  void withoutAWaitTheResultIsNotVisibleYet() {
+                      driver.findElement(By.id("start")).click();
+
+                      // The element exists from the start but is hidden while "Loading…" shows.
+                      assertFalse(driver.findElement(By.id("finish")).isDisplayed());
+                  }
+
+                  @Test
+                  void explicitWaitForVisibility() {
+                      driver.findElement(By.id("start")).click();
+
+                      WebElement heading = wait.until(ExpectedConditions.visibilityOfElementLocated(By.cssSelector("#finish h2")));
+
+                      assertEquals("Hello World!", heading.getText());
+                      assertTrue(wait.until(ExpectedConditions.invisibilityOfElementLocated(By.id("loading"))));
+                  }
+
+                  @Test
+                  void waitForAnElementThatIsAddedLater() {
+                      driver.findElement(By.id("add")).click();
+
+                      assertThrows(NoSuchElementException.class, () -> driver.findElement(By.className("message")));
+
+                      WebElement message = wait.until(ExpectedConditions.presenceOfElementLocated(By.className("message")));
+                      assertEquals("Message 1", message.getText());
+                  }
+
+                  @Test
+                  void waitUntilAnInputIsEnabled() {
+                      driver.findElement(By.id("enable")).click();
+
+                      WebElement field = wait.until(ExpectedConditions.elementToBeClickable(By.id("delayed-input")));
+                      field.sendKeys("ready");
+
+                      assertEquals("ready", field.getDomProperty("value"));
+                  }
+
+                  @Test
+                  void aWaitThatNeverSucceedsFailsAfterItsTimeout() {
+                      WebDriverWait shortWait = new WebDriverWait(driver, Duration.ofSeconds(1));
+                      long start = System.nanoTime();
+
+                      assertThrows(TimeoutException.class,
+                          () -> shortWait.until(ExpectedConditions.visibilityOfElementLocated(By.id("never-there"))));
+
+                      assertTrue(Duration.ofNanos(System.nanoTime() - start).toSeconds() < 3);
+                  }
+              }
+        - type: list
+          items:
+            - 'Each wait **returns** what the condition found — the element — so the next line can use it directly.'
+            - '`presence` is enough to read an element; to click or type you usually need `visibility` or `clickable`.'
+            - 'A wait that never succeeds throws `TimeoutException` after its timeout — the test fails clearly instead of hanging.'
+    common_mistakes:
+      blocks:
+        - type: list
+          items:
+            - '**Fixed sleeps** scattered through the suite — slow and still flaky.'
+            - '**Waiting for presence, then clicking** an element that is still hidden or disabled.'
+            - '**Waiting for the wrong thing** — for a spinner to *appear* instead of for the result to appear (or the spinner to disappear).'
+            - '**Huge timeouts** such as 60 seconds on every wait, which make a broken page take hours to report.'
+    exercises_beginner:
+      blocks:
+        - type: exercise
+          prompt: 'Replace `time.sleep(3)` in this code with a proper wait: `driver.find_element(By.ID, "start").click(); time.sleep(3); assert driver.find_element(By.CSS_SELECTOR, "#finish h2").text == "Hello World!"`.'
+          solution: '`driver.find_element(By.ID, "start").click()` then `heading = WebDriverWait(driver, 5).until(EC.visibility_of_element_located((By.CSS_SELECTOR, "#finish h2")))` and `assert heading.text == "Hello World!"`. It continues after about 1.5 seconds instead of 3, and still works if the page takes 4.'
+        - type: exercise
+          prompt: 'Which expected condition do you use before typing into an input that starts disabled?'
+          solution: '`element_to_be_clickable` (Java `elementToBeClickable`) — it waits until the element is visible and enabled.'
+    interview_questions:
+      blocks:
+        - type: qa
+          items:
+            - q: What is the difference between implicit and explicit waits?
+              a: >-
+                An implicit wait is a global setting that makes every `find_element` call retry for up to the given time
+                when the element is not yet in the DOM. An explicit wait waits for a specific condition — visibility,
+                clickability, text, URL — at a specific point in the test. Explicit waits are more precise and are the
+                recommended approach; the two should not be mixed.
+            - q: Why is Thread.sleep bad in Selenium tests?
+              a: >-
+                It always waits the full time, making the suite slow, and fails whenever the application takes longer
+                than the sleep, making it flaky. Explicit waits continue as soon as the condition is met and fail only
+                after a timeout.
+    topic_assessment:
+      blocks:
+        - type: qa
+          items:
+            - q: Which exception does an explicit wait throw when its condition is never met?
+              a: '`TimeoutException`.'
+            - q: What is the difference between presence and visibility of an element?
+              a: Presence means the element is in the DOM; visibility means it is present and also displayed with a size greater than zero.
+  intermediate:
+    internals:
+      blocks:
+        - type: heading
+          text: Fluent waits, custom conditions and stale elements
+        - type: paragraph
+          text: >-
+            `WebDriverWait` polls its condition every 500 milliseconds by default. A **fluent wait** lets you set the
+            timeout, the polling interval and which exceptions to ignore while polling. The condition can be any function
+            that receives the driver and returns a truthy value (Python) or a non-null, non-false value (Java) when it is
+            satisfied.
+        - type: code_variants
+          caption: test_advanced_waits.py / AdvancedWaitsTest.java
+          variants:
+            python: |
+              import pytest
+              from selenium import webdriver
+              from selenium.common.exceptions import NoSuchElementException, StaleElementReferenceException
+              from selenium.webdriver.common.by import By
+              from selenium.webdriver.support.ui import WebDriverWait
+
+              BASE_URL = "http://localhost:3334"
+
+
+              @pytest.fixture
+              def driver():
+                  options = webdriver.ChromeOptions()
+                  options.add_argument("--headless=new")
+                  driver = webdriver.Chrome(options=options)
+                  yield driver
+                  driver.quit()
+
+
+              def two_messages(driver):
+                  """A custom condition: returns the messages once there are two, otherwise False."""
+                  found = driver.find_elements(By.CLASS_NAME, "message")
+                  return found if len(found) == 2 else False
+
+
+              def test_fluent_wait_with_a_custom_condition(driver):
+                  driver.get(f"{BASE_URL}/dynamic")
+                  driver.find_element(By.ID, "add").click()
+                  driver.find_element(By.ID, "add").click()
+
+                  wait = WebDriverWait(driver, timeout=5, poll_frequency=0.2, ignored_exceptions=[NoSuchElementException])
+                  messages = wait.until(two_messages)
+
+                  assert [m.text for m in messages] == ["Message 1", "Message 2"]
+
+
+              def test_stale_element_after_the_page_redraws(driver):
+                  driver.get(f"{BASE_URL}/table")
+                  first_title = driver.find_element(By.CSS_SELECTOR, "#books tbody tr:first-child td")
+                  assert first_title.text == "Refactoring"
+
+                  driver.find_element(By.CSS_SELECTOR, "[data-sort='title']").click()  # rebuilds the table body
+
+                  with pytest.raises(StaleElementReferenceException):
+                      first_title.text  # this element was removed from the page
+                  # The fix: find it again.
+                  assert driver.find_element(By.CSS_SELECTOR, "#books tbody tr:first-child td").text == "Clean Code"
+
+
+              def test_implicit_wait_makes_every_find_retry(driver):
+                  driver.implicitly_wait(5)  # driver-wide; shown for comparison — prefer explicit waits
+                  driver.get(f"{BASE_URL}/dynamic")
+                  driver.find_element(By.ID, "add").click()
+
+                  assert driver.find_element(By.CLASS_NAME, "message").text == "Message 1"
+            java: |
+              package com.example.ui;
+
+              import static org.junit.jupiter.api.Assertions.assertEquals;
+              import static org.junit.jupiter.api.Assertions.assertThrows;
+
+              import java.time.Duration;
+              import java.util.List;
+              import org.junit.jupiter.api.AfterEach;
+              import org.junit.jupiter.api.BeforeEach;
+              import org.junit.jupiter.api.Test;
+              import org.openqa.selenium.By;
+              import org.openqa.selenium.NoSuchElementException;
+              import org.openqa.selenium.StaleElementReferenceException;
+              import org.openqa.selenium.WebDriver;
+              import org.openqa.selenium.WebElement;
+              import org.openqa.selenium.chrome.ChromeDriver;
+              import org.openqa.selenium.chrome.ChromeOptions;
+              import org.openqa.selenium.support.ui.FluentWait;
+              import org.openqa.selenium.support.ui.Wait;
+
+              class AdvancedWaitsTest {
+
+                  static final String BASE_URL = "http://localhost:3334";
+                  WebDriver driver;
+
+                  @BeforeEach
+                  void startBrowser() {
+                      driver = new ChromeDriver(new ChromeOptions().addArguments("--headless=new"));
+                  }
+
+                  @AfterEach
+                  void quitBrowser() {
+                      driver.quit();
+                  }
+
+                  @Test
+                  void fluentWaitWithACustomCondition() {
+                      driver.get(BASE_URL + "/dynamic");
+                      driver.findElement(By.id("add")).click();
+                      driver.findElement(By.id("add")).click();
+
+                      Wait<WebDriver> wait = new FluentWait<>(driver)
+                          .withTimeout(Duration.ofSeconds(5))
+                          .pollingEvery(Duration.ofMillis(200))
+                          .ignoring(NoSuchElementException.class);
+                      List<WebElement> messages = wait.until(d -> {
+                          List<WebElement> found = d.findElements(By.className("message"));
+                          return found.size() == 2 ? found : null; // null means "not yet"
+                      });
+
+                      assertEquals(List.of("Message 1", "Message 2"), messages.stream().map(WebElement::getText).toList());
+                  }
+
+                  @Test
+                  void staleElementAfterThePageRedraws() {
+                      driver.get(BASE_URL + "/table");
+                      WebElement firstTitle = driver.findElement(By.cssSelector("#books tbody tr:first-child td"));
+                      assertEquals("Refactoring", firstTitle.getText());
+
+                      driver.findElement(By.cssSelector("[data-sort='title']")).click(); // rebuilds the table body
+
+                      assertThrows(StaleElementReferenceException.class, firstTitle::getText);
+                      // The fix: find it again.
+                      assertEquals("Clean Code", driver.findElement(By.cssSelector("#books tbody tr:first-child td")).getText());
+                  }
+
+                  @Test
+                  void implicitWaitMakesEveryFindRetry() {
+                      driver.manage().timeouts().implicitlyWait(Duration.ofSeconds(5)); // shown for comparison
+                      driver.get(BASE_URL + "/dynamic");
+                      driver.findElement(By.id("add")).click();
+
+                      assertEquals("Message 1", driver.findElement(By.className("message")).getText());
+                  }
+              }
+        - type: callout
+          tone: warning
+          title: Do not mix implicit and explicit waits
+          text: >-
+            The Selenium documentation warns that combining implicit and explicit waits can cause unpredictable wait
+            times, because the implicit wait applies inside every element lookup the explicit wait performs. Choose
+            explicit waits and leave the implicit wait at its default of zero.
+    practical_implementation:
+      blocks:
+        - type: heading
+          text: Timeouts and page loads
+        - type: table
+          headers: [Setting, Default, Controls]
+          rows:
+            - ['Implicit wait', '0 seconds', 'How long element lookups retry']
+            - ['Page load timeout', '300 seconds', 'How long `get()` and navigation wait for a page to load']
+            - ['Script timeout', '30 seconds', 'How long an asynchronous script (`execute_async_script`) may run']
+            - ['Page load strategy', '`normal`', '`normal` waits for the load event; `eager` returns when the DOM is ready (DOMContentLoaded); `none` returns immediately']
+        - type: list
+          items:
+            - '**Wait for what the user waits for:** the result text, the table row, the enabled button — not for "the page to be finished", which modern apps never really are.'
+            - '**Wait for spinners to disappear** with an invisibility condition when the page shows one.'
+            - '**Wrap repeated waits in helpers or page objects** — for example `page.wait_until_loaded()` — so tests stay readable.'
+            - '**Handle stale elements by finding again**, ideally inside page-object methods, rather than storing elements between steps.'
+    scenarios:
+      blocks:
+        - type: paragraph
+          text: >-
+            A suite of 400 tests took 70 minutes, and 5% failed at random each night. A search found 900 `Thread.sleep`
+            calls adding up to 31 minutes of pure waiting, plus an implicit wait of 10 seconds combined with explicit
+            waits. The team removed every sleep, set the implicit wait to zero and added explicit waits for the specific
+            conditions; the run took 34 minutes and random failures dropped to almost none.
+    common_mistakes:
+      blocks:
+        - type: list
+          items:
+            - '**Mixing implicit and explicit waits.**'
+            - '**Catching and ignoring `StaleElementReferenceException`** in a loop without understanding why the page re-rendered.'
+            - '**Asserting immediately after an action** that triggers asynchronous work — assert with a wait, for example `text_to_be_present_in_element`.'
+    exercises_intermediate:
+      blocks:
+        - type: exercise
+          prompt: 'Write a custom wait condition (Python) that waits until the cart count on /shop shows a given number.'
+          solution: |
+            ```python
+            def cart_count_is(expected):
+                def condition(driver):
+                    return driver.find_element(By.ID, "cart-count").text == str(expected)
+                return condition
+
+            WebDriverWait(driver, 5).until(cart_count_is(2))
+            ```
+            Selenium's built-in `EC.text_to_be_present_in_element((By.ID, "cart-count"), "2")` also works, though it checks "contains" rather than "equals".
+        - type: exercise
+          prompt: 'A test sorts the table, then loops over rows found before sorting and fails with StaleElementReferenceException. Fix it.'
+          solution: 'Find the rows after the action that changes the page: click the sort button, wait for the expected first row if the redraw is asynchronous, then call `find_elements` for the rows again. Elements found before a re-render are references to nodes that no longer exist.'
+    interview_questions:
+      blocks:
+        - type: qa
+          items:
+            - q: What is a StaleElementReferenceException and how do you handle it?
+              a: >-
+                It means a previously found element is no longer attached to the page — typically because the page or a
+                component re-rendered and replaced the node. Handle it by locating the element again after the change
+                (page-object methods that find elements on demand do this naturally), waiting for the re-render to finish
+                where needed.
+            - q: What is a FluentWait?
+              a: >-
+                A configurable explicit wait where you set the maximum timeout, the polling interval and the exceptions
+                to ignore while polling, then pass a condition function. WebDriverWait is a FluentWait with convenient
+                defaults.

@@ -1,0 +1,892 @@
+slug: sdet-coding-maps-and-collections
+title: 'SDET Coding Problems: Maps and Collections'
+summary: Interview problems solved with maps, sets, stacks and ordered collections — word frequency, group anagrams, two sum, merge intervals, balanced brackets, an LRU cache, log parsing and comparing expected vs actual ids — in Java and Python with test cases.
+baseDifficulty: intermediate
+estMinutes: 60
+technologies: [dsa, java, python]
+techVersionNote: Java solutions run with Java 21 (java MapProblems.java, Java 17+ syntax); Python solutions with Python 3.11. Every check printed PASS.
+provenance:
+  authorKind: ai
+  model: claude-opus-5-5
+  promptVersion: batch10-1
+prerequisites:
+  - { slug: sdet-coding-strings-and-arrays, strength: recommended }
+  - { slug: hash-maps, strength: required }
+  - { slug: stacks-and-queues, strength: recommended }
+objectives:
+  beginner:
+    - Count things with a map — word frequency and top-N results with a tie-break.
+    - Use a map as an index to solve two sum in one pass, and a key function to group anagrams.
+    - Validate brackets with a stack.
+  intermediate:
+    - Merge overlapping intervals after sorting.
+    - Build an LRU cache from an ordered map and explain the eviction rule.
+    - Parse log lines into a summary and compare expected and actual collections with sets.
+references:
+  - url: https://docs.oracle.com/en/java/javase/21/docs/api/java.base/java/util/LinkedHashMap.html
+    title: java.util.LinkedHashMap
+    publisher: Oracle Java SE 21 API
+    isOfficial: true
+  - url: https://docs.oracle.com/en/java/javase/21/docs/api/java.base/java/util/Map.html
+    title: java.util.Map
+    publisher: Oracle Java SE 21 API
+    isOfficial: true
+  - url: https://docs.python.org/3/library/collections.html
+    title: collections — Container datatypes
+    publisher: Python documentation
+    isOfficial: true
+  - url: https://docs.python.org/3/library/stdtypes.html#set-types-set-frozenset
+    title: Set types — set, frozenset
+    publisher: Python documentation
+    isOfficial: true
+
+levels:
+  beginner:
+    what_is:
+      blocks:
+        - type: paragraph
+          text: >-
+            Many interview problems that look different share one trick: **put things into the right collection**.
+            A map counts or indexes, a set answers "have I seen this?", a stack remembers what is still open, and an
+            ordered map remembers order. This lesson solves eight such problems in Java and Python — several of them
+            (log parsing, comparing ids) are exactly the helpers SDETs write in real frameworks.
+        - type: table
+          headers: [Need, Java, Python]
+          rows:
+            - ['Count occurrences', '`HashMap` + `merge(k, 1, Integer::sum)`', '`collections.Counter`']
+            - ['Group values by a key', '`computeIfAbsent(k, x -> new ArrayList<>())`', '`collections.defaultdict(list)`']
+            - ['Seen before?', '`HashSet`', '`set`']
+            - ['Last opened, first closed', '`ArrayDeque` as a stack', '`list` with append / pop']
+            - ['Keep insertion or access order', '`LinkedHashMap`', '`dict` (insertion) / `OrderedDict`']
+            - ['Sorted keys', '`TreeMap`', '`sorted(d)` when reading']
+    why_exists:
+      blocks:
+        - type: paragraph
+          text: >-
+            Choosing the right collection turns an O(n²) "compare everything with everything" into a single O(n)
+            pass. Interviewers use these problems to see whether you reach for that idea naturally — and in test
+            automation the same idea makes comparisons of thousands of API records or log lines run in milliseconds.
+    analogy:
+      blocks:
+        - type: paragraph
+          text: >-
+            A map is a filing cabinet with labelled drawers: to group anagrams, every word goes into the drawer
+            labelled with its sorted letters. A stack is a pile of plates: the last plate you put down is the first
+            you pick up — just like the last bracket you opened must be the first you close.
+    simple_explanation:
+      blocks:
+        - type: paragraph
+          text: >-
+            Ask the five-step questions from the strings-and-arrays lesson, then ask one more: **"what do I need to
+            remember while I walk through the input?"** The answer names the collection.
+        - type: table
+          headers: [Problem, What to remember, Collection]
+          rows:
+            - ['Word frequency', 'How often each word appeared', 'Map word → count']
+            - ['Group anagrams', 'Which words share the same letters', 'Map sorted letters → list of words']
+            - ['Two sum', 'Where each earlier number was', 'Map value → index']
+            - ['Balanced brackets', 'Which brackets are still open, in order', 'Stack']
+            - ['LRU cache', 'Which key was used least recently', 'Map ordered by access']
+            - ['Compare ids', 'Which ids exist on each side', 'Two sets']
+    practical_implementation:
+      blocks:
+        - type: paragraph
+          text: >-
+            Each solution ran exactly as shown; the complete files and their output are at the end of the
+            intermediate level.
+        - type: heading
+          text: 1. Word frequency — top N words
+        - type: paragraph
+          text: >-
+            Lower-case the text, split it into words (letters, digits and apostrophes), count with a map, then sort by
+            count descending and, for equal counts, alphabetically — an explicit tie-break makes the result
+            predictable and testable. For "Test early. Test often! Automate what you test, and test what you
+            automate." the top 3 are test=4, automate=2, what=2 ("you" also has 2 but sorts after "what").
+        - type: code_variants
+          caption: 'Top N words with a tie-break'
+          variants:
+            java: |
+              // 1. Word frequency: case-insensitive, punctuation ignored; top n by count, then alphabetically
+              static List<Map.Entry<String, Integer>> topWords(String text, int n) {
+                  Map<String, Integer> counts = new HashMap<>();
+                  for (String w : text.toLowerCase().split("[^a-z0-9']+")) {
+                      if (!w.isEmpty()) counts.merge(w, 1, Integer::sum);
+                  }
+                  List<Map.Entry<String, Integer>> entries = new ArrayList<>(counts.entrySet());
+                  entries.sort(Map.Entry.<String, Integer>comparingByValue().reversed()
+                          .thenComparing(Map.Entry.comparingByKey()));
+                  return entries.subList(0, Math.min(n, entries.size()));
+              }
+            python: |
+              # 1. Word frequency: case-insensitive, punctuation ignored; top n by count, then alphabetically
+              def top_words(text: str, n: int) -> list:
+                  words = re.findall(r"[a-z0-9']+", text.lower())
+                  counts = Counter(words)
+                  return sorted(counts.items(), key=lambda kv: (-kv[1], kv[0]))[:n]
+        - type: heading
+          text: 2. Group anagrams
+        - type: paragraph
+          text: >-
+            Anagrams have the same letters, so their sorted letters are identical: "listen", "silent" and "enlist" all
+            become "eilnst". Use that as the map key. Sorting each word costs O(m log m) for word length m.
+        - type: code_variants
+          caption: 'Group anagrams by sorted letters'
+          variants:
+            java: |
+              // 2. Group anagrams: the sorted letters are the key
+              static List<List<String>> groupAnagrams(List<String> words) {
+                  Map<String, List<String>> groups = new LinkedHashMap<>();
+                  for (String w : words) {
+                      char[] letters = w.toCharArray();
+                      Arrays.sort(letters);
+                      groups.computeIfAbsent(new String(letters), k -> new ArrayList<>()).add(w);
+                  }
+                  return new ArrayList<>(groups.values());
+              }
+            python: |
+              # 2. Group anagrams: the sorted letters are the key
+              def group_anagrams(words: list) -> list:
+                  groups = defaultdict(list)
+                  for w in words:
+                      groups["".join(sorted(w))].append(w)
+                  return list(groups.values())
+        - type: heading
+          text: 3. Two sum
+        - type: paragraph
+          text: >-
+            For each number, the partner it needs is `target − number`. Look the partner up in a map of the numbers
+            already seen (value → index); if it is there, done. Checking before inserting handles [3, 3] with
+            target 6 correctly. One pass, O(n) instead of the O(n²) double loop.
+        - type: code_variants
+          caption: 'Two sum in one pass'
+          variants:
+            java: |
+              // 3. Two sum: indices of the two numbers that add up to target, in one pass
+              static int[] twoSum(int[] nums, int target) {
+                  Map<Integer, Integer> indexOf = new HashMap<>();
+                  for (int i = 0; i < nums.length; i++) {
+                      Integer j = indexOf.get(target - nums[i]);
+                      if (j != null) return new int[] {j, i};
+                      indexOf.put(nums[i], i);
+                  }
+                  return new int[0];
+              }
+            python: |
+              # 3. Two sum: indices of the two numbers that add up to target, in one pass
+              def two_sum(nums: list, target: int) -> list:
+                  index_of = {}
+                  for i, n in enumerate(nums):
+                      if target - n in index_of:
+                          return [index_of[target - n], i]
+                      index_of[n] = i
+                  return []
+        - type: heading
+          text: 5. Balanced brackets
+        - type: paragraph
+          text: >-
+            Push every opening bracket; on a closing bracket the top of the stack must be its partner. At the end the
+            stack must be empty. Other characters are ignored, so it can check a JSON snippet such as
+            `{"a": [1, (2)]}`. In Java, use `ArrayDeque` — the old `Stack` class is synchronised and kept only for
+            compatibility.
+        - type: code_variants
+          caption: 'Balanced brackets with a stack'
+          variants:
+            java: |
+              // 5. Balanced brackets with a stack
+              static boolean isBalanced(String s) {
+                  Map<Character, Character> pairs = Map.of(')', '(', ']', '[', '}', '{');
+                  Deque<Character> stack = new ArrayDeque<>();
+                  for (char c : s.toCharArray()) {
+                      if (c == '(' || c == '[' || c == '{') {
+                          stack.push(c);
+                      } else if (pairs.containsKey(c)) {
+                          if (stack.isEmpty() || stack.pop() != pairs.get(c)) return false;
+                      }
+                  }
+                  return stack.isEmpty();
+              }
+            python: |
+              # 5. Balanced brackets with a stack
+              def is_balanced(s: str) -> bool:
+                  pairs = {")": "(", "]": "[", "}": "{"}
+                  stack = []
+                  for ch in s:
+                      if ch in "([{":
+                          stack.append(ch)
+                      elif ch in pairs:
+                          if not stack or stack.pop() != pairs[ch]:
+                              return False
+                  return not stack
+    common_mistakes:
+      blocks:
+        - type: list
+          items:
+            - 'Sorting by count only — equal counts come out in an unpredictable order and the test fails at random.'
+            - 'In two sum, inserting the current number before looking up its partner, so 3 + 3 matches itself.'
+            - 'Returning true for "((" — forgetting to check that the stack is empty at the end.'
+            - 'Popping from an empty stack on ")" first — check isEmpty before pop.'
+            - 'Using `java.util.Stack` or `Vector` in new code instead of `ArrayDeque`.'
+            - 'Splitting words on spaces only, so "test," and "test" count as different words.'
+    exercises_beginner:
+      blocks:
+        - type: exercise
+          prompt: Return the first character whose second occurrence comes earliest in a string (the first repeat you meet when reading left to right). What is it for "automation"? Write it with a set.
+          solution: |-
+            Walk the string and keep a set of seen characters; the first character already in the set is the answer. For "automation" the letters are a, u, t, o, m, a … so 'a' at index 5 is the first repeat (it was seen at index 0). 't' and 'o' repeat later.
+            Python: `seen = set()` then `for c in s: if c in seen: return c` and `seen.add(c)`; return None at the end.
+        - type: exercise
+          prompt: Change two sum to return the values instead of the indices, and say what happens with [3, 3], target 6.
+          solution: 'Return `[target - n, n]` (Python) or `new int[] {target - nums[i], nums[i]}` (Java) when the partner is found. [3, 3] gives [3, 3] because the first 3 is stored before the second is checked.'
+        - type: exercise
+          prompt: List test cases for the balanced-brackets function.
+          solution: 'Empty string (true), only other characters (true), one pair of each type, nesting "{[()]}", wrong order "([)]", unclosed "((", extra closer "())", closer first ")(", long input, and brackets inside text such as a JSON body.'
+    interview_questions:
+      blocks:
+        - type: qa
+          items:
+            - q: Why is a HashMap lookup O(1) on average but O(n) in the worst case?
+              a: >-
+                The key's hash picks a bucket directly, so lookups do not depend on the number of entries. If many keys
+                land in the same bucket, that bucket must be searched. Java 8+ turns long buckets into balanced trees,
+                so the worst case for comparable keys is O(log n).
+            - q: HashMap vs LinkedHashMap vs TreeMap?
+              a: >-
+                HashMap has no order guarantee. LinkedHashMap keeps insertion order (or access order when created with
+                accessOrder = true). TreeMap keeps keys sorted and has O(log n) operations.
+            - q: How would you find the most frequent element in a list?
+              a: >-
+                Count with a map (Java `merge`, Python `Counter`) in O(n), then take the entry with the highest count
+                — `Counter.most_common(1)` in Python, or a stream `max(Map.Entry.comparingByValue())` in Java. Ask
+                what to return on ties.
+            - q: Why must keys in a HashMap or HashSet not change after insertion?
+              a: >-
+                The bucket is chosen from the hash code at insertion time. If a mutable key changes so its hashCode
+                changes, lookups search the wrong bucket and the entry seems lost. Use immutable keys (String,
+                Integer, records).
+    topic_assessment:
+      blocks:
+        - type: qa
+          items:
+            - q: Which collection do you use to group words by a computed key in Python?
+              a: '`collections.defaultdict(list)` — or a dict with `setdefault`.'
+            - q: In two sum, what does the map store?
+              a: 'Each number seen so far mapped to its index.'
+            - q: What must be true at the end of a balanced-brackets check?
+              a: 'Every closer matched the top of the stack, and the stack is empty.'
+            - q: Why sort by (−count, word) in the word-frequency problem?
+              a: 'So equal counts have a fixed, alphabetical order — predictable output that a test can assert.'
+
+  intermediate:
+    internals:
+      blocks:
+        - type: heading
+          text: How the ordered collections behave
+        - type: list
+          items:
+            - '`LinkedHashMap` links its entries in a doubly linked list. With `accessOrder = true`, every `get` or `put` of an existing key moves that entry to the end, so the first entry is always the least recently used. Overriding `removeEldestEntry` lets the map drop that entry after each insert.'
+            - 'Python `OrderedDict.move_to_end(key)` and `popitem(last=False)` give the same behaviour explicitly. Plain dicts keep insertion order but have no cheap "move to end".'
+            - '`TreeMap` keeps keys sorted, which makes a printed summary stable — handy when the summary is compared in a test.'
+            - 'Java `Set.equals` and Python set `==` ignore order, so comparing a `LinkedHashSet` with `Set.of(...)` is fine.'
+        - type: heading
+          text: Complexity summary
+        - type: table
+          headers: [Problem, Time, Extra space]
+          rows:
+            - ['Word frequency top N', 'O(n + k log k) for k distinct words', 'O(k)']
+            - ['Group anagrams', 'O(w · m log m) for w words of length m', 'O(w · m)']
+            - ['Two sum', 'O(n)', 'O(n)']
+            - ['Merge intervals', 'O(n log n) for the sort', 'O(n)']
+            - ['Balanced brackets', 'O(n)', 'O(n)']
+            - ['LRU get / put', 'O(1)', 'O(capacity)']
+            - ['Parse log', 'O(lines)', 'O(distinct paths)']
+            - ['Compare ids', 'O(a + b)', 'O(a + b)']
+    practical_implementation:
+      blocks:
+        - type: heading
+          text: 4. Merge overlapping intervals
+        - type: paragraph
+          text: >-
+            Sort by start; then each interval either overlaps the last merged one (start ≤ last end → extend the end)
+            or starts a new one. Touching intervals such as [8, 10] and [10, 12] are merged here — ask whether the
+            requirement treats touching as overlapping. Typical SDET uses: merging maintenance windows or booked time
+            slots.
+        - type: code_variants
+          caption: 'Merge intervals after sorting'
+          variants:
+            java: |
+              // 4. Merge overlapping intervals
+              static List<int[]> mergeIntervals(List<int[]> intervals) {
+                  List<int[]> sorted = new ArrayList<>(intervals);
+                  sorted.sort(Comparator.comparingInt(a -> a[0]));
+                  List<int[]> merged = new ArrayList<>();
+                  for (int[] cur : sorted) {
+                      if (!merged.isEmpty() && cur[0] <= merged.get(merged.size() - 1)[1]) {
+                          int[] last = merged.get(merged.size() - 1);
+                          last[1] = Math.max(last[1], cur[1]);
+                      } else {
+                          merged.add(new int[] {cur[0], cur[1]});
+                      }
+                  }
+                  return merged;
+              }
+            python: |
+              # 4. Merge overlapping intervals
+              def merge_intervals(intervals: list) -> list:
+                  merged = []
+                  for start, end in sorted(intervals):
+                      if merged and start <= merged[-1][1]:
+                          merged[-1][1] = max(merged[-1][1], end)
+                      else:
+                          merged.append([start, end])
+                  return merged
+        - type: heading
+          text: 6. LRU cache
+        - type: paragraph
+          text: >-
+            A Least-Recently-Used cache of capacity 2: put a, put b, get a (a becomes most recent), put c → b is
+            evicted, leaving [a, c]. In an interview, mention that the classic hand-made version is a hash map plus a
+            doubly linked list — the ordered map below is exactly that, already built.
+        - type: code_variants
+          caption: 'LRU cache with an access-ordered map'
+          variants:
+            java: |
+              // 6. LRU cache: LinkedHashMap in access order drops the least recently used entry
+              static class LruCache<K, V> extends LinkedHashMap<K, V> {
+                  private final int capacity;
+
+                  LruCache(int capacity) {
+                      super(16, 0.75f, true);   // true = order by access, not by insertion
+                      this.capacity = capacity;
+                  }
+
+                  @Override
+                  protected boolean removeEldestEntry(Map.Entry<K, V> eldest) {
+                      return size() > capacity;
+                  }
+              }
+            python: |
+              # 6. LRU cache: OrderedDict remembers order; move_to_end marks "recently used"
+              class LruCache:
+                  def __init__(self, capacity: int):
+                      self.capacity = capacity
+                      self.data = OrderedDict()
+
+                  def get(self, key):
+                      if key not in self.data:
+                          return None
+                      self.data.move_to_end(key)
+                      return self.data[key]
+
+                  def put(self, key, value):
+                      self.data[key] = value
+                      self.data.move_to_end(key)
+                      if len(self.data) > self.capacity:
+                          self.data.popitem(last=False)   # remove the least recently used
+        - type: heading
+          text: 7. Parse a log file
+        - type: paragraph
+          text: >-
+            Each line looks like `2026-12-07T10:00:03Z GET /api/books 500 12ms`. The function counts requests per
+            status class (2xx, 4xx, 5xx) and the percentage of 5xx errors per path, and **skips malformed lines**
+            instead of crashing — always ask what to do with bad input.
+        - type: code_variants
+          caption: 'Log summary per status class and path'
+          variants:
+            java: |
+              // 7. Parse access-log lines: requests per status class and error rate per endpoint
+              record LogSummary(Map<String, Integer> byStatusClass, Map<String, Double> errorRateByPath) {}
+
+              static LogSummary parseLog(List<String> lines) {
+                  Map<String, Integer> byClass = new TreeMap<>();
+                  Map<String, int[]> perPath = new TreeMap<>();   // path -> {total, errors}
+                  for (String line : lines) {
+                      String[] parts = line.trim().split("\\s+");
+                      if (parts.length < 4) continue;            // skip malformed lines
+                      String path = parts[2];
+                      int status = Integer.parseInt(parts[3]);
+                      byClass.merge(status / 100 + "xx", 1, Integer::sum);
+                      int[] stats = perPath.computeIfAbsent(path, p -> new int[2]);
+                      stats[0]++;
+                      if (status >= 500) stats[1]++;
+                  }
+                  Map<String, Double> rates = new TreeMap<>();
+                  perPath.forEach((p, s) -> rates.put(p, Math.round(100.0 * s[1] / s[0] * 10) / 10.0));
+                  return new LogSummary(byClass, rates);
+              }
+            python: |
+              # 7. Parse access-log lines: requests per status class and error rate per endpoint
+              def parse_log(lines: list) -> tuple:
+                  by_class = Counter()
+                  total, errors = Counter(), Counter()
+                  for line in lines:
+                      parts = line.split()
+                      if len(parts) < 4:
+                          continue                     # skip malformed lines
+                      path, status = parts[2], int(parts[3])
+                      by_class[f"{status // 100}xx"] += 1
+                      total[path] += 1
+                      if status >= 500:
+                          errors[path] += 1
+                  rates = {p: round(100 * errors[p] / total[p], 1) for p in sorted(total)}
+                  return dict(sorted(by_class.items())), rates
+        - type: heading
+          text: 8. Compare expected and actual ids
+        - type: paragraph
+          text: >-
+            Set difference answers "what is missing?" (expected − actual) and "what is unexpected?" (actual −
+            expected) in O(a + b). Duplicates on one side disappear in a set — if they matter, compare counts with a
+            Counter / map as well.
+        - type: code_variants
+          caption: 'Missing and unexpected ids with set difference'
+          variants:
+            java: |
+              // 8. Compare expected and actual ids: what is missing, what is unexpected
+              static Map<String, Set<String>> compareIds(List<String> expected, List<String> actual) {
+                  Set<String> missing = new LinkedHashSet<>(expected);
+                  missing.removeAll(new LinkedHashSet<>(actual));
+                  Set<String> unexpected = new LinkedHashSet<>(actual);
+                  unexpected.removeAll(new LinkedHashSet<>(expected));
+                  return Map.of("missing", missing, "unexpected", unexpected);
+              }
+            python: |
+              # 8. Compare expected and actual ids: what is missing, what is unexpected
+              def compare_ids(expected: list, actual: list) -> dict:
+                  return {"missing": set(expected) - set(actual), "unexpected": set(actual) - set(expected)}
+        - type: heading
+          text: The complete files and their test runs
+        - type: code
+          language: java
+          caption: 'MapProblems.java'
+          code: |
+            import java.util.ArrayDeque;
+            import java.util.ArrayList;
+            import java.util.Arrays;
+            import java.util.Comparator;
+            import java.util.Deque;
+            import java.util.HashMap;
+            import java.util.LinkedHashMap;
+            import java.util.LinkedHashSet;
+            import java.util.List;
+            import java.util.Map;
+            import java.util.Objects;
+            import java.util.Set;
+            import java.util.TreeMap;
+
+            public class MapProblems {
+
+                // 1. Word frequency: case-insensitive, punctuation ignored; top n by count, then alphabetically
+                static List<Map.Entry<String, Integer>> topWords(String text, int n) {
+                    Map<String, Integer> counts = new HashMap<>();
+                    for (String w : text.toLowerCase().split("[^a-z0-9']+")) {
+                        if (!w.isEmpty()) counts.merge(w, 1, Integer::sum);
+                    }
+                    List<Map.Entry<String, Integer>> entries = new ArrayList<>(counts.entrySet());
+                    entries.sort(Map.Entry.<String, Integer>comparingByValue().reversed()
+                            .thenComparing(Map.Entry.comparingByKey()));
+                    return entries.subList(0, Math.min(n, entries.size()));
+                }
+
+                // 2. Group anagrams: the sorted letters are the key
+                static List<List<String>> groupAnagrams(List<String> words) {
+                    Map<String, List<String>> groups = new LinkedHashMap<>();
+                    for (String w : words) {
+                        char[] letters = w.toCharArray();
+                        Arrays.sort(letters);
+                        groups.computeIfAbsent(new String(letters), k -> new ArrayList<>()).add(w);
+                    }
+                    return new ArrayList<>(groups.values());
+                }
+
+                // 3. Two sum: indices of the two numbers that add up to target, in one pass
+                static int[] twoSum(int[] nums, int target) {
+                    Map<Integer, Integer> indexOf = new HashMap<>();
+                    for (int i = 0; i < nums.length; i++) {
+                        Integer j = indexOf.get(target - nums[i]);
+                        if (j != null) return new int[] {j, i};
+                        indexOf.put(nums[i], i);
+                    }
+                    return new int[0];
+                }
+
+                // 4. Merge overlapping intervals
+                static List<int[]> mergeIntervals(List<int[]> intervals) {
+                    List<int[]> sorted = new ArrayList<>(intervals);
+                    sorted.sort(Comparator.comparingInt(a -> a[0]));
+                    List<int[]> merged = new ArrayList<>();
+                    for (int[] cur : sorted) {
+                        if (!merged.isEmpty() && cur[0] <= merged.get(merged.size() - 1)[1]) {
+                            int[] last = merged.get(merged.size() - 1);
+                            last[1] = Math.max(last[1], cur[1]);
+                        } else {
+                            merged.add(new int[] {cur[0], cur[1]});
+                        }
+                    }
+                    return merged;
+                }
+
+                // 5. Balanced brackets with a stack
+                static boolean isBalanced(String s) {
+                    Map<Character, Character> pairs = Map.of(')', '(', ']', '[', '}', '{');
+                    Deque<Character> stack = new ArrayDeque<>();
+                    for (char c : s.toCharArray()) {
+                        if (c == '(' || c == '[' || c == '{') {
+                            stack.push(c);
+                        } else if (pairs.containsKey(c)) {
+                            if (stack.isEmpty() || stack.pop() != pairs.get(c)) return false;
+                        }
+                    }
+                    return stack.isEmpty();
+                }
+
+                // 6. LRU cache: LinkedHashMap in access order drops the least recently used entry
+                static class LruCache<K, V> extends LinkedHashMap<K, V> {
+                    private final int capacity;
+
+                    LruCache(int capacity) {
+                        super(16, 0.75f, true);   // true = order by access, not by insertion
+                        this.capacity = capacity;
+                    }
+
+                    @Override
+                    protected boolean removeEldestEntry(Map.Entry<K, V> eldest) {
+                        return size() > capacity;
+                    }
+                }
+
+                // 7. Parse access-log lines: requests per status class and error rate per endpoint
+                record LogSummary(Map<String, Integer> byStatusClass, Map<String, Double> errorRateByPath) {}
+
+                static LogSummary parseLog(List<String> lines) {
+                    Map<String, Integer> byClass = new TreeMap<>();
+                    Map<String, int[]> perPath = new TreeMap<>();   // path -> {total, errors}
+                    for (String line : lines) {
+                        String[] parts = line.trim().split("\\s+");
+                        if (parts.length < 4) continue;            // skip malformed lines
+                        String path = parts[2];
+                        int status = Integer.parseInt(parts[3]);
+                        byClass.merge(status / 100 + "xx", 1, Integer::sum);
+                        int[] stats = perPath.computeIfAbsent(path, p -> new int[2]);
+                        stats[0]++;
+                        if (status >= 500) stats[1]++;
+                    }
+                    Map<String, Double> rates = new TreeMap<>();
+                    perPath.forEach((p, s) -> rates.put(p, Math.round(100.0 * s[1] / s[0] * 10) / 10.0));
+                    return new LogSummary(byClass, rates);
+                }
+
+                // 8. Compare expected and actual ids: what is missing, what is unexpected
+                static Map<String, Set<String>> compareIds(List<String> expected, List<String> actual) {
+                    Set<String> missing = new LinkedHashSet<>(expected);
+                    missing.removeAll(new LinkedHashSet<>(actual));
+                    Set<String> unexpected = new LinkedHashSet<>(actual);
+                    unexpected.removeAll(new LinkedHashSet<>(expected));
+                    return Map.of("missing", missing, "unexpected", unexpected);
+                }
+
+                // ---- test runner ----
+                static int failures = 0;
+
+                static void check(String name, Object actual, Object expected) {
+                    boolean ok = Objects.equals(actual, expected);
+                    System.out.println((ok ? "PASS " : "FAIL ") + name + " -> " + actual);
+                    if (!ok) failures++;
+                }
+
+                public static void main(String[] args) {
+                    String text = "Test early. Test often! Automate what you test, and test what you automate.";
+                    check("topWords", topWords(text, 3).toString(), "[test=4, automate=2, what=2]");
+
+                    check("groupAnagrams",
+                            groupAnagrams(List.of("listen", "silent", "enlist", "google", "gogole", "cat")),
+                            List.of(List.of("listen", "silent", "enlist"), List.of("google", "gogole"), List.of("cat")));
+
+                    check("twoSum", Arrays.toString(twoSum(new int[] {2, 7, 11, 15}, 9)), "[0, 1]");
+                    check("twoSum duplicates", Arrays.toString(twoSum(new int[] {3, 3}, 6)), "[0, 1]");
+                    check("twoSum none", Arrays.toString(twoSum(new int[] {1, 2}, 7)), "[]");
+
+                    List<int[]> merged = mergeIntervals(List.of(
+                            new int[] {8, 10}, new int[] {1, 3}, new int[] {2, 6}, new int[] {10, 12}));
+                    check("mergeIntervals", merged.stream().map(Arrays::toString).toList().toString(),
+                            "[[1, 6], [8, 12]]");
+
+                    check("isBalanced", isBalanced("{\"a\": [1, (2)]}"), true);
+                    check("isBalanced wrong order", isBalanced("([)]"), false);
+                    check("isBalanced unclosed", isBalanced("(("), false);
+                    check("isBalanced extra closer", isBalanced("())"), false);
+
+                    LruCache<String, Integer> cache = new LruCache<>(2);
+                    cache.put("a", 1);
+                    cache.put("b", 2);
+                    cache.get("a");          // a is now the most recently used
+                    cache.put("c", 3);       // evicts b
+                    check("lruCache", cache.keySet().toString(), "[a, c]");
+
+                    List<String> log = List.of(
+                            "2026-12-07T10:00:01Z GET /api/books 200 35ms",
+                            "2026-12-07T10:00:02Z POST /api/orders 201 80ms",
+                            "2026-12-07T10:00:03Z GET /api/books 500 12ms",
+                            "garbage line",
+                            "2026-12-07T10:00:04Z POST /api/orders 503 900ms",
+                            "2026-12-07T10:00:05Z GET /api/books 404 9ms",
+                            "2026-12-07T10:00:06Z POST /api/orders 201 75ms");
+                    LogSummary summary = parseLog(log);
+                    check("parseLog status classes", summary.byStatusClass().toString(), "{2xx=3, 4xx=1, 5xx=2}");
+                    check("parseLog error rate", summary.errorRateByPath().toString(),
+                            "{/api/books=33.3, /api/orders=33.3}");
+
+                    Map<String, Set<String>> diff = compareIds(List.of("B1", "B2", "B3"), List.of("B3", "B4", "B1", "B1"));
+                    check("compareIds missing", diff.get("missing"), Set.of("B2"));
+                    check("compareIds unexpected", diff.get("unexpected"), Set.of("B4"));
+
+                    System.out.println(failures == 0 ? "ALL PASSED" : failures + " FAILED");
+                }
+            }
+        - type: code
+          language: text
+          caption: 'Output of java MapProblems.java'
+          code: |
+            PASS topWords -> [test=4, automate=2, what=2]
+            PASS groupAnagrams -> [[listen, silent, enlist], [google, gogole], [cat]]
+            PASS twoSum -> [0, 1]
+            PASS twoSum duplicates -> [0, 1]
+            PASS twoSum none -> []
+            PASS mergeIntervals -> [[1, 6], [8, 12]]
+            PASS isBalanced -> true
+            PASS isBalanced wrong order -> false
+            PASS isBalanced unclosed -> false
+            PASS isBalanced extra closer -> false
+            PASS lruCache -> [a, c]
+            PASS parseLog status classes -> {2xx=3, 4xx=1, 5xx=2}
+            PASS parseLog error rate -> {/api/books=33.3, /api/orders=33.3}
+            PASS compareIds missing -> [B2]
+            PASS compareIds unexpected -> [B4]
+            ALL PASSED
+        - type: code
+          language: python
+          caption: 'map_problems.py'
+          code: |
+            import re
+            from collections import Counter, OrderedDict, defaultdict
+
+
+            # 1. Word frequency: case-insensitive, punctuation ignored; top n by count, then alphabetically
+            def top_words(text: str, n: int) -> list:
+                words = re.findall(r"[a-z0-9']+", text.lower())
+                counts = Counter(words)
+                return sorted(counts.items(), key=lambda kv: (-kv[1], kv[0]))[:n]
+
+
+            # 2. Group anagrams: the sorted letters are the key
+            def group_anagrams(words: list) -> list:
+                groups = defaultdict(list)
+                for w in words:
+                    groups["".join(sorted(w))].append(w)
+                return list(groups.values())
+
+
+            # 3. Two sum: indices of the two numbers that add up to target, in one pass
+            def two_sum(nums: list, target: int) -> list:
+                index_of = {}
+                for i, n in enumerate(nums):
+                    if target - n in index_of:
+                        return [index_of[target - n], i]
+                    index_of[n] = i
+                return []
+
+
+            # 4. Merge overlapping intervals
+            def merge_intervals(intervals: list) -> list:
+                merged = []
+                for start, end in sorted(intervals):
+                    if merged and start <= merged[-1][1]:
+                        merged[-1][1] = max(merged[-1][1], end)
+                    else:
+                        merged.append([start, end])
+                return merged
+
+
+            # 5. Balanced brackets with a stack
+            def is_balanced(s: str) -> bool:
+                pairs = {")": "(", "]": "[", "}": "{"}
+                stack = []
+                for ch in s:
+                    if ch in "([{":
+                        stack.append(ch)
+                    elif ch in pairs:
+                        if not stack or stack.pop() != pairs[ch]:
+                            return False
+                return not stack
+
+
+            # 6. LRU cache: OrderedDict remembers order; move_to_end marks "recently used"
+            class LruCache:
+                def __init__(self, capacity: int):
+                    self.capacity = capacity
+                    self.data = OrderedDict()
+
+                def get(self, key):
+                    if key not in self.data:
+                        return None
+                    self.data.move_to_end(key)
+                    return self.data[key]
+
+                def put(self, key, value):
+                    self.data[key] = value
+                    self.data.move_to_end(key)
+                    if len(self.data) > self.capacity:
+                        self.data.popitem(last=False)   # remove the least recently used
+
+
+            # 7. Parse access-log lines: requests per status class and error rate per endpoint
+            def parse_log(lines: list) -> tuple:
+                by_class = Counter()
+                total, errors = Counter(), Counter()
+                for line in lines:
+                    parts = line.split()
+                    if len(parts) < 4:
+                        continue                     # skip malformed lines
+                    path, status = parts[2], int(parts[3])
+                    by_class[f"{status // 100}xx"] += 1
+                    total[path] += 1
+                    if status >= 500:
+                        errors[path] += 1
+                rates = {p: round(100 * errors[p] / total[p], 1) for p in sorted(total)}
+                return dict(sorted(by_class.items())), rates
+
+
+            # 8. Compare expected and actual ids: what is missing, what is unexpected
+            def compare_ids(expected: list, actual: list) -> dict:
+                return {"missing": set(expected) - set(actual), "unexpected": set(actual) - set(expected)}
+
+
+            # ---- test runner ----
+            failures = 0
+
+
+            def check(name, actual, expected):
+                global failures
+                ok = actual == expected
+                print(("PASS " if ok else "FAIL ") + f"{name} -> {actual}")
+                failures += not ok
+
+
+            text = "Test early. Test often! Automate what you test, and test what you automate."
+            check("top_words", top_words(text, 3), [("test", 4), ("automate", 2), ("what", 2)])
+            check("group_anagrams",
+                  group_anagrams(["listen", "silent", "enlist", "google", "gogole", "cat"]),
+                  [["listen", "silent", "enlist"], ["google", "gogole"], ["cat"]])
+            check("two_sum", two_sum([2, 7, 11, 15], 9), [0, 1])
+            check("two_sum duplicates", two_sum([3, 3], 6), [0, 1])
+            check("two_sum none", two_sum([1, 2], 7), [])
+            check("merge_intervals", merge_intervals([(8, 10), (1, 3), (2, 6), (10, 12)]), [[1, 6], [8, 12]])
+            check("is_balanced", is_balanced('{"a": [1, (2)]}'), True)
+            check("is_balanced wrong order", is_balanced("([)]"), False)
+            check("is_balanced unclosed", is_balanced("(("), False)
+            check("is_balanced extra closer", is_balanced("())"), False)
+
+            cache = LruCache(2)
+            cache.put("a", 1)
+            cache.put("b", 2)
+            cache.get("a")          # a is now the most recently used
+            cache.put("c", 3)       # evicts b
+            check("lru_cache", list(cache.data), ["a", "c"])
+
+            log = [
+                "2026-12-07T10:00:01Z GET /api/books 200 35ms",
+                "2026-12-07T10:00:02Z POST /api/orders 201 80ms",
+                "2026-12-07T10:00:03Z GET /api/books 500 12ms",
+                "garbage line",
+                "2026-12-07T10:00:04Z POST /api/orders 503 900ms",
+                "2026-12-07T10:00:05Z GET /api/books 404 9ms",
+                "2026-12-07T10:00:06Z POST /api/orders 201 75ms",
+            ]
+            by_class, rates = parse_log(log)
+            check("parse_log status classes", by_class, {"2xx": 3, "4xx": 1, "5xx": 2})
+            check("parse_log error rate", rates, {"/api/books": 33.3, "/api/orders": 33.3})
+
+            diff = compare_ids(["B1", "B2", "B3"], ["B3", "B4", "B1", "B1"])
+            check("compare_ids", diff, {"missing": {"B2"}, "unexpected": {"B4"}})
+            print("ALL PASSED" if failures == 0 else f"{failures} FAILED")
+        - type: code
+          language: text
+          caption: 'Output of python map_problems.py'
+          code: |
+            PASS top_words -> [('test', 4), ('automate', 2), ('what', 2)]
+            PASS group_anagrams -> [['listen', 'silent', 'enlist'], ['google', 'gogole'], ['cat']]
+            PASS two_sum -> [0, 1]
+            PASS two_sum duplicates -> [0, 1]
+            PASS two_sum none -> []
+            PASS merge_intervals -> [[1, 6], [8, 12]]
+            PASS is_balanced -> True
+            PASS is_balanced wrong order -> False
+            PASS is_balanced unclosed -> False
+            PASS is_balanced extra closer -> False
+            PASS lru_cache -> ['a', 'c']
+            PASS parse_log status classes -> {'2xx': 3, '4xx': 1, '5xx': 2}
+            PASS parse_log error rate -> {'/api/books': 33.3, '/api/orders': 33.3}
+            PASS compare_ids -> {'missing': {'B2'}, 'unexpected': {'B4'}}
+            ALL PASSED
+    scenarios:
+      blocks:
+        - type: qa
+          items:
+            - q: After a nightly sync, product ids in the API and in the database should match. 50 000 ids each side. How do you compare them?
+              a: >-
+                Load both into sets and take both differences — O(n), well under a second. Report counts and the
+                first few ids of each difference. If duplicates are possible, compare Counter / map counts too, and
+                sort the report so it is stable between runs.
+            - q: The interviewer asks you to make the LRU cache thread-safe. What do you say?
+              a: >-
+                `LinkedHashMap` is not thread-safe, and in access order even `get` changes the structure. The simple
+                answer is to synchronise all methods (or wrap with `Collections.synchronizedMap`); for high
+                concurrency use a dedicated cache library such as Caffeine. In Python, guard get and put with a
+                `threading.Lock`.
+            - q: The log file is 20 GB. What changes in your parser?
+              a: >-
+                Stream it line by line (`for line in open(...)` in Python, `Files.lines` or a BufferedReader in Java)
+                instead of loading it all; keep only the counters in memory. The algorithm stays the same.
+    common_mistakes:
+      blocks:
+        - type: list
+          items:
+            - 'Forgetting to sort intervals first, so merges depend on input order.'
+            - 'Merging into the input objects and changing the caller''s data — the Java version copies each interval it keeps.'
+            - 'Creating LinkedHashMap without accessOrder = true for an LRU — you get a FIFO cache instead.'
+            - 'Letting one malformed log line stop the whole parser.'
+            - 'Comparing collections with set difference when duplicates or order matter.'
+            - 'Printing a HashMap in a test assertion — iteration order is not guaranteed; use TreeMap or sort.'
+    exercises_intermediate:
+      blocks:
+        - type: exercise
+          prompt: Extend the log parser to report the average response time per path, using the last column ("35ms").
+          solution: |-
+            Strip the "ms" suffix and parse the number: Java `Integer.parseInt(parts[4].replace("ms", ""))`, Python `int(parts[4].removesuffix("ms"))`. Keep a sum and a count per path (a second map or an int[3] {total, errors, msSum} in Java) and divide at the end. Skip lines with fewer than 5 parts. On the sample: /api/books (35 + 12 + 9) / 3 ≈ 18.7 ms, /api/orders (80 + 900 + 75) / 3 ≈ 351.7 ms.
+        - type: exercise
+          prompt: Given meeting intervals, decide whether one person can attend all of them.
+          solution: 'Sort by start and check that every interval starts at or after the previous one ends (`cur[0] >= prev[1]` if touching is allowed). Any overlap means no. O(n log n).'
+        - type: exercise
+          prompt: Write the LRU cache without LinkedHashMap / OrderedDict. Describe the data structure.
+          solution: 'Use a hash map from key to node and a doubly linked list of nodes with sentinel head and tail. get: look up the node, unlink it, insert it after head, return the value. put: if the key exists, update and move it to the front; otherwise create a node at the front, and if size exceeds capacity, remove the node before tail and delete its key from the map. Every step is O(1).'
+    interview_questions:
+      blocks:
+        - type: qa
+          items:
+            - q: Explain how you would implement an LRU cache.
+              a: >-
+                A hash map gives O(1) lookup from key to node; a doubly linked list keeps nodes in usage order. Each
+                access moves the node to the front; when the cache is full, the node at the back is removed from the
+                list and the map. In Java, `LinkedHashMap(capacity, 0.75f, true)` with `removeEldestEntry` provides
+                this directly; in Python, `OrderedDict` or `functools.lru_cache` for function results.
+            - q: How do you compare two lists ignoring order but respecting duplicates?
+              a: >-
+                Compare counts: `Counter(a) == Counter(b)` in Python, or build a map of value → count for each list in
+                Java and compare the maps. Sorting both lists and comparing is the O(n log n) alternative.
+            - q: What is the difference between List, Set and Map?
+              a: >-
+                A List is an ordered sequence that allows duplicates and index access. A Set holds unique elements
+                (ordered only for LinkedHashSet / TreeSet). A Map stores key → value pairs with unique keys.
+            - q: Why is ArrayDeque preferred over Stack in Java?
+              a: >-
+                `Stack` extends `Vector`, whose methods are synchronised, adding overhead, and it exposes index
+                operations that break the stack idea. `ArrayDeque` is faster and is the documented recommendation for
+                stack and queue use.

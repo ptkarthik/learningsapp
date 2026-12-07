@@ -1,0 +1,329 @@
+slug: test-strategy-and-system-design-for-sdets
+title: Test Strategy and System Design for SDETs
+summary: How to answer "design the testing for this system" — a repeatable framework for test strategy interviews, a worked strategy for an e-commerce checkout, scenario answers for other systems, and how to design scalable test infrastructure.
+baseDifficulty: advanced
+estMinutes: 70
+technologies: [software-testing, api-testing, performance-testing]
+techVersionNote: Conceptual lesson; examples refer to common tools (JUnit/pytest, Playwright/Selenium, k6/JMeter, Pact, WireMock, Testcontainers) without version-specific behaviour. No code is executed.
+provenance:
+  authorKind: ai
+  model: claude-opus-5-5
+  promptVersion: batch10-1
+prerequisites:
+  - { slug: test-planning-and-strategy, strength: required }
+  - { slug: sdet-interview-automation-and-frameworks, strength: recommended }
+  - { slug: sdet-interview-api-ci-and-tools, strength: recommended }
+objectives:
+  beginner:
+    - Structure a test strategy answer — scope, risks, levels, types, data, environments, automation, exit criteria.
+    - Apply it to an e-commerce checkout with concrete tests per layer.
+  intermediate:
+    - Answer scenario questions for other systems (URL shortener, payments API, ride-hailing, notifications).
+    - Design test infrastructure that scales — parallel execution, environments, data, reporting.
+    - Defend trade-offs — what not to test, where to mock, how to test in production safely.
+references:
+  - url: https://martinfowler.com/articles/practical-test-pyramid.html
+    title: The Practical Test Pyramid
+    publisher: Martin Fowler
+    isOfficial: false
+  - url: https://www.istqb.org/certifications/certified-tester-foundation-level-ctfl-v4-0/
+    title: Certified Tester Foundation Level (CTFL) v4.0
+    publisher: ISTQB
+    isOfficial: true
+  - url: https://docs.pact.io/
+    title: Pact documentation (contract testing)
+    publisher: Pact
+    isOfficial: true
+  - url: https://grafana.com/docs/k6/latest/testing-guides/test-types/
+    title: Load test types
+    publisher: Grafana k6
+    isOfficial: true
+  - url: https://owasp.org/www-project-web-security-testing-guide/
+    title: OWASP Web Security Testing Guide
+    publisher: OWASP
+    isOfficial: true
+  - url: https://www.w3.org/WAI/standards-guidelines/wcag/
+    title: WCAG Overview
+    publisher: W3C WAI
+    isOfficial: true
+
+levels:
+  beginner:
+    what_is:
+      blocks:
+        - type: paragraph
+          text: >-
+            Senior SDET interviews often include an open question: **"How would you test this system?"** or **"Design
+            the test strategy for checkout."** There is no single correct answer. The interviewer judges how you
+            structure the problem, which risks you see, how you split testing across layers, and whether your plan is
+            realistic for a team that ships often.
+    why_exists:
+      blocks:
+        - type: paragraph
+          text: >-
+            Writing tests is only part of the job. Deciding **what** to test, **where** (unit, API, UI, production),
+            with **which data and environments**, and **what to leave out** decides whether a team gets fast, trusted
+            feedback or a slow, flaky suite. These questions show whether you can lead that work.
+    analogy:
+      blocks:
+        - type: paragraph
+          text: >-
+            A test strategy is like planning security for an airport. You do not search every passenger for an hour;
+            you put checks where the risks are (passport control, baggage scanners), layer them so one miss is caught
+            by the next, keep the queue moving, and monitor what happens after take-off.
+    simple_explanation:
+      blocks:
+        - type: heading
+          text: A framework for any strategy question
+        - type: steps
+          items:
+            - title: 1. Clarify scope and context
+              text: 'Users, main flows, architecture (services, third parties), platforms, release frequency, team size, existing tests, what matters most to the business.'
+            - title: 2. Identify risks
+              text: 'What would hurt most if it failed — money, data, security, legal, reputation — and what is most likely to fail (new code, complex logic, integrations).'
+            - title: 3. Choose levels
+              text: 'Unit, component/API, contract, integration, end-to-end UI — what belongs where, following the test pyramid.'
+            - title: 4. Choose test types
+              text: 'Functional, performance, security, accessibility, compatibility, resilience, data/migration, usability, exploratory.'
+            - title: 5. Data and environments
+              text: 'How test data is created and cleaned, which environments exist, what is mocked (third parties) and what is real.'
+            - title: 6. Automation and CI
+              text: 'Which suites run on each pull request, after deploy, nightly; parallelism; reporting; flaky test handling.'
+            - title: 7. Release and production
+              text: 'Entry/exit criteria, feature flags, canary releases, monitoring and alerts, synthetic checks — and how production incidents feed back into tests.'
+        - type: callout
+          tone: tip
+          text: >-
+            Say the framework out loud at the start ("I'll go through scope, risks, levels, types, data, automation and
+            release"), then spend most time on the riskiest part. Draw a simple diagram of the system if a whiteboard
+            is available.
+    practical_implementation:
+      blocks:
+        - type: heading
+          text: Worked example — e-commerce checkout
+        - type: paragraph
+          text: >-
+            Assumed context (state it in the interview): a web and mobile shop; checkout calls a cart service,
+            pricing/discount service, inventory service, an external payment provider and an order service that
+            emits events for email and warehouse. Releases several times a week.
+        - type: heading
+          text: Risks first
+        - type: table
+          headers: [Risk, Impact, Where tested]
+          rows:
+            - ['Wrong total (tax, discounts, rounding, currency)', 'Money lost, legal issues', 'Unit tests of pricing rules (many data-driven cases), API tests']
+            - ['Customer charged but no order, or order without payment', 'Money and trust', 'Integration tests with payment sandbox and stub; idempotency and retry tests; reconciliation query']
+            - ['Double charge on double click or retry', 'Refunds, complaints', 'API tests with repeated requests and idempotency keys; UI test that the button is disabled']
+            - ['Selling out-of-stock items', 'Cancelled orders', 'Concurrency tests on inventory reservation']
+            - ['Card data exposure', 'Security breach, PCI scope', 'Security tests, hosted payment fields, no card data in logs']
+            - ['Checkout slow or down at peak', 'Lost sales', 'Load and stress tests, resilience tests with failing dependencies']
+            - ['Checkout unusable for some users', 'Lost sales, legal (accessibility)', 'Accessibility checks, cross-browser/device tests']
+        - type: heading
+          text: Tests per level
+        - type: table
+          headers: [Level, Examples]
+          rows:
+            - ['Unit', 'Price calculation, discount rules and stacking, tax per region, rounding, currency formatting, address validation']
+            - ['Component / API', 'POST /checkout with valid and invalid carts, expired coupon, address errors, each payment outcome (success, decline, 3-D Secure, timeout), order status transitions, authorisation']
+            - ['Contract', 'Consumer-driven contracts between checkout and cart, pricing, inventory and order services; schema checks on events']
+            - ['Integration', 'Payment provider sandbox, webhook handling (including duplicates and out-of-order delivery), email and warehouse event consumers']
+            - ['End-to-end UI', 'A few journeys only: guest checkout with card, logged-in checkout with saved address and coupon, payment declined and retried — on main browsers and one mobile size']
+            - ['Exploratory', 'Charters such as "interrupt checkout at every step", "change cart in another tab during payment"']
+        - type: heading
+          text: Non-functional and operational
+        - type: list
+          items:
+            - '**Performance:** load test at expected peak plus margin (for example a sale day), stress to find the breaking point, soak test for memory leaks; response-time budgets per step.'
+            - '**Resilience:** payment provider slow or down → clear message, no double charge, order recoverable; inventory service down → graceful degradation.'
+            - '**Security:** authorisation on every order endpoint (no access to other users'' orders by changing the id), price tampering in requests, coupon abuse, rate limiting, OWASP top risks.'
+            - '**Accessibility:** WCAG checks with automated tools plus keyboard and screen-reader tests of the form and error messages.'
+            - '**Data:** reconciliation between orders and payments; migration tests when the order schema changes.'
+            - '**Production:** synthetic checkout in production with a test card or test merchant mode where allowed, dashboards and alerts on payment failure rate, canary releases behind feature flags.'
+        - type: heading
+          text: Automation, data and environments
+        - type: list
+          items:
+            - 'Pull request: unit, component and contract tests (minutes). After deploy to test environment: API regression and UI journeys in parallel. Nightly: full cross-browser, performance smoke, security scans.'
+            - 'Data: carts, users and coupons created through APIs per test with unique ids; payment through sandbox test cards; cleanup or disposable environments.'
+            - 'Third parties: stubbed (WireMock) for most tests to control outcomes like timeouts; real sandbox in a smaller integration suite.'
+            - 'Exit criteria: no open critical/high defects in checkout, all journeys green, performance within budget, product owner accepts remaining risks.'
+    common_mistakes:
+      blocks:
+        - type: list
+          items:
+            - 'Jumping straight to "I would write Selenium tests for…" without clarifying or ranking risks.'
+            - 'Putting every rule into end-to-end UI tests.'
+            - 'Forgetting non-functional risks — performance, security, accessibility — and production monitoring.'
+            - 'Ignoring third parties: how will you test payment declines or timeouts without stubs?'
+            - 'No data strategy, so the plan only works on a pristine environment.'
+            - 'Talking for 20 minutes without checking in with the interviewer about what they want to go deeper on.'
+    exercises_beginner:
+      blocks:
+        - type: exercise
+          prompt: List five risks for a "coupon code" feature at checkout and where you would test each.
+          solution: 'Wrong discount amount or rounding (unit), expired or not-yet-valid coupons accepted (unit + API), coupon used more times than allowed, including concurrently (API concurrency test), coupons stacking when they should not (unit decision-table tests), coupon codes guessable or brute-forced (security/rate limit test at API level). One UI test shows the discount line and the error message for an invalid code.'
+        - type: exercise
+          prompt: Which checkout tests would you run on every pull request, and which nightly?
+          solution: 'Every PR: unit tests for pricing and validation, API tests for the changed service with stubbed dependencies, contract tests, and perhaps one UI smoke journey. Nightly: full UI journeys on several browsers and devices, integration with the payment sandbox, performance smoke, security scans, accessibility scans.'
+    interview_questions:
+      blocks:
+        - type: qa
+          items:
+            - q: How do you test a payment integration without charging real money?
+              a: >-
+                Use the provider's sandbox with its published test cards for success, decline, 3-D Secure and errors;
+                stub the provider (WireMock) for outcomes the sandbox cannot produce reliably, such as timeouts and
+                malformed responses; verify webhooks including duplicates; and in production use a test mode or a
+                small real transaction that is refunded, if the business allows it.
+            - q: What is the difference between a test plan and a test strategy in this context?
+              a: >-
+                The strategy is the approach — levels, types, tools, data, environments, automation and release
+                practices for checkout. A test plan applies it to a release or project: scope of this change, schedule,
+                people, entry and exit criteria, risks for this delivery.
+            - q: How do you decide what not to test?
+              a: >-
+                By risk and by duplication: low-impact, low-likelihood areas get lighter or exploratory coverage;
+                behaviour already proven at a lower level is not repeated in the UI; third-party internals are trusted
+                and only our integration is tested. I write down what is not covered so stakeholders accept the risk.
+    topic_assessment:
+      blocks:
+        - type: qa
+          items:
+            - q: What is the first step of the strategy framework?
+              a: 'Clarify scope and context — users, flows, architecture, release frequency and what matters most.'
+            - q: Where should discount calculation rules mainly be tested?
+              a: 'In unit tests (data-driven), with API tests for integration and one UI check for display.'
+            - q: Name two ways to test payment timeouts.
+              a: 'A stub (for example WireMock with a delay) for the payment provider, and resilience tests that slow or stop the dependency in a test environment.'
+            - q: Why include production monitoring in a test strategy?
+              a: 'Some failures only appear with real traffic, data and integrations; synthetic checks and alerts catch them fast and feed new tests.'
+
+  intermediate:
+    internals:
+      blocks:
+        - type: heading
+          text: Designing scalable test infrastructure
+        - type: paragraph
+          text: >-
+            A variant of the question is "design a test platform for 30 teams" or "our suite takes 3 hours — design
+            something better". Treat it like a system design question: requirements, components, data flow,
+            scaling, failure handling.
+        - type: table
+          headers: [Component, Design choices]
+          rows:
+            - ['Test execution', 'Containerised runners in CI; sharding by historical duration; parallel workers; browser grid or cloud devices that scale on demand']
+            - ['Environments', 'Ephemeral environments per pull request (containers/Kubernetes namespaces) with stubs for third parties; shared staging only for final integration']
+            - ['Test data', 'Data-builder APIs and seed scripts, unique data per test, synthetic data instead of production copies, cleanup jobs']
+            - ['Service virtualisation', 'Central stubs/contracts for third parties and slow internal services; contract tests keep stubs honest']
+            - ['Results and reporting', 'Results stored per run and per test (duration, status, retries) in a database; dashboards for trends, flaky detection, ownership per team']
+            - ['Quality gates', 'Fail fast on PR suites; required checks before merge; release dashboards combining tests, coverage and monitoring']
+            - ['Governance', 'Shared libraries for drivers, API clients and reporting; templates for new services; code review rules for test code']
+        - type: heading
+          text: Testing microservices
+        - type: list
+          items:
+            - 'Most tests per service: unit and component tests with dependencies stubbed or in containers (Testcontainers).'
+            - 'Contract tests between services instead of many cross-service end-to-end tests.'
+            - 'A thin set of end-to-end journeys across services in an integrated environment.'
+            - 'Asynchronous flows: assert events with polling waits, test duplicate and out-of-order messages, dead-letter queues, and eventual consistency windows.'
+            - 'Observability as a test tool: correlation ids across logs and traces make failures diagnosable.'
+    practical_implementation:
+      blocks:
+        - type: heading
+          text: Scenario answers
+        - type: qa
+          items:
+            - q: How would you test a URL shortener?
+              a: >-
+                Functional: create a short link for valid URLs (long, with query strings, Unicode, IDN domains),
+                reject invalid or dangerous ones (javascript: links, known malware lists), redirect with the right
+                status code (301 or 302 as designed) and preserved query parameters, custom aliases (uniqueness, allowed
+                characters, reserved words), expiry, deletion, click analytics. Non-functional: redirect latency at very
+                high read volume (caching), uniqueness of generated codes under concurrent creation, rate limiting and
+                abuse protection, availability. Data: what happens to analytics and links on deletion; privacy of
+                click data.
+            - q: How would you test a ride-hailing app's booking flow?
+              a: >-
+                Functional: pickup and drop location (GPS, search, map pin), price estimate vs final fare (distance,
+                time, surge, promo, tolls), driver matching and acceptance, cancellations by rider and driver with fees
+                by state, trip states and notifications, payments and receipts, ratings. Location-specific: GPS
+                accuracy, moving through areas with no network, background/foreground app, battery saver.
+                Concurrency: two riders matched to one driver, driver accepting at the moment the rider cancels.
+                Non-functional: matching latency at peak, real-time location update rate, security of rider and driver
+                personal data, accessibility. Testing aids: location mocking, simulated drivers, time control.
+            - q: How would you test a notification service (email, SMS, push)?
+              a: >-
+                Event in → correct template, language, channel and recipient out; user preferences and opt-outs;
+                deduplication of repeated events; retries with backoff when a provider fails, and no infinite retries;
+                ordering where it matters; rate limits per user; personal data in templates; links and tracking; time
+                zone of scheduled sends. Use provider stubs or test inboxes (an SMTP capture server) to assert content
+                automatically, and monitor delivery rates in production.
+            - q: How would you test a public REST API used by partners?
+              a: >-
+                Contract-first: OpenAPI as the source of truth with schema validation in tests, versioning and
+                backwards compatibility checks for every change, authentication and per-partner authorisation,
+                rate limits and quotas, error format consistency, pagination and filtering, idempotency keys for
+                writes, documentation examples that are themselves tested, performance per endpoint and sandbox
+                environments for partners.
+    scenarios:
+      blocks:
+        - type: qa
+          items:
+            - q: The company wants to cut the release cycle from monthly to daily. What changes in the test strategy?
+              a: >-
+                Move from a manual regression phase to automated suites in the pipeline (pyramid-shaped, fast and
+                trusted), contract tests between services, feature flags and canary releases to limit blast radius,
+                production monitoring and quick rollback, and exploratory testing per feature during development
+                instead of at the end. Measure lead time, change failure rate and escaped defects.
+            - q: A critical production bug slipped through in checkout. How do you improve the strategy?
+              a: >-
+                Run a blameless root-cause analysis: which layer should have caught it and why it did not (missing
+                case, unrealistic data, untested configuration, stub that did not match reality). Add the missing test at
+                the lowest sensible level, fix the systemic cause (for example add contract tests so stubs stay
+                accurate), and add monitoring that would have detected it sooner.
+            - q: You have one SDET for five development teams. How do you organise testing?
+              a: >-
+                Act as an enabler, not a gate: shared framework, templates and CI pipelines; coaching developers to
+                write unit, API and contract tests; testability requirements in story refinement; risk-based reviews of
+                what each team ships; and focus personal testing time on the highest-risk cross-team flows.
+    common_mistakes:
+      blocks:
+        - type: list
+          items:
+            - 'Designing a big end-to-end environment for every test instead of using contracts and stubs.'
+            - 'Ignoring asynchronous behaviour and eventual consistency in microservices.'
+            - 'No plan for flaky test detection and ownership in large suites.'
+            - 'Treating testing in production as reckless rather than as a controlled practice with flags, canaries and synthetic users.'
+            - 'Forgetting cost — a grid of 500 browsers running every commit may not be worth it.'
+    exercises_intermediate:
+      blocks:
+        - type: exercise
+          prompt: Your UI suite of 600 tests takes 3 hours on one machine. Propose a design that gives results in under 20 minutes.
+          solution: 'Measure per-test durations, then: move rule checks to API tests (often half the UI tests), keep around 100–150 journeys; run in parallel workers with isolated data and ThreadLocal drivers/browser contexts; shard across, for example, 8 CI agents balanced by historical duration; use API setup and saved authentication; run in containers with a scalable browser grid; split smoke (PR, under 5 minutes) from full regression (post-merge); track flaky tests and quarantine them so reruns are not needed.'
+        - type: exercise
+          prompt: Write a one-page outline of a test strategy for a new "buy now, pay later" option in checkout.
+          solution: 'Scope and context (provider, eligibility rules, markets). Risks: wrong eligibility or instalment amounts, approval without order or order without approval, credit decision delays, regulatory wording, data sharing consent. Levels: unit tests of eligibility and instalment calculation; API tests for each provider outcome via stubs (approved, declined, pending, timeout); provider sandbox integration; contract tests with the order service; 2 UI journeys. Non-functional: latency budget for the credit check, resilience when the provider is down, security and privacy, accessibility of the new screens. Data and environments: test applicants per outcome. Release: feature flag per market, canary, monitoring approval and error rates. Exit criteria and open risks.'
+    interview_questions:
+      blocks:
+        - type: qa
+          items:
+            - q: What is testing in production and how do you do it safely?
+              a: >-
+                Verifying behaviour in the real environment after release: synthetic transactions with test accounts,
+                canary and blue-green releases, feature flags for gradual rollout, A/B tests, and monitoring with
+                alerts and fast rollback. Safety comes from isolating test data, limiting blast radius and agreeing
+                rules with the business.
+            - q: How do you test eventual consistency?
+              a: >-
+                Assert with polling waits and a defined maximum delay instead of immediate reads, test what users see
+                during the inconsistency window, and test duplicate, delayed and out-of-order events. The acceptable
+                delay must be a stated requirement.
+            - q: What metrics show that a test strategy works?
+              a: >-
+                Escaped defects and their severity, change failure rate and time to restore, feedback time for pull
+                requests, flaky rate and suite duration, and coverage of the top risks — together, not one alone.
+            - q: How do you choose between mocking a dependency and using the real one?
+              a: >-
+                Mock when you need control (error cases, timeouts), speed or isolation from unstable or costly third
+                parties; use the real one where the integration itself is the risk. Keep mocks honest with contract
+                tests, and keep a smaller suite against the real dependency.

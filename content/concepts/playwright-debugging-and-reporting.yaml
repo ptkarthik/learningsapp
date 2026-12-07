@@ -1,0 +1,341 @@
+slug: playwright-debugging-and-reporting
+title: Debugging, Traces and Reports in Playwright
+summary: Find out why a Playwright test failed — UI mode, the Inspector, codegen, the trace viewer, screenshots and videos, console and page errors, soft assertions, attachments, and the HTML, JUnit, JSON and custom reporters.
+baseDifficulty: intermediate
+estMinutes: 45
+technologies: [playwright]
+techVersionNote: Playwright 1.65 (TypeScript), tested with Chromium.
+provenance:
+  authorKind: ai
+  model: claude-opus-5-5
+  promptVersion: batch7-1
+prerequisites:
+  - { slug: playwright-configuration-and-projects, strength: required }
+objectives:
+  beginner:
+    - Run tests in UI mode and with the Inspector, and record tests with codegen.
+    - Configure traces, screenshots and videos for failed tests and open a trace.
+    - Read the HTML report and attach extra evidence to a test.
+  intermediate:
+    - Catch console messages and uncaught page errors.
+    - Use soft assertions and custom assertion messages.
+    - Produce JUnit and JSON results for CI and write a small custom reporter.
+references:
+  - url: https://playwright.dev/docs/debug
+    title: Debugging tests
+    publisher: Playwright
+    isOfficial: true
+  - url: https://playwright.dev/docs/trace-viewer
+    title: Trace viewer
+    publisher: Playwright
+    isOfficial: true
+  - url: https://playwright.dev/docs/test-ui-mode
+    title: UI mode
+    publisher: Playwright
+    isOfficial: true
+  - url: https://playwright.dev/docs/codegen
+    title: Test generator
+    publisher: Playwright
+    isOfficial: true
+  - url: https://playwright.dev/docs/test-reporters
+    title: Reporters
+    publisher: Playwright
+    isOfficial: true
+
+levels:
+  beginner:
+    what_is:
+      blocks:
+        - type: paragraph
+          text: >-
+            Playwright records what happened in a test so you can debug it afterwards. A **trace** is a zip file with
+            every action, a DOM snapshot before and after it, network requests, console output and the test source.
+            Reporters turn results into a list in the terminal, an HTML report, JUnit XML for CI and more. Interactive
+            tools — **UI mode**, the **Inspector** and **codegen** — help while writing and fixing tests.
+    why_exists:
+      blocks:
+        - type: paragraph
+          text: >-
+            A test that fails in CI is hard to fix from "Timeout 5000ms exceeded" alone. With a trace you can step
+            through the run as it happened on the CI machine — see the page at each step, which request failed, what
+            the console said — instead of guessing and re-running.
+    analogy:
+      blocks:
+        - type: paragraph
+          text: >-
+            A flight recorder. You hope never to need it, but after an incident it tells you the exact sequence of
+            events. Traces are the flight recorder; the HTML report is the incident summary.
+    simple_explanation:
+      blocks:
+        - type: table
+          headers: [Tool, Command, Use it to]
+          rows:
+            - ['UI mode', '`npx playwright test --ui`', 'Run and re-run tests, watch files, step through actions with a timeline and DOM snapshots']
+            - ['Inspector', '`npx playwright test --debug` or `await page.pause()`', 'Run headed and step through one action at a time; try locators live']
+            - ['Codegen', '`npx playwright codegen localhost:3334`', 'Record clicks and typing as test code and pick locators']
+            - ['Trace viewer', '`npx playwright show-trace test-results/…/trace.zip`', 'Investigate a recorded run (also at trace.playwright.dev, which opens the file in your browser)']
+            - ['Trace in the terminal', '`npx playwright trace open trace.zip`, then `trace actions`, `trace errors`, `trace requests`', 'Read a trace without a GUI, for example on a CI machine']
+            - ['HTML report', '`npx playwright show-report`', 'See all results with steps, errors, screenshots, videos and traces']
+        - type: table
+          headers: [Option in use, Useful values]
+          rows:
+            - ['`trace`', '`''on-first-retry''` (common in CI), `''retain-on-failure''`, `''on''`, `''off''`']
+            - ['`screenshot`', '`''only-on-failure''`, `''on''`, `''off''`']
+            - ['`video`', '`''retain-on-failure''`, `''on-first-retry''`, `''on''`, `''off''`']
+        - type: callout
+          tone: tip
+          text: >-
+            `--trace on` on the command line overrides the config for one run — handy when a test fails locally and you
+            want to look at it in the trace viewer.
+    practical_implementation:
+      blocks:
+        - type: code
+          language: typescript
+          caption: playwright.config.ts
+          code: |
+            import { defineConfig } from '@playwright/test';
+
+            export default defineConfig({
+              testDir: './tests',
+              reporter: [
+                ['list'],
+                ['html', { open: 'never' }], // playwright-report/index.html
+                ['junit', { outputFile: 'results/junit.xml' }], // for CI test tabs
+                ['json', { outputFile: 'results/results.json' }],
+                ['./summary-reporter.ts'],
+              ],
+              use: {
+                baseURL: 'http://localhost:3334',
+                trace: 'retain-on-failure',
+                screenshot: 'only-on-failure',
+                video: 'retain-on-failure',
+              },
+              webServer: {
+                command: 'node practice-web.mjs',
+                url: 'http://localhost:3334',
+                reuseExistingServer: !process.env.CI,
+              },
+            });
+        - type: code
+          language: typescript
+          caption: tests/evidence.spec.ts
+          code: |
+            import { test, expect } from '@playwright/test';
+
+            test('attaches evidence to the report', async ({ page }) => {
+              await page.goto('/catalog');
+              await expect(page.getByRole('status'), 'the catalog should finish loading').toHaveText('3 products');
+
+              const names = await page.getByTestId('catalog-item').locator('.name').allTextContents();
+              await test.info().attach('product names', {
+                body: JSON.stringify(names, null, 2),
+                contentType: 'application/json',
+              });
+              await test.info().attach('catalog page', { body: await page.screenshot(), contentType: 'image/png' });
+
+              expect(names).toEqual(['Testing Mug', 'Bug Hunter T-Shirt', 'Automation Sticker Pack']);
+            });
+
+            test('checks several things with soft assertions', async ({ page }) => {
+              await page.goto('/shop');
+              const products = page.getByTestId('product');
+
+              // A failed soft assertion is recorded, but the test carries on and fails at the end.
+              await expect.soft(products).toHaveCount(3);
+              await expect.soft(products.first().locator('.price')).toHaveText('£12.50');
+              await expect.soft(page.locator('#cart-count')).toHaveText('0');
+              expect(test.info().errors).toHaveLength(0); // stop here if any soft assertion failed
+            });
+        - type: list
+          items:
+            - 'A custom message as the second argument of `expect` appears in the report instead of a bare "expected … received".'
+            - 'Attachments show up in the HTML report under the test; images are displayed inline.'
+            - 'With `screenshot: ''only-on-failure''` and `video: ''retain-on-failure''`, a failing test gets both automatically, plus the trace.'
+            - 'When a test fails, Playwright also writes `error-context.md` next to the results — the error plus an accessibility snapshot of the page, readable without any tool.'
+    common_mistakes:
+      blocks:
+        - type: list
+          items:
+            - '**Re-running a CI failure repeatedly instead of opening its trace.**'
+            - '**`trace: ''on''` for every test in CI** — slow and large; use `on-first-retry` or `retain-on-failure`.'
+            - '**Leaving `page.pause()` in committed code** — the test waits forever in CI.'
+            - '**Copying codegen output unchanged** — it records every click, including ones that are not part of the scenario, and has no assertions beyond what you add.'
+    exercises_beginner:
+      blocks:
+        - type: exercise
+          prompt: 'A test fails only in CI. List the steps to find out why, using what this lesson configured.'
+          solution: 'Download the HTML report (or the test-results folder) artifact from the CI run, open it with `npx playwright show-report <folder>`, open the failed test, look at the error and screenshot, then open its trace: check the action that failed, its before/after snapshot, the Network tab for failed requests and the Console tab for errors.'
+        - type: exercise
+          prompt: 'Which option records a trace only for tests that fail on their first run, without retrying?'
+          solution: '`trace: ''retain-on-failure''` records every test and keeps the trace only when the test fails (`''retain-on-first-failure''` does the same for the first run only, when retries are on).'
+    interview_questions:
+      blocks:
+        - type: qa
+          items:
+            - q: What is the Playwright trace viewer?
+              a: >-
+                A tool that opens a recorded trace (a zip) and shows the timeline of actions, DOM snapshots before and
+                after each action, the network log, console messages, errors and source. It makes CI failures
+                debuggable without reproducing them locally.
+            - q: What are soft assertions?
+              a: >-
+                `expect.soft(...)` records a failure but lets the test continue, so one run reports several problems.
+                The test is still marked failed at the end. Use them for independent checks on one page, not when later
+                steps depend on the result.
+    topic_assessment:
+      blocks:
+        - type: qa
+          items:
+            - q: Which command opens the last HTML report?
+              a: '`npx playwright show-report`.'
+            - q: Which command records your actions in the browser as test code?
+              a: '`npx playwright codegen <url>`.'
+  intermediate:
+    internals:
+      blocks:
+        - type: heading
+          text: Console messages and page errors
+        - type: paragraph
+          text: >-
+            Many front-end defects show up first as console errors or uncaught exceptions while the page still looks
+            fine. Listening to `console` and `pageerror` events — or overriding the `page` fixture to fail any test that
+            produced uncaught errors — catches them early.
+        - type: code
+          language: typescript
+          caption: tests/fixtures.ts
+          code: |
+            import { test as base, expect } from '@playwright/test';
+
+            // Every test that imports this `test` fails if the page threw an uncaught error.
+            export const test = base.extend({
+              page: async ({ page }, use) => {
+                const errors: Error[] = [];
+                page.on('pageerror', (error) => errors.push(error));
+                await use(page);
+                expect(errors.map((e) => e.message), 'uncaught errors in the page').toEqual([]);
+              },
+            });
+
+            export { expect };
+        - type: code
+          language: typescript
+          caption: tests/errors.spec.ts
+          code: |
+            import { test, expect } from './fixtures';
+
+            test('the shop has no uncaught errors', async ({ page }) => {
+              await page.goto('/shop');
+              await page.getByRole('button', { name: 'Add to cart' }).first().click();
+              await expect(page.locator('#cart-count')).toHaveText('1');
+            });
+
+            test('a failed API call is reported in the console', async ({ page }) => {
+              const consoleErrors: string[] = [];
+              page.on('console', (message) => {
+                if (message.type() === 'error') consoleErrors.push(message.text());
+              });
+              await page.route('**/api/products*', (route) => route.fulfill({ status: 500, body: 'oops' }));
+
+              await page.goto('/catalog');
+
+              await expect(page.getByRole('status')).toHaveText('Could not load products');
+              expect(consoleErrors.join('\n')).toContain('500');
+            });
+
+            test('recent console messages can also be read afterwards', async ({ page }) => {
+              await page.goto('/shop');
+              await page.evaluate(() => console.warn('low stock'));
+
+              const messages = await page.consoleMessages();
+
+              expect(messages.map((m) => `${m.type()}: ${m.text()}`)).toContain('warning: low stock');
+            });
+        - type: list
+          items:
+            - 'The `page` fixture override runs its check after the test body, so the error appears with the test that caused it.'
+            - 'Browsers log failed requests to the console themselves ("Failed to load resource: the server responded with a status of 500"), so console checks also catch broken API calls.'
+            - '`page.consoleMessages()` and `page.pageErrors()` return recent messages and errors without registering listeners first.'
+            - 'Console text differs between browsers; check for the important part (here the status code), not the whole sentence.'
+        - type: heading
+          text: A custom reporter
+        - type: code
+          language: typescript
+          caption: summary-reporter.ts
+          code: |
+            import type { FullResult, Reporter, TestCase, TestResult } from '@playwright/test/reporter';
+
+            // Prints one summary line at the end, e.g. for a chat notification in CI.
+            export default class SummaryReporter implements Reporter {
+              private counts: Record<string, number> = {};
+              private slowest = { title: '', duration: 0 };
+
+              onTestEnd(test: TestCase, result: TestResult) {
+                this.counts[result.status] = (this.counts[result.status] ?? 0) + 1;
+                if (result.duration > this.slowest.duration) {
+                  this.slowest = { title: test.title, duration: result.duration };
+                }
+              }
+
+              onEnd(result: FullResult) {
+                const counts = Object.entries(this.counts).map(([status, n]) => `${n} ${status}`).join(', ');
+                console.log(`Summary: ${result.status} — ${counts}; slowest: "${this.slowest.title}" (${this.slowest.duration} ms)`);
+              }
+            }
+    practical_implementation:
+      blocks:
+        - type: heading
+          text: Which reporter for what
+        - type: table
+          headers: [Reporter, Output, Typical use]
+          rows:
+            - ['`list` / `line` / `dot`', 'Terminal', 'Local runs (`list`), large suites in CI (`dot`, `line`)']
+            - ['`html`', '`playwright-report/`', 'Investigating failures; upload as a CI artifact']
+            - ['`junit`', 'XML file', 'Test results tabs in Jenkins, GitLab, Azure DevOps and others']
+            - ['`json`', 'JSON file', 'Dashboards and scripts']
+            - ['`github`', 'Annotations', 'Failure annotations on GitHub Actions runs']
+            - ['`blob`', '`blob-report/`', 'Sharded runs, merged later with `npx playwright merge-reports`']
+            - ['Custom class', 'Anything', 'Notifications, custom dashboards, test management tools']
+        - type: paragraph
+          text: >-
+            Several reporters can run at once, as in the config above. `--reporter=dot` on the command line replaces the
+            configured list for that run.
+    scenarios:
+      blocks:
+        - type: paragraph
+          text: >-
+            A checkout test failed about once a week in CI with "locator.click: Timeout 30000ms exceeded". Nobody could
+            reproduce it. With `trace: 'on-first-retry'` the next failure came with a trace: the Network tab showed the
+            payment widget's script loading slowly, and the snapshot showed a spinner covering the button. The fix — an
+            assertion that the spinner is hidden before clicking, plus a ticket for the slow script — took an hour after
+            weeks of guessing.
+    common_mistakes:
+      blocks:
+        - type: list
+          items:
+            - '**Ignoring console errors** because the test still passed.'
+            - '**Soft assertions where the next step depends on the result**, producing a confusing chain of follow-up failures.'
+            - '**Not uploading the report and traces when the job fails** — use `if: always()` (GitHub Actions) or the equivalent.'
+            - '**Uploading traces publicly** — they contain page contents, request data and possibly tokens; treat them like logs.'
+    exercises_intermediate:
+      blocks:
+        - type: exercise
+          prompt: 'Extend the page fixture so tests also fail on console messages of type "error".'
+          solution: 'In the fixture add `const consoleErrors: string[] = []; page.on(''console'', (m) => { if (m.type() === ''error'') consoleErrors.push(m.text()); });` and after `use(page)` also `expect(consoleErrors, ''console errors'').toEqual([])`. Tests that expect an error (like the 500 test) must then use the base `test` or an allow-list.'
+        - type: exercise
+          prompt: 'Change the summary reporter to also print the titles of failed tests.'
+          solution: 'Keep `private failed: string[] = []`; in `onTestEnd` push `test.titlePath().join('' › '')` when `result.status === ''failed'' || result.status === ''timedOut''`; in `onEnd` print them. (`test.outcome()` gives "expected", "unexpected", "flaky" or "skipped" if you want the final outcome after retries.)'
+    interview_questions:
+      blocks:
+        - type: qa
+          items:
+            - q: How do you debug a flaky Playwright test?
+              a: >-
+                Reproduce with `--repeat-each` and retries; record traces on retry or failure; compare a passing and a
+                failing trace (timing, network, snapshots); look for missing waits on state, shared test data or
+                order dependence; fix the cause rather than adding retries or timeouts. `--fail-on-flaky-tests` keeps
+                flaky tests from passing silently in CI.
+            - q: How do you integrate Playwright results with a CI tool's test report?
+              a: >-
+                Add the `junit` reporter with an `outputFile`, publish that XML with the CI tool's test-results step,
+                and upload the HTML report and test-results folder (traces, screenshots, videos) as artifacts for
+                investigation.

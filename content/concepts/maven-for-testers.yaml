@@ -1,0 +1,640 @@
+slug: maven-for-testers
+title: Maven for Test Automation Engineers
+summary: Understand the Maven build that runs your Java tests — the pom, dependencies and scopes, BOMs, the lifecycle, Surefire and Failsafe, running one test or group, system properties, environment profiles and fixing dependency conflicts.
+baseDifficulty: beginner
+estMinutes: 50
+technologies: [maven, java, junit]
+techVersionNote: Apache Maven 3.9.9 on Java 21 (project compiled for Java 17), Maven Surefire and Failsafe 3.6.1, Maven Compiler Plugin 3.16.0, JUnit 6.1.3 through the junit-bom.
+provenance:
+  authorKind: ai
+  model: claude-opus-5-5
+  promptVersion: java-fw-1
+prerequisites:
+  - { slug: java-for-testers-setup, strength: required }
+  - { slug: unit-testing, strength: recommended }
+objectives:
+  beginner:
+    - Read a pom.xml and explain coordinates, properties, dependencies, scopes and plugins.
+    - Run the Maven lifecycle phases a tester needs — test, verify, clean.
+    - Run one test class, one method or one tag from the command line.
+  intermediate:
+    - Pass settings to tests with -D system properties and per-environment profiles.
+    - Separate unit and integration tests with Surefire and Failsafe.
+    - Align versions with a BOM and diagnose conflicts with the dependency tree.
+references:
+  - url: https://maven.apache.org/guides/introduction/introduction-to-the-pom.html
+    title: Introduction to the POM
+    publisher: Apache Maven
+    isOfficial: true
+  - url: https://maven.apache.org/guides/introduction/introduction-to-the-lifecycle.html
+    title: Introduction to the Build Lifecycle
+    publisher: Apache Maven
+    isOfficial: true
+  - url: https://maven.apache.org/guides/introduction/introduction-to-dependency-mechanism.html
+    title: Introduction to the Dependency Mechanism
+    publisher: Apache Maven
+    isOfficial: true
+  - url: https://maven.apache.org/surefire/maven-surefire-plugin/
+    title: Maven Surefire Plugin
+    publisher: Apache Maven
+    isOfficial: true
+  - url: https://maven.apache.org/surefire/maven-failsafe-plugin/
+    title: Maven Failsafe Plugin
+    publisher: Apache Maven
+    isOfficial: true
+
+levels:
+  beginner:
+    what_is:
+      blocks:
+        - type: paragraph
+          text: >-
+            **Apache Maven** is the most common build tool for Java projects. You describe the project in one XML file,
+            `pom.xml` (Project Object Model) — its name, the libraries it needs and the plugins that build it — and Maven
+            downloads the libraries, compiles the code, runs the tests and writes the reports. For a test automation
+            engineer, Maven is the thing that actually runs your Selenium, REST Assured or JUnit tests, both on your laptop
+            and in CI.
+        - type: code
+          language: bash
+          caption: The commands you will type most
+          code: |
+            mvn test                      # compile and run unit tests (Surefire)
+            mvn verify                    # also run integration tests (Failsafe) and check the results
+            mvn clean test                # delete target/ first, then run tests
+            mvn test -Dtest=CartTest      # run one test class
+            mvn test -Dgroups=smoke       # run tests tagged "smoke"
+    why_exists:
+      blocks:
+        - type: paragraph
+          text: >-
+            Before build tools, people downloaded jar files by hand, copied them into a `lib` folder and wrote long
+            `javac` and `java` commands. Every machine was slightly different. Maven replaces that with a declaration:
+            "this project needs JUnit 6.1.3". Maven fetches it — and the libraries it depends on — from **Maven Central**,
+            caches it in `~/.m2/repository`, and builds the same way everywhere. A new team member or a CI runner only
+            needs a JDK, Maven and `git clone`.
+    analogy:
+      blocks:
+        - type: paragraph
+          text: >-
+            A `pom.xml` is like a recipe card that lists ingredients by brand and size instead of describing how to grow
+            them. Maven is the kitchen assistant who goes shopping (downloads dependencies), keeps a pantry
+            (`~/.m2/repository`), and follows the same fixed cooking steps every time (the lifecycle: compile, test,
+            package, verify).
+    simple_explanation:
+      blocks:
+        - type: heading
+          text: Coordinates, folders and the lifecycle
+        - type: paragraph
+          text: >-
+            Every Maven artifact is identified by three **coordinates**: `groupId` (the organisation, like
+            `org.junit.jupiter`), `artifactId` (the library, like `junit-jupiter`) and `version`. Your own project has
+            coordinates too. Maven expects a standard folder layout, so it needs almost no configuration:
+        - type: table
+          headers: [Folder, Contains]
+          rows:
+            - ['`src/main/java`', 'Production code (in a test-only project, often helpers such as page objects or API clients)']
+            - ['`src/test/java`', Test classes]
+            - ['`src/test/resources`', 'Files on the test classpath: config files, test data, `junit-platform.properties`']
+            - ['`target/`', 'Everything Maven generates: compiled classes, reports, jars. Safe to delete (`mvn clean`).']
+            - ['`target/surefire-reports/`', 'JUnit XML and text reports from `mvn test`, which CI servers read']
+        - type: paragraph
+          text: >-
+            The **default lifecycle** is an ordered list of phases. Asking for one phase runs every phase before it. The
+            ones a tester uses are:
+        - type: steps
+          items:
+            - title: validate, compile
+              text: Check the pom and compile `src/main/java`.
+            - title: test-compile, test
+              text: Compile `src/test/java` and run unit tests with the Surefire plugin.
+            - title: package
+              text: Build the jar.
+            - title: integration-test, verify
+              text: Run integration tests with the Failsafe plugin, then fail the build if any of them failed.
+            - title: install
+              text: Copy the jar into your local `~/.m2/repository` so other local projects can use it.
+        - type: callout
+          tone: note
+          text: >-
+            `clean` belongs to a separate lifecycle. `mvn clean verify` means "delete `target/`, then run the default
+            lifecycle up to `verify`". CI pipelines almost always start with `clean`.
+        - type: heading
+          text: Dependency scopes
+        - type: table
+          headers: [Scope, Available in, Typical use]
+          rows:
+            - ['`compile` (default)', 'main and test code, packaged with the jar', 'Libraries the main code uses, e.g. Selenium in a framework module that holds page objects']
+            - ['`test`', 'test code only', 'JUnit, TestNG, AssertJ, Mockito, REST Assured in a test project']
+            - ['`provided`', 'compile time only; the runtime supplies it', 'Servlet API in a web app (rare for testers)']
+            - ['`runtime`', 'running only, not compiling', 'A JDBC driver or a logging back end such as Logback']
+            - ['`import`', 'only inside `<dependencyManagement>` with type `pom`', 'Importing a BOM']
+    practical_implementation:
+      blocks:
+        - type: paragraph
+          text: >-
+            This small project has one production class, unit tests tagged `smoke` and `regression`, a test that reads a
+            system property, and an integration test that calls the practice API. Start the practice API from the
+            API testing lessons with `PORT=3412` before running `mvn verify`.
+        - type: code
+          language: xml
+          caption: pom.xml
+          code: |
+            <?xml version="1.0" encoding="UTF-8"?>
+            <project xmlns="http://maven.apache.org/POM/4.0.0"
+                     xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+                     xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
+              <modelVersion>4.0.0</modelVersion>
+
+              <!-- 1. Coordinates of this project -->
+              <groupId>com.example</groupId>
+              <artifactId>shop-tests</artifactId>
+              <version>1.0-SNAPSHOT</version>
+
+              <!-- 2. Properties: reusable values and settings read by plugins -->
+              <properties>
+                <maven.compiler.release>17</maven.compiler.release>
+                <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
+                <surefire.version>3.6.1</surefire.version>
+                <!-- default values; profiles and -D on the command line override them -->
+                <env>local</env>
+                <base.url>http://localhost:3412</base.url>
+              </properties>
+
+              <!-- 3. A BOM (bill of materials) fixes the versions of a family of libraries -->
+              <dependencyManagement>
+                <dependencies>
+                  <dependency>
+                    <groupId>org.junit</groupId>
+                    <artifactId>junit-bom</artifactId>
+                    <version>6.1.3</version>
+                    <type>pom</type>
+                    <scope>import</scope>
+                  </dependency>
+                </dependencies>
+              </dependencyManagement>
+
+              <!-- 4. Dependencies: no version needed, the BOM supplies it -->
+              <dependencies>
+                <dependency>
+                  <groupId>org.junit.jupiter</groupId>
+                  <artifactId>junit-jupiter</artifactId>
+                  <scope>test</scope>
+                </dependency>
+              </dependencies>
+
+              <!-- 5. Plugins do the work in each lifecycle phase -->
+              <build>
+                <plugins>
+                  <plugin>
+                    <groupId>org.apache.maven.plugins</groupId>
+                    <artifactId>maven-compiler-plugin</artifactId>
+                    <version>3.16.0</version>
+                  </plugin>
+                  <plugin>
+                    <groupId>org.apache.maven.plugins</groupId>
+                    <artifactId>maven-surefire-plugin</artifactId>
+                    <version>${surefire.version}</version>
+                    <configuration>
+                      <!-- passed to the test JVM as System.getProperty(...) values -->
+                      <systemPropertyVariables>
+                        <env>${env}</env>
+                        <base.url>${base.url}</base.url>
+                      </systemPropertyVariables>
+                    </configuration>
+                  </plugin>
+                  <plugin>
+                    <groupId>org.apache.maven.plugins</groupId>
+                    <artifactId>maven-failsafe-plugin</artifactId>
+                    <version>${surefire.version}</version>
+                    <configuration>
+                      <systemPropertyVariables>
+                        <base.url>${base.url}</base.url>
+                      </systemPropertyVariables>
+                    </configuration>
+                    <executions>
+                      <execution>
+                        <goals>
+                          <goal>integration-test</goal>
+                          <goal>verify</goal>
+                        </goals>
+                      </execution>
+                    </executions>
+                  </plugin>
+                </plugins>
+              </build>
+
+              <!-- 6. Profiles: named sets of overrides, chosen with -P -->
+              <profiles>
+                <profile>
+                  <id>staging</id>
+                  <properties>
+                    <env>staging</env>
+                    <base.url>https://staging.shop.example.test</base.url>
+                  </properties>
+                </profile>
+              </profiles>
+            </project>
+        - type: code
+          language: java
+          caption: src/main/java/com/example/shop/PriceCalculator.java
+          code: |
+            package com.example.shop;
+
+            import java.math.BigDecimal;
+            import java.math.RoundingMode;
+
+            public class PriceCalculator {
+
+                /** Applies a percentage discount (0 to 100) and rounds to two decimal places. */
+                public BigDecimal discounted(BigDecimal price, int percent) {
+                    if (percent < 0 || percent > 100) {
+                        throw new IllegalArgumentException("percent must be 0 to 100 but was " + percent);
+                    }
+                    BigDecimal factor = BigDecimal.valueOf(100 - percent).divide(BigDecimal.valueOf(100));
+                    return price.multiply(factor).setScale(2, RoundingMode.HALF_UP);
+                }
+            }
+        - type: code
+          language: java
+          caption: src/test/java/com/example/shop/PriceCalculatorTest.java
+          code: |
+            package com.example.shop;
+
+            import static org.junit.jupiter.api.Assertions.assertEquals;
+            import static org.junit.jupiter.api.Assertions.assertThrows;
+
+            import java.math.BigDecimal;
+            import org.junit.jupiter.api.Tag;
+            import org.junit.jupiter.api.Test;
+
+            class PriceCalculatorTest {
+
+                private final PriceCalculator calculator = new PriceCalculator();
+
+                @Test
+                @Tag("smoke")
+                void appliesDiscount() {
+                    assertEquals(new BigDecimal("9.00"), calculator.discounted(new BigDecimal("10.00"), 10));
+                }
+
+                @Test
+                @Tag("regression")
+                void roundsHalfUp() {
+                    assertEquals(new BigDecimal("4.19"), calculator.discounted(new BigDecimal("4.99"), 16));
+                }
+
+                @Test
+                @Tag("regression")
+                void rejectsDiscountAbove100() {
+                    assertThrows(IllegalArgumentException.class,
+                            () -> calculator.discounted(BigDecimal.TEN, 101));
+                }
+            }
+        - type: code
+          language: java
+          caption: src/test/java/com/example/shop/EnvironmentTest.java
+          code: |
+            package com.example.shop;
+
+            import static org.junit.jupiter.api.Assertions.assertTrue;
+
+            import org.junit.jupiter.api.Tag;
+            import org.junit.jupiter.api.Test;
+
+            class EnvironmentTest {
+
+                @Test
+                @Tag("smoke")
+                void baseUrlComesFromMaven() {
+                    String env = System.getProperty("env");
+                    String baseUrl = System.getProperty("base.url");
+                    System.out.println("Running against " + env + " at " + baseUrl);
+                    assertTrue(baseUrl.startsWith("http"), "base.url should be a URL but was " + baseUrl);
+                }
+            }
+        - type: code
+          language: java
+          caption: src/test/java/com/example/shop/HealthCheckIT.java
+          code: |
+            package com.example.shop;
+
+            import static org.junit.jupiter.api.Assertions.assertEquals;
+
+            import java.net.URI;
+            import java.net.http.HttpClient;
+            import java.net.http.HttpRequest;
+            import java.net.http.HttpResponse;
+            import org.junit.jupiter.api.Test;
+
+            // The "IT" suffix means Failsafe runs this class in the integration-test phase; Surefire ignores it.
+            class HealthCheckIT {
+
+                @Test
+                void apiIsHealthy() throws Exception {
+                    String baseUrl = System.getProperty("base.url");
+                    HttpResponse<String> response = HttpClient.newHttpClient().send(
+                            HttpRequest.newBuilder(URI.create(baseUrl + "/health")).build(),
+                            HttpResponse.BodyHandlers.ofString());
+
+                    assertEquals(200, response.statusCode());
+                    assertEquals("{\"status\":\"ok\"}", response.body());
+                }
+            }
+        - type: code
+          language: text
+          caption: Output of mvn verify (shortened)
+          code: |
+            [INFO] --- surefire:3.6.1:test (default-test) @ shop-tests ---
+            [INFO] Running com.example.shop.EnvironmentTest
+            Running against local at http://localhost:3412
+            [INFO] Tests run: 1, Failures: 0, Errors: 0, Skipped: 0
+            [INFO] Running com.example.shop.PriceCalculatorTest
+            [INFO] Tests run: 3, Failures: 0, Errors: 0, Skipped: 0
+            [INFO] Tests run: 4, Failures: 0, Errors: 0, Skipped: 0
+            [INFO] --- failsafe:3.6.1:integration-test (default) @ shop-tests ---
+            [INFO] Running com.example.shop.HealthCheckIT
+            [INFO] Tests run: 1, Failures: 0, Errors: 0, Skipped: 0
+            [INFO] --- failsafe:3.6.1:verify (default) @ shop-tests ---
+            [INFO] BUILD SUCCESS
+        - type: heading
+          text: Choosing what to run
+        - type: table
+          headers: [Command, Runs]
+          rows:
+            - ['`mvn test -Dtest=PriceCalculatorTest`', One class]
+            - ['`mvn test -Dtest=PriceCalculatorTest#roundsHalfUp`', One method]
+            - ['`mvn test -Dtest="Price*Test"`', Classes matching a pattern]
+            - ['`mvn test -Dgroups=smoke`', 'Tests tagged `smoke` (JUnit `@Tag`, or TestNG groups)']
+            - ['`mvn test -DexcludedGroups=regression`', 'Everything except `regression`']
+            - ['`mvn verify -Dit.test=HealthCheckIT`', One integration test class]
+            - ['`mvn verify -DskipITs`', 'Unit tests only, skip Failsafe']
+            - ['`mvn test -Dsurefire.failIfNoSpecifiedTests=false -Dtest=X`', 'Do not fail a multi-module build when a module has no test called X']
+        - type: code
+          language: text
+          caption: Output of mvn test -Dgroups=smoke (shortened)
+          code: |
+            [INFO] Running com.example.shop.EnvironmentTest
+            Running against local at http://localhost:3412
+            [INFO] Tests run: 1, Failures: 0, Errors: 0, Skipped: 0
+            [INFO] Running com.example.shop.PriceCalculatorTest
+            [INFO] Tests run: 1, Failures: 0, Errors: 0, Skipped: 0
+            [INFO] Tests run: 2, Failures: 0, Errors: 0, Skipped: 0
+    common_mistakes:
+      blocks:
+        - type: list
+          items:
+            - '**Test classes that Surefire never finds.** By default it runs classes named `Test*`, `*Test`, `*Tests` and `*TestCase`. A class called `LoginChecks` is silently skipped — "Tests run: 0" is a warning sign, not a success.'
+            - '**Putting test libraries in the default `compile` scope.** They leak into the production jar and into other modules. Use `<scope>test</scope>` unless main code really needs them.'
+            - '**Running `mvn integration-test` instead of `mvn verify`.** `integration-test` runs the tests but does not fail the build; the `verify` goal of Failsafe checks the results.'
+            - '**Old or missing Surefire version.** Surefire versions before 2.22.0 do not support the JUnit Platform and find no JUnit 5 or 6 tests. Always pin a current plugin version instead of relying on the default Maven picks.'
+            - '**Expecting `-Dbase.url=…` to reach the test without configuration.** Properties given to Maven on the command line are usually passed to the forked test JVM by Surefire, but mapping them through `systemPropertyVariables` (as above) makes it explicit and lets the pom hold defaults.'
+    exercises_beginner:
+      blocks:
+        - type: exercise
+          prompt: Which command runs only `PriceCalculatorTest.rejectsDiscountAbove100` and nothing else?
+          solution: '`mvn test -Dtest=PriceCalculatorTest#rejectsDiscountAbove100` — the `#` separates class and method. You can list several methods with `+`: `-Dtest=PriceCalculatorTest#roundsHalfUp+rejectsDiscountAbove100`.'
+        - type: exercise
+          prompt: 'Add AssertJ 3.27.7 to the project so only test code can use it. Write the dependency.'
+          solution: |
+            ```xml
+            <dependency>
+              <groupId>org.assertj</groupId>
+              <artifactId>assertj-core</artifactId>
+              <version>3.27.7</version>
+              <scope>test</scope>
+            </dependency>
+            ```
+            AssertJ is not part of the JUnit BOM, so it needs its own version (or its own BOM, `org.assertj:assertj-bom`).
+        - type: exercise
+          prompt: A colleague renamed `HealthCheckIT` to `HealthCheck`. What happens when you run `mvn verify`?
+          solution: 'Neither plugin runs it. Failsafe only includes `IT*`, `*IT` and `*ITCase` by default, and Surefire only includes `*Test`-style names. The class compiles but its test never runs — the build stays green, which is exactly why naming matters.'
+    interview_questions:
+      blocks:
+        - type: qa
+          items:
+            - q: What is the difference between Surefire and Failsafe?
+              a: >-
+                Both run tests. Surefire runs unit tests in the `test` phase and fails the build immediately on a failure.
+                Failsafe runs integration tests in the `integration-test` phase and only fails the build in `verify`, so
+                `post-integration-test` steps (stopping a server or container) still run. By default Surefire picks up
+                `*Test` classes and Failsafe picks up `*IT` classes.
+            - q: What is a dependency scope? Which one do test libraries use?
+              a: >-
+                A scope says on which classpath a dependency is available and whether it is packaged. Test libraries such
+                as JUnit, TestNG, AssertJ and REST Assured use `test` scope, so they are only on the test classpath. In a
+                multi-module framework where page objects live in `src/main/java` of a shared module, Selenium may
+                legitimately be `compile` scope there.
+            - q: How do you run only the smoke tests in a Maven project?
+              a: >-
+                Tag them (`@Tag("smoke")` in JUnit or `groups = "smoke"` in TestNG) and run `mvn test -Dgroups=smoke`.
+                Surefire passes the value to the test engine. `-DexcludedGroups=slow` does the opposite.
+    topic_assessment:
+      blocks:
+        - type: qa
+          items:
+            - q: Which file and folder hold Surefire's reports that CI publishes?
+              a: '`target/surefire-reports/` — one `TEST-<class>.xml` (JUnit XML) and one `.txt` per test class. Failsafe writes to `target/failsafe-reports/`.'
+            - q: You run `mvn package`. Do the unit tests run?
+              a: Yes. `package` comes after `test` in the default lifecycle, so compile and test run first. Use `-DskipTests` to skip them (not recommended in CI).
+            - q: What does `<scope>import</scope>` do?
+              a: It is only valid in `<dependencyManagement>` for a dependency of type `pom` (a BOM). It copies that BOM's managed versions into your project, so you can declare the libraries without versions.
+  intermediate:
+    internals:
+      blocks:
+        - type: heading
+          text: How Maven resolves dependencies
+        - type: paragraph
+          text: >-
+            Your direct dependencies have their own dependencies (**transitive** dependencies). Maven builds a tree and,
+            when the same library appears twice with different versions, it must pick one. The rule is **nearest
+            definition wins**: the version closest to your project in the tree is used; at equal depth, the one declared
+            first wins. Maven does not pick the newest. This is why the order of dependencies in a pom can matter, and
+            why the REST Assured lesson lists REST Assured before JUnit.
+        - type: list
+          items:
+            - '**Look at the tree:** `mvn dependency:tree` prints every library and who brought it in. Add `-Dincludes=org.hamcrest` to filter, and `-Dverbose` to see the versions Maven left out "for conflict".'
+            - '**Fix the version for everyone:** put the library in `<dependencyManagement>`. Managed versions win over transitive ones, wherever they appear in the tree.'
+            - '**Import a BOM** when a family of jars must share one version — `junit-bom`, `selenium-bom`, `allure-bom`, `jackson-bom`, `cucumber-bom`.'
+            - '**Exclude** a transitive dependency you do not want with `<exclusions>` inside the dependency that brings it.'
+            - '**Enforce rules** with the Maven Enforcer plugin (`dependencyConvergence`, `requireUpperBoundDeps`) to fail the build when conflicts appear.'
+        - type: code
+          language: text
+          caption: Output of mvn dependency:tree for this project
+          code: |
+            [INFO] com.example:shop-tests:jar:1.0-SNAPSHOT
+            [INFO] \- org.junit.jupiter:junit-jupiter:jar:6.1.3:test
+            [INFO]    +- org.junit.jupiter:junit-jupiter-api:jar:6.1.3:test
+            [INFO]    |  +- org.opentest4j:opentest4j:jar:1.3.0:test
+            [INFO]    |  +- org.junit.platform:junit-platform-commons:jar:6.1.3:test
+            [INFO]    |  +- org.apiguardian:apiguardian-api:jar:1.1.2:test
+            [INFO]    |  \- org.jspecify:jspecify:jar:1.0.0:test
+            [INFO]    +- org.junit.jupiter:junit-jupiter-params:jar:6.1.3:test
+            [INFO]    \- org.junit.jupiter:junit-jupiter-engine:jar:6.1.3:test
+            [INFO]       \- org.junit.platform:junit-platform-engine:jar:6.1.3:test
+        - type: heading
+          text: Where a property value comes from
+        - type: paragraph
+          text: >-
+            `${base.url}` in the pom is resolved in this order (the first one found wins): a `-Dbase.url=…` on the command
+            line, then an active profile's `<properties>`, then the project's `<properties>`. Surefire then passes the
+            resolved values in `systemPropertyVariables` to the forked JVM that runs the tests, where your code reads them
+            with `System.getProperty("base.url")`.
+        - type: code
+          language: bash
+          code: |
+            mvn test -Dtest=EnvironmentTest
+            #   Running against local at http://localhost:3412
+            mvn test -Dtest=EnvironmentTest -Pstaging
+            #   Running against staging at https://staging.shop.example.test
+            mvn test -Dtest=EnvironmentTest -Pstaging -Dbase.url=http://localhost:9999
+            #   Running against staging at http://localhost:9999
+            mvn help:active-profiles     # which profiles are active, and why
+            mvn help:effective-pom       # the full pom after inheritance and profiles
+        - type: callout
+          tone: warning
+          text: >-
+            Never put passwords or tokens in the pom or in a committed profile. Read secrets from environment variables
+            (`System.getenv("API_TOKEN")`) that CI fills from its secret store; keep only non-secret settings such as URLs
+            and browser names in profiles.
+    practical_implementation:
+      blocks:
+        - type: heading
+          text: A test suite layout that scales
+        - type: paragraph
+          text: >-
+            Large automation suites usually become a **multi-module** project: a parent pom that manages all versions and
+            plugins, and child modules for each kind of test. Children inherit `dependencyManagement` and
+            `pluginManagement`, so every module uses the same JUnit, Selenium and Surefire versions.
+        - type: code
+          language: xml
+          caption: A parent pom for a multi-module suite (sketch)
+          code: |
+            <project>
+              <modelVersion>4.0.0</modelVersion>
+              <groupId>com.example</groupId>
+              <artifactId>qa-parent</artifactId>
+              <version>1.0-SNAPSHOT</version>
+              <packaging>pom</packaging>
+
+              <modules>
+                <module>framework-core</module>   <!-- config, driver factory, API clients -->
+                <module>ui-tests</module>
+                <module>api-tests</module>
+              </modules>
+
+              <dependencyManagement>
+                <dependencies>
+                  <dependency>
+                    <groupId>org.junit</groupId>
+                    <artifactId>junit-bom</artifactId>
+                    <version>6.1.3</version>
+                    <type>pom</type>
+                    <scope>import</scope>
+                  </dependency>
+                </dependencies>
+              </dependencyManagement>
+
+              <build>
+                <pluginManagement>
+                  <plugins>
+                    <plugin>
+                      <groupId>org.apache.maven.plugins</groupId>
+                      <artifactId>maven-surefire-plugin</artifactId>
+                      <version>3.6.1</version>
+                    </plugin>
+                  </plugins>
+                </pluginManagement>
+              </build>
+            </project>
+        - type: table
+          caption: Multi-module commands
+          headers: [Command, Effect]
+          rows:
+            - ['`mvn verify -pl api-tests -am`', 'Build only `api-tests` and the modules it needs (`-am` = also make)']
+            - ['`mvn test -rf :ui-tests`', 'Resume a failed build from the `ui-tests` module']
+            - ['`mvn -T 4 verify`', 'Build independent modules on four threads']
+            - ['`mvn -o test`', 'Offline: use only the local repository']
+            - ['`mvn -U verify`', 'Force a check for updated SNAPSHOT dependencies']
+            - ['`mvn test -Dmaven.test.failure.ignore=true`', 'Run everything and keep going after failures (CI then marks the build unstable from the reports)']
+    scenarios:
+      blocks:
+        - type: paragraph
+          text: >-
+            **A NoSuchMethodError after adding a library.** A team added a reporting library and suddenly REST Assured
+            tests failed with `NoSuchMethodError` inside Hamcrest. `mvn dependency:tree -Dincludes=org.hamcrest
+            -Dverbose` showed the new library had brought an old `hamcrest-core` 1.3 and Maven had picked it because it
+            was nearer. The fix was a `<dependencyManagement>` entry for `org.hamcrest:hamcrest` 3.0 plus an exclusion of
+            `hamcrest-core`. Lesson: when an error mentions a missing method or class in a library, suspect a version
+            conflict and read the tree before anything else.
+        - type: paragraph
+          text: >-
+            **Tests pass locally, nothing runs in CI.** The CI log said "Tests run: 0" and the job was green. The pipeline
+            ran `mvn -Dtest=SmokeSuite test` in a module where the class did not exist, with
+            `-Dsurefire.failIfNoSpecifiedTests=false` copied from another project. Treat zero tests as a failure in CI —
+            Surefire's `failIfNoTests` setting or a quality gate in the reporting tool can enforce it.
+    common_mistakes:
+      blocks:
+        - type: list
+          items:
+            - '**Adding the same version number in ten places.** Use one property or, better, a BOM and `dependencyManagement`.'
+            - '**Overriding `argLine` and losing agents.** Allure (AspectJ), JaCoCo and Mockito add Java agents through `argLine`. Setting `<argLine>` again replaces them; write `@{argLine} -Xmx1g` to append.'
+            - '**Profiles that change which tests exist.** Keep profiles for settings (URLs, browsers). Select tests with groups and patterns, so everyone can still run everything.'
+            - '**Committing `target/`.** It is generated; add it to `.gitignore`.'
+    exercises_intermediate:
+      blocks:
+        - type: exercise
+          prompt: Add a `qa` profile that sets `env` to `qa` and `base.url` to `https://qa.shop.example.test`, and make it the active profile when the environment variable `TEST_ENV` equals `qa`.
+          solution: |
+            ```xml
+            <profile>
+              <id>qa</id>
+              <activation>
+                <property>
+                  <name>env.TEST_ENV</name>
+                  <value>qa</value>
+                </property>
+              </activation>
+              <properties>
+                <env>qa</env>
+                <base.url>https://qa.shop.example.test</base.url>
+              </properties>
+            </profile>
+            ```
+            `env.` reads an environment variable. You can still activate it by hand with `-Pqa`.
+        - type: exercise
+          prompt: Your tests fail with `NoClassDefFoundError` for a Jackson class after upgrading a library. Which two commands help you find the cause, and what fixes are available?
+          solution: '`mvn dependency:tree -Dincludes=com.fasterxml.jackson.core -Dverbose` shows which Jackson versions were requested and which won; `mvn help:effective-pom` shows managed versions after inheritance. Fix by importing `com.fasterxml.jackson:jackson-bom` in `dependencyManagement` so all Jackson modules share one version, or by excluding the outdated transitive module.'
+        - type: exercise
+          prompt: Configure Surefire so that a test run that executes zero tests fails the build.
+          solution: |
+            ```xml
+            <plugin>
+              <groupId>org.apache.maven.plugins</groupId>
+              <artifactId>maven-surefire-plugin</artifactId>
+              <version>3.6.1</version>
+              <configuration>
+                <failIfNoTests>true</failIfNoTests>
+              </configuration>
+            </plugin>
+            ```
+    interview_questions:
+      blocks:
+        - type: qa
+          items:
+            - q: How does Maven choose between two versions of the same transitive dependency?
+              a: >-
+                Dependency mediation picks the nearest definition in the tree; at equal depth the first declared wins. A
+                version in `dependencyManagement` (including one imported from a BOM) overrides both. I use
+                `mvn dependency:tree -Dverbose` to see the conflict and fix it with a managed version, a BOM or an
+                exclusion, and the Enforcer plugin to stop it from coming back.
+            - q: How do you run the same suite against different environments with Maven?
+              a: >-
+                Keep defaults in `<properties>`, override them with a profile per environment (`-Pstaging`) or directly
+                with `-Dbase.url=…`, pass them to the test JVM through Surefire's `systemPropertyVariables`, and read them
+                in a config class. Secrets come from environment variables set by CI, never from the pom.
+            - q: What is a BOM and why use one?
+              a: >-
+                A bill of materials is a pom that only contains `dependencyManagement`. Importing it with
+                `<type>pom</type><scope>import</scope>` makes a whole family of artifacts use matching versions — for
+                example every JUnit, Selenium or Jackson module — so you set one version and never mix incompatible
+                modules.

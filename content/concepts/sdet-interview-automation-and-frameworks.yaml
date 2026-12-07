@@ -1,0 +1,359 @@
+slug: sdet-interview-automation-and-frameworks
+title: 'SDET Interview Prep: Automation, Frameworks and Flakiness'
+summary: Model answers for the automation round — what to automate, the test pyramid, Selenium architecture, locators and waits, Playwright vs Selenium, Page Object Model, framework design from scratch, parallel runs, reporting and how to find and fix flaky tests.
+baseDifficulty: intermediate
+estMinutes: 60
+technologies: [software-testing, selenium, playwright]
+techVersionNote: Answers describe Selenium 4 (W3C WebDriver, Selenium Manager, Grid 4) and current Playwright behaviour; no code is executed in this lesson.
+provenance:
+  authorKind: ai
+  model: claude-opus-5-5
+  promptVersion: batch10-1
+prerequisites:
+  - { slug: sdet-interview-testing-concepts, strength: recommended }
+  - { slug: selenium-waits, strength: recommended }
+  - { slug: playwright-introduction, strength: recommended }
+  - { slug: selenium-page-object-model, strength: recommended }
+objectives:
+  beginner:
+    - Explain what to automate and what not to, using the test pyramid.
+    - Answer the core Selenium questions — architecture, locators, waits, frames, windows and exceptions.
+    - Compare Selenium and Playwright honestly.
+  intermediate:
+    - Describe the layers of a maintainable framework and justify each design choice.
+    - Diagnose flaky tests by cause and give a fix for each cause.
+    - Explain parallel execution, reporting and CI integration of a UI suite.
+references:
+  - url: https://www.selenium.dev/documentation/webdriver/
+    title: WebDriver documentation
+    publisher: Selenium
+    isOfficial: true
+  - url: https://www.selenium.dev/documentation/webdriver/waits/
+    title: Waiting strategies
+    publisher: Selenium
+    isOfficial: true
+  - url: https://www.w3.org/TR/webdriver2/
+    title: WebDriver (W3C)
+    publisher: W3C
+    isOfficial: true
+  - url: https://playwright.dev/docs/actionability
+    title: Auto-waiting
+    publisher: Playwright
+    isOfficial: true
+  - url: https://playwright.dev/docs/best-practices
+    title: Best Practices
+    publisher: Playwright
+    isOfficial: true
+  - url: https://martinfowler.com/bliki/PageObject.html
+    title: PageObject
+    publisher: Martin Fowler
+    isOfficial: false
+
+levels:
+  beginner:
+    what_is:
+      blocks:
+        - type: paragraph
+          text: >-
+            The automation round checks whether you can build and keep alive a test suite that the team trusts:
+            choosing the right tests, writing stable UI tests, structuring a framework, running it in CI and keeping
+            it green for the right reasons. Expect both definition questions ("explicit vs implicit wait") and
+            design questions ("how would you build a framework from scratch?").
+    why_exists:
+      blocks:
+        - type: paragraph
+          text: >-
+            Many automation suites fail not because of the tool but because of design: too many slow UI tests, sleeps
+            instead of waits, shared data, no clear layers, flaky results that everyone ignores. Interviewers look for
+            candidates who have seen those problems and know how to prevent them.
+    analogy:
+      blocks:
+        - type: paragraph
+          text: >-
+            A test framework is like a well-run kitchen: ingredients (test data) prepared separately, recipes (tests)
+            that read like steps, tools (driver, API client) in fixed places, and a head chef (CI) who tastes every
+            dish. Throw everything into one pot and every meal is a surprise.
+    simple_explanation:
+      blocks:
+        - type: heading
+          text: What to automate
+        - type: table
+          headers: [Good candidates, Poor candidates]
+          rows:
+            - ['Regression tests run on every build', 'One-off checks and features about to change']
+            - ['Stable, business-critical flows (login, checkout)', 'Visual "does it look nice" judgements (use visual tooling or people)']
+            - ['Data-heavy checks (many input combinations)', 'Exploratory testing and usability']
+            - ['API and service rules', 'Things that need physical devices or CAPTCHAs designed to stop bots']
+            - ['Smoke tests after every deployment', 'Tests whose setup costs more than running them manually a few times']
+        - type: heading
+          text: The test pyramid
+        - type: paragraph
+          text: >-
+            Most tests at the unit level, a solid layer of API/service tests, and few end-to-end UI tests that cover
+            the critical journeys. UI tests are the slowest and most fragile, so a rule that belongs to the API
+            (validation, calculations, permissions) is tested there, and the UI test only checks that the journey
+            works end to end.
+    practical_implementation:
+      blocks:
+        - type: heading
+          text: Core Selenium questions
+        - type: qa
+          items:
+            - q: Explain the Selenium WebDriver architecture.
+              a: >-
+                The test calls the client library (Java, Python…). The library sends W3C WebDriver commands as HTTP
+                requests with JSON to a browser driver (chromedriver, geckodriver, msedgedriver) — or to a Selenium
+                Grid that forwards them to a node. The driver controls the browser through its native automation
+                interface and returns the response. Since Selenium 4 the W3C protocol is the standard; WebDriver BiDi
+                adds a two-way connection for events such as console logs and network. Selenium Manager (built in since
+                4.6) downloads a matching driver automatically.
+            - q: Which locator strategy do you prefer and why?
+              a: >-
+                Stable, unique, meaningful locators: a dedicated test attribute (data-testid) or id first, then name or
+                a short CSS selector; XPath when I need text or to move up the tree. I avoid absolute XPaths and
+                generated class names because they break with every layout change, and I ask developers to add test
+                ids where needed.
+            - q: Implicit, explicit and fluent waits — what is the difference?
+              a: >-
+                An implicit wait is a global timeout for findElement to keep looking for an element (default 0). An
+                explicit wait (WebDriverWait) polls a specific condition — visible, clickable, text present — for one
+                step, every 500 ms by default. A fluent wait is an explicit wait with configurable polling interval
+                and ignored exceptions. Use explicit waits; do not mix them with a non-zero implicit wait, because the
+                timeouts combine unpredictably. Never use Thread.sleep as a wait.
+            - q: What is StaleElementReferenceException and how do you handle it?
+              a: >-
+                The element you found earlier is no longer attached to the page — the DOM was re-rendered (page
+                reload, React re-render, AJAX update). Find the element again right before using it (page objects that
+                store locators, not WebElements, do this naturally), and wait for the update to finish before
+                interacting.
+            - q: How do you handle frames, windows and alerts?
+              a: >-
+                Frames: driver.switchTo().frame(by index, name/id or WebElement), and defaultContent() or
+                parentFrame() to go back. Windows/tabs: store getWindowHandle(), loop over getWindowHandles() to switch
+                to the new one, switch back when done (Selenium 4 also has newWindow(WindowType.TAB)). Alerts:
+                switchTo().alert() then accept(), dismiss(), getText() or sendKeys(); wait for alertIsPresent first.
+            - q: findElement vs findElements?
+              a: >-
+                findElement returns the first match or throws NoSuchElementException; findElements returns a list,
+                empty when nothing matches. findElements is the usual way to assert that something is absent.
+            - q: How do you run tests on several browsers?
+              a: >-
+                Pass the browser as a parameter (TestNG parameter, system property, environment variable) to a driver
+                factory that creates ChromeDriver, FirefoxDriver or a RemoteWebDriver with the matching options, and
+                run the same suite per browser — locally, on a Selenium Grid (often in Docker) or on a cloud provider.
+        - type: heading
+          text: Selenium vs Playwright
+        - type: table
+          headers: [Topic, Selenium, Playwright]
+          rows:
+            - ['Protocol', 'W3C WebDriver (plus BiDi)', 'Its own protocol to patched browser builds (Chromium, Firefox, WebKit)']
+            - ['Waiting', 'You add explicit waits', 'Auto-waits for actionability; web-first assertions retry (5 s default)']
+            - ['Languages', 'Java, Python, C#, JavaScript, Ruby, Kotlin', 'TypeScript/JavaScript, Python, Java, .NET']
+            - ['Isolation', 'New driver per test (heavier)', 'Browser contexts — cheap, isolated sessions in one browser']
+            - ['Built-in tools', 'Grid for distribution; reporting via TestNG/JUnit/Allure', 'Test runner, tracing, codegen, network mocking, HTML report']
+            - ['Real browsers and devices', 'Real installed browsers, wide grid/cloud support', 'Bundled browser builds; Chrome/Edge channels supported; mobile via emulation']
+        - type: paragraph
+          text: >-
+            A balanced answer: Playwright gives faster, less flaky tests with less code for modern web apps; Selenium
+            has the larger ecosystem, real-browser vendor drivers and many existing Java frameworks. Pick by team
+            language, existing suites, browser coverage and the application.
+    common_mistakes:
+      blocks:
+        - type: list
+          items:
+            - 'Claiming 100% automation as a goal.'
+            - 'Using Thread.sleep or mixing implicit and explicit waits.'
+            - 'Absolute XPaths copied from the browser.'
+            - 'Storing WebElements in page object fields and getting stale elements.'
+            - 'Testing business rules through the UI that the API could check faster.'
+            - 'Badmouthing a tool — interviewers prefer trade-offs.'
+    exercises_beginner:
+      blocks:
+        - type: exercise
+          prompt: Write a CSS selector and an XPath for a button with data-testid="checkout" and for a link whose text is "Forgot password?".
+          solution: 'Button: CSS `[data-testid="checkout"]`, XPath `//*[@data-testid="checkout"]`. Link: CSS cannot match by text, so XPath `//a[normalize-space()="Forgot password?"]`; in Selenium also `By.linkText("Forgot password?")`; in Playwright `getByRole("link", { name: "Forgot password?" })`.'
+        - type: exercise
+          prompt: Which of these would you automate first for an online shop — login, product page layout, checkout with card, newsletter footer text, password reset?
+          solution: 'Checkout with card and login first (critical, repeated every release), then password reset (business-critical, mostly testable at API level plus one UI journey). Product page layout is better covered by visual or manual checks; the footer text is low risk.'
+    interview_questions:
+      blocks:
+        - type: qa
+          items:
+            - q: What is the Page Object Model and what are its benefits?
+              a: >-
+                Each page or component gets a class that holds its locators privately and exposes user actions and
+                queries (login, getErrorMessage). Tests call those methods, so a UI change is fixed in one place, tests
+                read like business steps, and duplication disappears. Assertions usually stay in the tests, not in
+                page objects.
+            - q: What is Page Factory and do you use it?
+              a: >-
+                A Selenium helper that initialises @FindBy-annotated WebElement fields lazily via proxies. It is
+                optional and can hide staleness and wait problems; many teams prefer plain By locators plus explicit
+                waits in methods.
+            - q: What types of frameworks are there?
+              a: >-
+                Linear (record/playback), modular, data-driven (test logic separate from data files), keyword-driven
+                (steps described by keywords in tables), hybrid (combinations — the most common), and BDD (Cucumber
+                features in Gherkin mapped to step definitions). Most modern frameworks are hybrid: POM + data-driven +
+                a test runner, optionally BDD.
+            - q: How do you take a screenshot on failure?
+              a: >-
+                In a test listener or after-hook that checks the result (TestNG ITestListener.onTestFailure, JUnit
+                TestWatcher, pytest hook), cast the driver to TakesScreenshot, save the file and attach it to the
+                report (Allure). Playwright does it with the screenshot: "only-on-failure" option and traces.
+            - q: How do you handle a CAPTCHA or OTP in automated tests?
+              a: >-
+                Do not try to break a CAPTCHA — it exists to stop bots. Ask for a test configuration: CAPTCHA disabled
+                or a test key in the test environment, a fixed OTP or a test inbox/SMS API, or log in through an API
+                and reuse the session. Keep one manual check for the real CAPTCHA.
+    topic_assessment:
+      blocks:
+        - type: qa
+          items:
+            - q: Which wait should a Selenium suite mainly use?
+              a: 'Explicit waits (WebDriverWait with a condition), with the implicit wait left at 0.'
+            - q: What does Selenium Manager do?
+              a: 'It finds or downloads the browser driver (and if needed the browser) matching the installed browser, so you no longer manage drivers by hand.'
+            - q: What is a Playwright browser context?
+              a: 'An isolated, incognito-like session inside one browser process with its own cookies and storage — cheap to create per test.'
+            - q: Where should a validation rule such as "quantity must be 1–99" mostly be tested?
+              a: 'At the API or unit level, with one UI test for the error message display.'
+
+  intermediate:
+    internals:
+      blocks:
+        - type: heading
+          text: Designing a framework from scratch — the layers
+        - type: steps
+          items:
+            - title: Tests
+              text: 'Short, readable tests that state intent and assertions only. Grouped by feature, tagged (smoke, regression), independent of each other.'
+            - title: Business layer
+              text: 'Page objects / components for UI, client classes for APIs, and flows that combine several steps.'
+            - title: Core
+              text: 'Driver factory and ThreadLocal driver management, wait helpers, configuration loading per environment, logging, retry for setup calls.'
+            - title: Test data
+              text: 'Builders/factories and generated unique data, data files for data-driven tests, API-based setup and cleanup.'
+            - title: Reporting and CI
+              text: 'Allure or the runner''s HTML report with screenshots, logs and traces; pipeline jobs for smoke on each commit, full regression nightly, parallel or sharded execution; results trend history.'
+        - type: paragraph
+          text: >-
+            Say why for each choice: the runner (TestNG/JUnit/pytest) for parallelism and parameterisation, the
+            config layer so the same suite runs on dev/qa/staging, API-based setup to keep UI tests short and stable,
+            and code review plus linting for test code like product code.
+        - type: heading
+          text: Flaky tests — causes and fixes
+        - type: table
+          headers: [Cause, Typical symptom, Fix]
+          rows:
+            - ['Timing / missing waits', 'Element not found or not clickable sometimes', 'Wait for the right condition; Playwright web-first assertions; never sleep']
+            - ['Shared or leftover test data', 'Fails when run after another test or in parallel', 'Unique data per test, API setup and cleanup']
+            - ['Test order dependence', 'Passes alone, fails in the suite', 'Make each test set up its own state']
+            - ['Shared driver / static state', 'Wrong browser receives actions in parallel runs', 'ThreadLocal driver, no static mutable state']
+            - ['Unstable environment or third parties', '502/timeouts from dependencies', 'Mock or stub external services, health check before the run, retry only setup calls']
+            - ['Animations and re-renders', 'Stale element, click intercepted', 'Wait for stable state, disable animations in test builds, re-find elements']
+            - ['Time and locale', 'Fails at certain hours or on certain agents', 'Fixed clock, explicit time zone and locale']
+            - ['Resource limits in CI', 'Timeouts only on CI', 'Right-size parallel workers, headless, check agent CPU/memory']
+    practical_implementation:
+      blocks:
+        - type: heading
+          text: A process for flaky tests
+        - type: steps
+          items:
+            - title: Detect
+              text: 'Track results per test across runs; a test that both passed and failed on the same code is flaky. Some runners mark tests that pass on retry as flaky.'
+            - title: Quarantine
+              text: 'Move a known flaky test out of the blocking pipeline (tag or separate job) so it stops hiding real failures — with a ticket and an owner, not forever.'
+            - title: Reproduce
+              text: 'Run it many times, in parallel, on CI hardware; collect screenshots, videos, traces, logs and network data.'
+            - title: Fix the cause
+              text: 'Apply the fix from the table — not a longer sleep and not a blanket retry.'
+            - title: Prevent
+              text: 'Review rules for waits and data, lint for sleep calls, and a dashboard of flaky rate.'
+        - type: heading
+          text: Parallel execution
+        - type: list
+          items:
+            - 'TestNG: `parallel="methods|classes|tests"` with `thread-count` in testng.xml; JUnit 5/6: junit.jupiter.execution.parallel properties; pytest: pytest-xdist `-n`; Playwright: workers and sharding across machines.'
+            - 'Requirements: one driver per thread, unique test data, no static mutable state, thread-safe reporting.'
+            - 'Scale out with Selenium Grid (Docker containers or Kubernetes) or a cloud provider, and shard the suite across CI agents.'
+    scenarios:
+      blocks:
+        - type: qa
+          items:
+            - q: You join a team with 800 UI tests, a 4-hour run and 15% random failures. What do you do in the first month?
+              a: >-
+                Measure first: run time per test, failure history, flaky list. Quarantine the flakiest tests so the
+                pipeline becomes trustworthy, fix the top causes (waits, data, shared driver), and run in parallel.
+                Then shrink the UI layer — move rule checks to API tests, delete duplicates, keep the critical journeys
+                in UI. Agree a smoke subset for every commit and full regression nightly, and report progress with
+                the numbers.
+            - q: The product team ships UI changes every week and tests keep breaking on locators. How do you reduce maintenance?
+              a: >-
+                Agree with developers on stable test ids (data-testid) as part of the definition of done, use
+                role- and label-based locators where possible, keep all locators in page objects/components, and run
+                the UI tests on pull requests so the developer who changes the UI updates the test in the same change.
+            - q: How would you test a feature behind a feature flag?
+              a: >-
+                Control the flag per test (API or config) and run the important tests with the flag on and off,
+                including switching while a user is mid-flow if that can happen. Clean up flag-related tests when the
+                flag is removed.
+    common_mistakes:
+      blocks:
+        - type: list
+          items:
+            - 'Adding retries to every test instead of fixing causes — retries hide real intermittent bugs too.'
+            - 'One huge BaseTest that every class inherits, full of unrelated helpers.'
+            - 'Assertions inside page objects, mixing "do" and "check".'
+            - 'UI tests that create all their data through the UI.'
+            - 'No owner for the automation suite health.'
+    exercises_intermediate:
+      blocks:
+        - type: exercise
+          prompt: Sketch the folder structure of a Java Selenium + TestNG framework you would propose.
+          solution: |-
+            ```
+            src/main/java/com/shop/
+              config/      (Config, environment properties loader)
+              driver/      (DriverFactory, DriverManager with ThreadLocal)
+              pages/       (BasePage, LoginPage, CartPage, components/HeaderComponent)
+              api/         (ApiClient, OrderApi — for setup and cleanup)
+              data/        (builders/factories, TestUsers)
+              utils/       (waits, screenshot, retry for setup)
+            src/test/java/com/shop/
+              tests/       (LoginTest, CheckoutTest …), base/BaseTest, listeners/
+            src/test/resources/  (testng.xml suites, config-qa.properties, data files)
+            ```
+            Plus a CI pipeline file, Allure reporting and a README with how to run per environment.
+        - type: exercise
+          prompt: A test clicks "Place order" and then checks the confirmation text, failing about 1 run in 20 with "element click intercepted". Give two likely causes and fixes.
+          solution: 'A spinner or overlay still covers the button after the previous step — wait for it to be invisible (or use Playwright, which waits for actionability). Or the page is still scrolling/animating — wait for the button to be clickable, disable animations in the test environment. Do not use a JavaScript click to bypass it; that hides a real user-facing problem.'
+    interview_questions:
+      blocks:
+        - type: qa
+          items:
+            - q: How do you decide between running a test as UI or API?
+              a: >-
+                If the behaviour can be verified without a browser (validation, calculation, permissions, data), test
+                it at the API level — faster and more stable. Keep UI tests for what only the UI shows: the user
+                journey, rendering, client-side logic, integration of front end and back end.
+            - q: What is your retry policy for failed tests?
+              a: >-
+                Prefer none for test bodies. If the team uses retries, at most one, and the report must show the test
+                as flaky (not simply passed) so it gets fixed. Retries are fine for setup calls to unstable
+                environments, with logging.
+            - q: How do you integrate the framework into CI/CD?
+              a: >-
+                A pipeline job that builds, runs tests with environment parameters (headless, browser, base URL),
+                publishes reports and artefacts (screenshots, traces) even on failure, fails the build on test failure,
+                and runs smoke on every merge and full regression on a schedule, in parallel or sharded.
+            - q: How do you handle authentication in UI tests efficiently?
+              a: >-
+                Log in through the UI in one dedicated test; for all others create the session through the API or
+                reuse saved state (Playwright storageState, or setting the auth cookie in Selenium) so each test does
+                not repeat the login screen.
+            - q: How do you measure the value of automation?
+              a: >-
+                Time saved per regression cycle, defects caught by automation before release, feedback time on pull
+                requests, flaky rate and maintenance effort. Value means fast, trusted feedback — not the number of
+                test cases.

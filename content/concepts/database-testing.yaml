@@ -1,0 +1,806 @@
+slug: database-testing
+title: Database Testing for SDETs
+summary: What to test in a database, how to verify that API actions really change the right rows, and how to automate database checks from Java with JDBC and from Python with psycopg — against a throw-away PostgreSQL started by Testcontainers.
+baseDifficulty: intermediate
+estMinutes: 60
+technologies: [sql, java, python]
+techVersionNote: PostgreSQL 18.7; Java 21 with PostgreSQL JDBC 42.7.15, Testcontainers 2.0.5, JUnit 6.1.3; Python 3.11 with psycopg 3.3.9, pytest 9.2.0, requests 2.34.2, testcontainers 4.15.0.
+provenance:
+  authorKind: ai
+  model: claude-opus-5-5
+  promptVersion: batch10-1
+prerequisites:
+  - { slug: sql-advanced-for-testers, strength: required }
+  - { slug: api-testing-with-python-requests, strength: recommended }
+  - { slug: docker-for-testers, strength: recommended }
+objectives:
+  beginner:
+    - List what to test in a database — schema, constraints, data correctness, transactions and migrations.
+    - Verify an API action by querying the database after the call.
+    - Run a parameterised query from Java with JDBC and from Python with psycopg.
+  intermediate:
+    - Start a disposable PostgreSQL per test run with Testcontainers in Java and Python.
+    - Keep database tests independent with transactions, unique data and cleanup.
+    - Decide when a database assertion adds value and when it couples tests to internals.
+references:
+  - url: https://jdbc.postgresql.org/documentation/
+    title: PostgreSQL JDBC Driver documentation
+    publisher: PostgreSQL JDBC Driver
+    isOfficial: true
+  - url: https://www.psycopg.org/psycopg3/docs/
+    title: Psycopg 3 documentation
+    publisher: Psycopg
+    isOfficial: true
+  - url: https://java.testcontainers.org/modules/databases/postgres/
+    title: Postgres Module (Java)
+    publisher: Testcontainers
+    isOfficial: true
+  - url: https://testcontainers-python.readthedocs.io/
+    title: testcontainers-python documentation
+    publisher: Testcontainers
+    isOfficial: true
+  - url: https://www.postgresql.org/docs/18/errcodes-appendix.html
+    title: PostgreSQL Error Codes
+    publisher: PostgreSQL documentation
+    isOfficial: true
+  - url: https://docs.oracle.com/en/java/javase/21/docs/api/java.sql/java/sql/package-summary.html
+    title: java.sql (JDBC API)
+    publisher: Oracle Java SE 21 API
+    isOfficial: true
+
+levels:
+  beginner:
+    what_is:
+      blocks:
+        - type: paragraph
+          text: >-
+            **Database testing** checks the data layer of an application: that the schema and its constraints
+            protect the data, that the application writes the right rows when users act, that related changes
+            happen together or not at all, and that migrations keep existing data intact. For an SDET it usually means
+            two things: **verifying in the database** what a UI or API test did, and **automating** data checks so
+            they run in CI.
+        - type: table
+          headers: [Area, What you check, Example on the shop database]
+          rows:
+            - ['Schema', 'Tables, columns, types, defaults, indexes exist as designed', '`price` is NUMERIC(10,2), `created_at` defaults to today']
+            - ['Constraints', 'Bad data is rejected', 'Duplicate email fails with 23505; negative stock fails with 23514']
+            - ['Data correctness (CRUD)', 'The app writes exactly the expected rows and values', 'POST /customers stores a trimmed, lower-cased email']
+            - ['Transactions', 'Multi-step changes are all-or-nothing', 'A failed payment leaves no half-created order']
+            - ['Data integrity', 'No duplicates, orphans or broken totals', 'No payment for a missing order; paid total equals item total']
+            - ['Migrations', 'Schema changes keep and convert existing data', 'Row counts and totals equal before and after']
+            - ['Security and privacy', 'Sensitive data is protected', 'Passwords stored as hashes; test users cannot read other schemas']
+            - ['Performance', 'Important queries stay fast with real volumes', 'EXPLAIN shows an index scan on order lookups']
+    why_exists:
+      blocks:
+        - type: paragraph
+          text: >-
+            An API can answer "201 Created" and still store the wrong country, forget a default, save the email with
+            spaces, or write the order without its items. These bugs are invisible in the response and surface weeks
+            later in reports, invoices or support tickets. A short database check right after the action catches them
+            when they are cheap to fix — and constraint tests prove that the last line of defence really works, even
+            when an application bug lets bad data through.
+    analogy:
+      blocks:
+        - type: paragraph
+          text: >-
+            Testing only through the API is like checking a parcel delivery by reading the courier's text message
+            "delivered". Database testing is opening the door and checking that the right parcel, with the right
+            contents, is actually on the doorstep — and that the courier did not also leave it at the neighbour's.
+    simple_explanation:
+      blocks:
+        - type: steps
+          items:
+            - title: Arrange
+              text: 'Create the data you need with unique values (a random email suffix), through the API or with SQL.'
+            - title: Act
+              text: 'Call the API or perform the UI action under test.'
+            - title: Assert the response
+              text: 'Status code and body, as in any API test. Keep the generated id from the response.'
+            - title: Assert the database
+              text: 'Query by that id or business key: exactly the expected rows, columns and defaults — and nothing extra.'
+            - title: Clean up
+              text: 'Delete what the test created, or roll back the transaction, so the next run starts clean.'
+        - type: callout
+          tone: tip
+          text: >-
+            Always use **parameterised queries** (`?` in JDBC, `%s` in psycopg) and pass values separately. Never
+            build SQL by joining strings — it breaks on names like O'Brien and is the root of SQL injection.
+    practical_implementation:
+      blocks:
+        - type: heading
+          text: The project
+        - type: paragraph
+          text: >-
+            One folder holds a Maven project (Java) and Python files side by side. It uses the shop schema from
+            `sql-for-testers-basics`; copy that lesson's `shop-setup.sql` into `src/test/resources/shop-setup.sql`
+            (both the Java and the Python Testcontainers tests load it from there). Start the practice database
+            from the basics lesson on port 5544 and load the file into it for the non-Testcontainers examples.
+        - type: code
+          language: text
+          caption: Project layout
+          code: |
+            shop-db-tests/
+              pom.xml
+              requirements.txt
+              customer_api.py
+              query_example.py
+              src/main/java/com/example/shop/CustomerQuery.java
+              src/test/java/com/example/shop/ShopDatabaseTest.java
+              src/test/resources/shop-setup.sql      (copied from sql-for-testers-basics)
+              tests/test_customer_api_db.py
+              tests/test_with_testcontainers.py
+        - type: heading
+          text: Python — querying with psycopg
+        - type: code
+          language: text
+          caption: requirements.txt
+          code: |
+            psycopg[binary]==3.3.9
+            pytest==9.2.0
+            requests==2.34.2
+            testcontainers[postgres]==4.15.0
+        - type: code
+          language: python
+          caption: query_example.py
+          code: |
+            import os
+
+            import psycopg
+
+            DB_URL = os.environ.get("DB_URL", "postgresql://shop:shop-pass@localhost:5544/shop")
+
+            with psycopg.connect(DB_URL) as conn:
+                rows = conn.execute(
+                    "SELECT full_name, phone FROM customers WHERE country = %s ORDER BY full_name",
+                    ("IN",),                       # parameters are passed separately, never formatted into the SQL
+                ).fetchall()
+                for full_name, phone in rows:
+                    print(full_name, "|", phone)
+        - type: code
+          language: text
+          caption: Output of python query_example.py
+          code: |
+            Asha Rao | +91 98000 11111
+            Eli Haddad | +91 98000 33333
+        - type: heading
+          text: Verifying an API action in the database
+        - type: paragraph
+          text: >-
+            `customer_api.py` is a deliberately tiny API (Python standard library + psycopg) standing in for the
+            system under test: `POST /customers` stores a customer and promises to trim and lower-case the email.
+            Run it with `python customer_api.py`; it listens on port 3416.
+        - type: code
+          language: python
+          caption: customer_api.py
+          code: |
+            """A tiny customer API backed by PostgreSQL, so tests can check that API calls really reach the database."""
+            import json
+            import os
+            from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+            import psycopg
+            from psycopg import errors
+
+            DB_URL = os.environ.get("DB_URL", "postgresql://shop:shop-pass@localhost:5544/shop")
+            PORT = int(os.environ.get("PORT", "3416"))
+
+
+            class Handler(BaseHTTPRequestHandler):
+                def _send(self, status, body):
+                    data = json.dumps(body).encode()
+                    self.send_response(status)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Content-Length", str(len(data)))
+                    self.end_headers()
+                    self.wfile.write(data)
+
+                def do_POST(self):
+                    if self.path != "/customers":
+                        return self._send(404, {"error": "not found"})
+                    body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                    try:
+                        with psycopg.connect(DB_URL) as conn:
+                            new_id = conn.execute(
+                                "INSERT INTO customers (email, full_name, country) VALUES (%s, %s, %s) RETURNING id",
+                                (body["email"].strip().lower(), body["fullName"], body["country"]),
+                            ).fetchone()[0]
+                        self._send(201, {"id": new_id})
+                    except errors.UniqueViolation:
+                        self._send(409, {"error": "email already registered"})
+
+                def log_message(self, *args):
+                    pass  # keep the console quiet
+
+
+            if __name__ == "__main__":
+                print(f"customer API on http://localhost:{PORT}")
+                ThreadingHTTPServer(("localhost", PORT), Handler).serve_forever()
+        - type: code
+          language: python
+          caption: tests/test_customer_api_db.py
+          code: |
+            import os
+            import uuid
+
+            import psycopg
+            import pytest
+            import requests
+
+            API = "http://localhost:3416"
+            DB_URL = os.environ.get("DB_URL", "postgresql://shop:shop-pass@localhost:5544/shop")
+
+
+            @pytest.fixture
+            def db():
+                with psycopg.connect(DB_URL, autocommit=True) as conn:
+                    yield conn
+
+
+            @pytest.fixture
+            def new_email(db):
+                email = f"qa-{uuid.uuid4().hex[:8]}@example.com"   # unique per test run
+                yield email
+                db.execute("DELETE FROM customers WHERE email = %s", (email,))   # clean up
+
+
+            def test_post_customer_stores_normalised_row(db, new_email):
+                response = requests.post(
+                    f"{API}/customers",
+                    json={"email": "  " + new_email.upper() + " ", "fullName": "Qa User", "country": "IN"},
+                    timeout=5,
+                )
+                assert response.status_code == 201
+                new_id = response.json()["id"]
+
+                row = db.execute(
+                    "SELECT email, full_name, country, created_at = CURRENT_DATE FROM customers WHERE id = %s",
+                    (new_id,),
+                ).fetchone()
+                assert row == (new_email, "Qa User", "IN", True)   # trimmed + lower-cased, defaults filled
+
+
+            def test_duplicate_email_returns_409_and_adds_no_row(db, new_email):
+                payload = {"email": new_email, "fullName": "Qa User", "country": "IN"}
+                assert requests.post(f"{API}/customers", json=payload, timeout=5).status_code == 201
+
+                second = requests.post(f"{API}/customers", json=payload, timeout=5)
+
+                assert second.status_code == 409
+                count = db.execute("SELECT count(*) FROM customers WHERE email = %s", (new_email,)).fetchone()[0]
+                assert count == 1
+        - type: paragraph
+          text: >-
+            The second test is the important pattern for negative cases: the API must refuse **and** the database
+            must be unchanged. The fixture opens the connection with `autocommit=True` so every check sees the rows
+            the API has committed in its own connection.
+        - type: heading
+          text: Java — plain JDBC
+        - type: code
+          language: java
+          caption: src/main/java/com/example/shop/CustomerQuery.java
+          code: |
+            package com.example.shop;
+
+            import java.sql.Connection;
+            import java.sql.DriverManager;
+            import java.sql.PreparedStatement;
+            import java.sql.ResultSet;
+            import java.sql.SQLException;
+
+            /** Plain JDBC: connect, run a parameterised query, read the rows. */
+            public class CustomerQuery {
+
+                public static void main(String[] args) throws SQLException {
+                    String url = System.getenv().getOrDefault("DB_URL", "jdbc:postgresql://localhost:5544/shop");
+                    String user = System.getenv().getOrDefault("DB_USER", "shop");
+                    String password = System.getenv().getOrDefault("DB_PASSWORD", "shop-pass");
+
+                    String sql = "SELECT full_name, phone FROM customers WHERE country = ? ORDER BY full_name";
+                    try (Connection conn = DriverManager.getConnection(url, user, password);
+                         PreparedStatement ps = conn.prepareStatement(sql)) {
+                        ps.setString(1, "IN");
+                        try (ResultSet rs = ps.executeQuery()) {
+                            while (rs.next()) {
+                                System.out.println(rs.getString("full_name") + " | " + rs.getString("phone"));
+                            }
+                        }
+                    }
+                }
+            }
+        - type: code
+          language: bash
+          caption: Run it (prints the same two customers as the Python example)
+          code: |
+            mvn -q compile exec:java -Dexec.mainClass=com.example.shop.CustomerQuery -Duser.timezone=UTC
+            # Asha Rao | +91 98000 11111
+            # Eli Haddad | +91 98000 33333
+        - type: paragraph
+          text: >-
+            `try (…)` (try-with-resources) closes the result set, statement and connection even when an assertion or
+            exception happens — leaked connections are a common reason database test suites hang. The
+            `-Duser.timezone=UTC` part is explained in the intermediate level.
+    common_mistakes:
+      blocks:
+        - type: list
+          items:
+            - 'Building SQL by string concatenation instead of parameters.'
+            - 'Checking only that a row exists, not its values, defaults and the absence of extra rows.'
+            - 'Running tests against a shared database without unique data or cleanup, so runs interfere with each other.'
+            - 'Checking the database inside a transaction that started before the API committed — the test sees an old snapshot or nothing.'
+            - 'Hard-coding generated ids instead of using the id from the response.'
+            - 'Leaving connections open (no try-with-resources / context manager).'
+            - 'Testing every API call in the database. Check it where the response cannot prove the behaviour — stored formats, defaults, side effects in other tables.'
+    exercises_beginner:
+      blocks:
+        - type: exercise
+          prompt: Write a database test plan (titles only) for a "cancel order" API on the shop schema.
+          solution: |-
+            - Cancelling a NEW order sets status CANCELLED and changes nothing else in orders.
+            - Stock of each item's product goes back up by the item quantity.
+            - A paid order creates a refund record (if the design says so); payments are not deleted.
+            - Cancelling an already cancelled or shipped order is refused and changes no rows.
+            - Cancelling a non-existent order returns 404 and changes no rows.
+            - All of it happens in one transaction: a forced failure halfway leaves stock and status unchanged.
+        - type: exercise
+          prompt: Add a test to tests/test_customer_api_db.py that posts a customer without fullName and checks that no row was stored.
+          solution: |-
+            The tiny API would crash on the missing key (no validation) — which is itself a bug to report. The test documents the expected behaviour:
+            ```
+            def test_missing_full_name_is_rejected_and_not_stored(db, new_email):
+                response = requests.post(f"{API}/customers",
+                                         json={"email": new_email, "country": "IN"}, timeout=5)
+                assert response.status_code == 400
+                count = db.execute("SELECT count(*) FROM customers WHERE email = %s",
+                                   (new_email,)).fetchone()[0]
+                assert count == 0
+            ```
+        - type: exercise
+          prompt: Rewrite this unsafe line with a parameter — `cur.execute("SELECT * FROM customers WHERE email = '" + email + "'")`.
+          solution: '`conn.execute("SELECT * FROM customers WHERE email = %s", (email,))` in psycopg, or `PreparedStatement ps = conn.prepareStatement("SELECT * FROM customers WHERE email = ?"); ps.setString(1, email);` in JDBC.'
+    interview_questions:
+      blocks:
+        - type: qa
+          items:
+            - q: What do you test in a database?
+              a: >-
+                Schema (tables, types, defaults, indexes), constraints (keys, NOT NULL, CHECK, foreign keys), data
+                correctness of CRUD operations triggered by the app, transactions (atomicity, rollback on failure,
+                concurrency), data integrity (duplicates, orphans, totals), migrations, security (hashed passwords,
+                permissions) and performance of important queries.
+            - q: How do you verify that an API call stored the right data?
+              a: >-
+                Call the API, keep the id from the response, then query the table by that id with a parameterised
+                query and compare every relevant column — including defaults and normalised values — and check that
+                no extra rows were created. For negative calls, check that row counts did not change.
+            - q: What is JDBC?
+              a: >-
+                Java Database Connectivity — the standard Java API (`java.sql`) for connecting to relational databases
+                and running SQL through `Connection`, `PreparedStatement` and `ResultSet`. Each database supplies a
+                driver, here `org.postgresql:postgresql`.
+            - q: Statement vs PreparedStatement?
+              a: >-
+                A Statement runs a SQL string as given; a PreparedStatement has `?` placeholders whose values are sent
+                separately. PreparedStatement prevents SQL injection, handles quoting and types for you, and can be
+                reused efficiently.
+            - q: Should every UI or API test also check the database?
+              a: >-
+                No. Database assertions couple tests to the internal schema. Use them where the public interface
+                cannot show the result — stored formats, defaults, side effects in other tables, data that must not
+                exist — and in dedicated data-layer tests.
+    topic_assessment:
+      blocks:
+        - type: qa
+          items:
+            - q: What two things must a negative database test check?
+              a: 'That the action is rejected (status code or SQLSTATE), and that no rows changed.'
+            - q: Why does the db fixture use autocommit=True?
+              a: 'So each query runs in its own short transaction and sees the latest rows committed by the API.'
+            - q: Which placeholder does psycopg use, and which does JDBC use?
+              a: '`%s` in psycopg (for any type), `?` in JDBC.'
+            - q: Why does the test use a uuid-based email?
+              a: 'So each run creates a value that cannot clash with earlier runs or with parallel tests.'
+
+  intermediate:
+    internals:
+      blocks:
+        - type: heading
+          text: Testcontainers — a real database per test run
+        - type: paragraph
+          text: >-
+            **Testcontainers** is a library (Java, Python and others) that starts Docker containers from test code
+            and removes them afterwards. For database tests that means a real PostgreSQL 18 — not an in-memory
+            imitation like H2 with different SQL behaviour — that is empty and private to this run. The container
+            gets a **random free host port** so parallel builds never clash; the library gives you the connection
+            URL. Docker must be running on the machine or CI agent.
+        - type: steps
+          items:
+            - title: Start
+              text: 'Before the tests, the library pulls the image if needed, starts the container on a random port and waits until PostgreSQL accepts connections.'
+            - title: Initialise
+              text: 'An init script (here shop-setup.sql) or your migration tool (Flyway, Liquibase, Alembic) creates the schema and reference data.'
+            - title: Test
+              text: 'Tests connect with the URL, user and password the container object provides.'
+            - title: Remove
+              text: 'After the tests the container is stopped and removed; a helper container (Ryuk) removes it even if the test JVM or process crashes.'
+        - type: heading
+          text: Isolation strategies
+        - type: table
+          headers: [Strategy, How, Trade-off]
+          rows:
+            - ['Rollback per test', 'Open a transaction in setup, roll it back in teardown', 'Fast and clean, but only works when the test and the code under test share the connection']
+            - ['Unique data + cleanup', 'Random keys, delete in teardown', 'Works through an API; leftovers if teardown does not run']
+            - ['Fresh container per class or run', 'Testcontainers', 'Strong isolation; startup costs a few seconds']
+            - ['Truncate/reseed between tests', 'TRUNCATE … RESTART IDENTITY, reload seed data', 'Predictable state; slower and needs serial tests']
+        - type: heading
+          text: A real-world surprise — the JVM time zone
+        - type: paragraph
+          text: >-
+            The first run of the Java tests below failed before any test ran, with `FATAL: invalid value for
+            parameter "TimeZone": "Asia/Calcutta"`. The PostgreSQL JDBC driver sends the JVM's default time zone when
+            it connects; this Windows machine's JVM reported the old alias `Asia/Calcutta`, which the PostgreSQL 18
+            server did not accept. Setting a time zone both sides know — `-Duser.timezone=UTC` in the Surefire
+            `argLine` — fixed it. Pinning the test JVM to UTC is good practice anyway: it makes date and timestamp
+            assertions independent of the machine that runs them.
+    practical_implementation:
+      blocks:
+        - type: heading
+          text: Java — JUnit 6 + Testcontainers + JDBC
+        - type: code
+          language: xml
+          caption: pom.xml
+          code: |
+            <?xml version="1.0" encoding="UTF-8"?>
+            <project xmlns="http://maven.apache.org/POM/4.0.0"
+                     xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+                     xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
+              <modelVersion>4.0.0</modelVersion>
+              <groupId>com.example</groupId>
+              <artifactId>shop-db-tests</artifactId>
+              <version>1.0-SNAPSHOT</version>
+
+              <properties>
+                <maven.compiler.release>17</maven.compiler.release>
+                <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
+              </properties>
+
+              <dependencyManagement>
+                <dependencies>
+                  <dependency>
+                    <groupId>org.junit</groupId>
+                    <artifactId>junit-bom</artifactId>
+                    <version>6.1.3</version>
+                    <type>pom</type>
+                    <scope>import</scope>
+                  </dependency>
+                </dependencies>
+              </dependencyManagement>
+
+              <dependencies>
+                <dependency>
+                  <groupId>org.postgresql</groupId>
+                  <artifactId>postgresql</artifactId>
+                  <version>42.7.15</version>
+                </dependency>
+                <dependency>
+                  <groupId>org.junit.jupiter</groupId>
+                  <artifactId>junit-jupiter</artifactId>
+                  <scope>test</scope>
+                </dependency>
+                <dependency>
+                  <groupId>org.testcontainers</groupId>
+                  <artifactId>testcontainers-postgresql</artifactId>
+                  <version>2.0.5</version>
+                  <scope>test</scope>
+                </dependency>
+                <dependency>
+                  <groupId>org.testcontainers</groupId>
+                  <artifactId>testcontainers-junit-jupiter</artifactId>
+                  <version>2.0.5</version>
+                  <scope>test</scope>
+                </dependency>
+                <dependency>
+                  <groupId>org.slf4j</groupId>
+                  <artifactId>slf4j-simple</artifactId>
+                  <version>2.0.20</version>
+                  <scope>test</scope>
+                </dependency>
+              </dependencies>
+
+              <build>
+                <plugins>
+                  <plugin>
+                    <groupId>org.apache.maven.plugins</groupId>
+                    <artifactId>maven-surefire-plugin</artifactId>
+                    <version>3.6.1</version>
+                    <configuration>
+                      <!-- Send a time zone name every PostgreSQL version knows -->
+                      <argLine>-Duser.timezone=UTC</argLine>
+                    </configuration>
+                  </plugin>
+                </plugins>
+              </build>
+            </project>
+        - type: callout
+          tone: note
+          text: >-
+            Testcontainers 2.x renamed its modules with a `testcontainers-` prefix (`testcontainers-postgresql`,
+            `testcontainers-junit-jupiter`) and moved the class to `org.testcontainers.postgresql.PostgreSQLContainer`.
+            Many older tutorials still show 1.x names such as `org.testcontainers:postgresql`.
+        - type: code
+          language: java
+          caption: src/test/java/com/example/shop/ShopDatabaseTest.java
+          code: |
+            package com.example.shop;
+
+            import static org.junit.jupiter.api.Assertions.assertEquals;
+            import static org.junit.jupiter.api.Assertions.assertFalse;
+            import static org.junit.jupiter.api.Assertions.assertThrows;
+
+            import java.math.BigDecimal;
+            import java.sql.Connection;
+            import java.sql.DriverManager;
+            import java.sql.PreparedStatement;
+            import java.sql.ResultSet;
+            import java.sql.SQLException;
+            import java.util.ArrayList;
+            import java.util.List;
+            import org.junit.jupiter.api.AfterEach;
+            import org.junit.jupiter.api.BeforeEach;
+            import org.junit.jupiter.api.Test;
+            import org.testcontainers.junit.jupiter.Container;
+            import org.testcontainers.junit.jupiter.Testcontainers;
+            import org.testcontainers.postgresql.PostgreSQLContainer;
+
+            @Testcontainers
+            class ShopDatabaseTest {
+
+                // One throw-away PostgreSQL 18 for the whole class, loaded with the shop schema and data.
+                @Container
+                static PostgreSQLContainer postgres = new PostgreSQLContainer("postgres:18")
+                        .withInitScript("shop-setup.sql");
+
+                private Connection conn;
+
+                @BeforeEach
+                void connect() throws SQLException {
+                    conn = DriverManager.getConnection(
+                            postgres.getJdbcUrl(), postgres.getUsername(), postgres.getPassword());
+                    conn.setAutoCommit(false);   // every test runs in a transaction ...
+                }
+
+                @AfterEach
+                void rollbackAndClose() throws SQLException {
+                    conn.rollback();             // ... that is undone afterwards, so tests stay independent
+                    conn.close();
+                }
+
+                @Test
+                void duplicateEmailIsRejectedByUniqueConstraint() {
+                    SQLException e = assertThrows(SQLException.class, () -> insertCustomer("asha@example.com"));
+                    assertEquals("23505", e.getSQLState());   // unique_violation
+                }
+
+                @Test
+                void orderTotalMatchesSumOfItems() throws SQLException {
+                    String sql = "SELECT sum(quantity * unit_price) FROM order_items WHERE order_id = ?";
+                    try (PreparedStatement ps = conn.prepareStatement(sql)) {
+                        ps.setInt(1, 1);
+                        try (ResultSet rs = ps.executeQuery()) {
+                            rs.next();
+                            assertEquals(new BigDecimal("38.49"), rs.getBigDecimal(1));
+                        }
+                    }
+                }
+
+                @Test
+                void findsPaymentsForOrdersThatDoNotExist() throws SQLException {
+                    String sql = """
+                            SELECT p.order_id FROM payments p
+                            WHERE NOT EXISTS (SELECT 1 FROM orders o WHERE o.id = p.order_id)
+                            """;
+                    List<Integer> orphans = new ArrayList<>();
+                    try (PreparedStatement ps = conn.prepareStatement(sql);
+                         ResultSet rs = ps.executeQuery()) {
+                        while (rs.next()) {
+                            orphans.add(rs.getInt(1));
+                        }
+                    }
+                    assertEquals(List.of(99), orphans);   // the seed data contains exactly one known orphan
+                }
+
+                @Test
+                void rolledBackInsertLeavesNoRow() throws SQLException {
+                    insertCustomer("temp@example.com");
+                    conn.rollback();
+                    try (PreparedStatement ps = conn.prepareStatement(
+                            "SELECT 1 FROM customers WHERE email = ?")) {
+                        ps.setString(1, "temp@example.com");
+                        try (ResultSet rs = ps.executeQuery()) {
+                            assertFalse(rs.next());
+                        }
+                    }
+                }
+
+                private void insertCustomer(String email) throws SQLException {
+                    String sql = "INSERT INTO customers (email, full_name, country) VALUES (?, ?, ?)";
+                    try (PreparedStatement ps = conn.prepareStatement(sql)) {
+                        ps.setString(1, email);
+                        ps.setString(2, "Test User");
+                        ps.setString(3, "IN");
+                        ps.executeUpdate();
+                    }
+                }
+            }
+        - type: code
+          language: text
+          caption: mvn test (Docker running) — result line from the Surefire report
+          code: |
+            Tests run: 4, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 5.549 s -- in com.example.shop.ShopDatabaseTest
+        - type: paragraph
+          text: >-
+            `getBigDecimal` matters: money comes back as an exact `BigDecimal`, and `new BigDecimal("38.49")` (from a
+            string, not a double) compares exactly. `assertEquals` on BigDecimal also compares the scale, so
+            `38.49` and `38.490` are not equal — the NUMERIC(10,2) column always returns two decimals.
+        - type: heading
+          text: Python — pytest + testcontainers + psycopg
+        - type: code
+          language: python
+          caption: tests/test_with_testcontainers.py
+          code: |
+            from pathlib import Path
+
+            import psycopg
+            import pytest
+            from testcontainers.community.postgres import PostgresContainer
+
+            SETUP_SQL = Path(__file__).parent.parent / "src" / "test" / "resources" / "shop-setup.sql"
+
+
+            @pytest.fixture(scope="module")
+            def db_url():
+                with PostgresContainer("postgres:18", driver=None) as pg:   # started here, removed after the module
+                    url = pg.get_connection_url()                            # postgresql://test:test@localhost:<random>/test
+                    with psycopg.connect(url, autocommit=True) as conn:
+                        conn.execute(SETUP_SQL.read_text())
+                    yield url
+
+
+            @pytest.fixture
+            def conn(db_url):
+                with psycopg.connect(db_url) as c:
+                    yield c
+                    c.rollback()    # undo whatever the test changed
+
+
+            def test_no_paid_order_is_missing_a_payment(conn):
+                missing = conn.execute(
+                    """
+                    SELECT o.id FROM orders o
+                    WHERE o.status IN ('PAID', 'SHIPPED')
+                      AND NOT EXISTS (SELECT 1 FROM payments p WHERE p.order_id = o.id)
+                    """
+                ).fetchall()
+                assert missing == []
+
+
+            def test_finds_the_double_charged_order(conn):
+                dupes = conn.execute(
+                    "SELECT order_id FROM payments GROUP BY order_id, amount HAVING count(*) > 1"
+                ).fetchall()
+                assert dupes == [(5,)]
+
+
+            def test_stock_cannot_go_negative(conn):
+                with pytest.raises(psycopg.errors.CheckViolation):
+                    conn.execute("UPDATE products SET stock = stock - 1 WHERE sku = 'MG-001'")
+        - type: code
+          language: text
+          caption: python -m pytest -v (customer_api.py running on port 3416, practice database on 5544, Docker running)
+          code: |
+            tests/test_customer_api_db.py::test_post_customer_stores_normalised_row PASSED [ 20%]
+            tests/test_customer_api_db.py::test_duplicate_email_returns_409_and_adds_no_row PASSED [ 40%]
+            tests/test_with_testcontainers.py::test_no_paid_order_is_missing_a_payment PASSED [ 60%]
+            tests/test_with_testcontainers.py::test_finds_the_double_charged_order PASSED [ 80%]
+            tests/test_with_testcontainers.py::test_stock_cannot_go_negative PASSED  [100%]
+
+            ============================= 5 passed in 10.56s ==============================
+        - type: callout
+          tone: note
+          text: >-
+            In testcontainers-python 4.x, importing from `testcontainers.postgres` still works but prints a
+            DeprecationWarning; the current module is `testcontainers.community.postgres`. `driver=None` makes
+            `get_connection_url()` return a plain `postgresql://` URL that psycopg 3 accepts.
+        - type: paragraph
+          text: >-
+            psycopg turns each PostgreSQL error into its own exception class in `psycopg.errors` — `UniqueViolation`
+            (23505), `NotNullViolation` (23502), `CheckViolation` (23514), `ForeignKeyViolation` (23503) — so negative
+            tests can expect a precise class instead of matching message text.
+    scenarios:
+      blocks:
+        - type: qa
+          items:
+            - q: Your team's integration tests use H2 in memory, and a query that passes in tests fails in production PostgreSQL. What do you propose?
+              a: >-
+                Run the integration tests against the same database engine and major version as production, started
+                by Testcontainers. H2's compatibility modes do not match every PostgreSQL feature (DISTINCT ON,
+                window details, JSONB, error codes), so tests can pass on SQL production rejects.
+            - q: The "place order" API returns 201, but sometimes the order has no items in the database. How do you test for it?
+              a: >-
+                After each order call, assert in the database that the order has exactly the posted items with the
+                right quantities and prices, and that stock dropped by the same amounts. Add a test that forces a
+                failure after the order row is written (for example an unknown product) and asserts that neither the
+                order nor any items remain — the writes must be in one transaction.
+            - q: Database tests pass alone but fail when the suite runs in parallel. Why, and what do you change?
+              a: >-
+                Tests share rows or depend on global counts ("there are 5 customers"). Give each test its own data
+                with unique keys, assert on the rows the test created rather than table-wide counts, and isolate with
+                rollback per test or separate containers or schemas per worker.
+    common_mistakes:
+      blocks:
+        - type: list
+          items:
+            - 'Asserting table-wide counts (`count(*) == 6`) in tests that share a database — any other test breaks them.'
+            - 'Using an in-memory substitute database and trusting the results for production SQL.'
+            - 'Forgetting that rollback-per-test does not undo what an API wrote through its own connection.'
+            - 'Copying Testcontainers 1.x coordinates into a 2.x project (or mixing the two).'
+            - 'Leaving the JVM or the database session time zone to chance, so timestamp checks fail on other machines.'
+            - 'Not running `docker` on the CI agent — Testcontainers tests then fail at startup, not at the assertion.'
+    exercises_intermediate:
+      blocks:
+        - type: exercise
+          prompt: Add a JUnit test to ShopDatabaseTest that proves deleting an order also deletes its items (ON DELETE CASCADE).
+          solution: |-
+            ```
+            @Test
+            void deletingAnOrderDeletesItsItems() throws SQLException {
+                try (PreparedStatement del = conn.prepareStatement("DELETE FROM orders WHERE id = ?")) {
+                    del.setInt(1, 4);
+                    assertEquals(1, del.executeUpdate());
+                }
+                try (PreparedStatement ps = conn.prepareStatement(
+                        "SELECT count(*) FROM order_items WHERE order_id = ?")) {
+                    ps.setInt(1, 4);
+                    try (ResultSet rs = ps.executeQuery()) {
+                        rs.next();
+                        assertEquals(0, rs.getInt(1));
+                    }
+                }
+            }
+            ```
+            Order 4 has no payments row, so nothing else blocks the delete; the per-test rollback restores it.
+        - type: exercise
+          prompt: The team uses Flyway migrations. How would you change the Testcontainers setup so tests use the real schema instead of shop-setup.sql?
+          solution: 'Start the container without an init script, run Flyway against `postgres.getJdbcUrl()` (for example `Flyway.configure().dataSource(url, user, password).load().migrate()`) in a static setup method, then insert only the test data each test needs. The tests then also prove that all migrations apply cleanly from an empty database.'
+        - type: exercise
+          prompt: In pytest, write a fixture that gives each test a connection inside a transaction and rolls it back, and explain when you cannot use it.
+          solution: |-
+            The `conn` fixture in tests/test_with_testcontainers.py does exactly this: psycopg opens a transaction on the first statement (autocommit is off by default), and `c.rollback()` after `yield` undoes it. You cannot rely on it when the code under test uses its own connection — for example the customer API — because its committed rows are outside your transaction; use unique data and explicit cleanup there.
+    interview_questions:
+      blocks:
+        - type: qa
+          items:
+            - q: What is Testcontainers and why use it for database tests?
+              a: >-
+                A library that starts real services in Docker from test code and removes them afterwards. For
+                databases it gives each run a clean, private instance of the same engine and version as production,
+                on a random port, so tests are realistic, isolated and need no shared test database.
+            - q: How do you keep database tests independent?
+              a: >-
+                Each test creates its own data with unique keys and cleans it up, or runs inside a transaction that is
+                rolled back; assertions target the rows the test created; and for strong isolation each run gets its
+                own container or schema.
+            - q: How do you test a database migration?
+              a: >-
+                Apply all migrations to an empty database (catches broken scripts), and apply the new migration to a
+                copy with production-like data: compare row counts, totals and key samples before and after, check new
+                constraints and defaults, run the application's tests against the result, and test the rollback or
+                down-migration if one is promised.
+            - q: How do you check in Python that an insert failed because of a unique constraint?
+              a: >-
+                `with pytest.raises(psycopg.errors.UniqueViolation): conn.execute(...)` — the exception class maps to
+                SQLSTATE 23505. Then, in a new transaction, confirm the row count is unchanged.
+            - q: What is the difference between testing through the API and testing the database directly?
+              a: >-
+                API tests check the contract users depend on and survive internal refactoring. Direct database tests
+                check what the API cannot show — stored values, constraints, side effects, integrity — but depend on
+                the schema. A good suite uses API tests broadly and database checks where they add evidence.

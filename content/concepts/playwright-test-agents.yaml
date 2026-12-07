@@ -1,0 +1,315 @@
+slug: playwright-test-agents
+title: Playwright Test Agents — Planner, Generator and Healer
+summary: Set up Playwright's built-in test agents with npx playwright init-agents, and use the planner, generator and healer to explore an app, write a Markdown test plan, generate tests and repair failing ones — with a human reviewing every step.
+baseDifficulty: intermediate
+estMinutes: 50
+technologies: [ai-testing, playwright, typescript]
+techVersionNote: '@playwright/test 1.65.2; init-agents run with --loop=claude on Windows 11, Node.js 24. Generated tests run in Chromium against the practice web shop on port 3414.'
+provenance:
+  authorKind: ai
+  model: claude-opus-5-5
+  promptVersion: batch9-1
+prerequisites:
+  - { slug: playwright-mcp-and-browser-agents, strength: required }
+  - { slug: playwright-configuration-and-projects, strength: required }
+  - { slug: ai-coding-assistants-for-test-automation, strength: recommended }
+objectives:
+  beginner:
+    - Explain what the planner, generator and healer agents each do.
+    - Run npx playwright init-agents for your AI client and recognise the files it creates.
+    - Write a seed test that puts the app in the right starting state.
+  intermediate:
+    - Run the plan → generate → heal workflow and review each output.
+    - Keep the healer from hiding real bugs.
+    - Decide where test agents fit in a team's process and CI.
+references:
+  - url: https://playwright.dev/docs/test-agents
+    title: Playwright Test Agents
+    publisher: Playwright
+    isOfficial: true
+  - url: https://playwright.dev/docs/test-cli
+    title: Command line
+    publisher: Playwright
+    isOfficial: true
+  - url: https://docs.anthropic.com/en/docs/claude-code/sub-agents
+    title: Subagents
+    publisher: Anthropic
+    isOfficial: true
+  - url: https://modelcontextprotocol.io/docs/getting-started/intro
+    title: What is the Model Context Protocol (MCP)?
+    publisher: Model Context Protocol
+    isOfficial: true
+
+levels:
+  beginner:
+    what_is:
+      blocks:
+        - type: paragraph
+          text: >-
+            **Playwright Test Agents** are three ready-made AI agent definitions that ship with `@playwright/test`.
+            You add them to your project with one command, and your AI client (Claude Code, GitHub Copilot in VS
+            Code, Codex, OpenCode) can then use them:
+        - type: table
+          headers: [Agent, Input, Output]
+          rows:
+            - ['🎭 **Planner**', 'A request ("plan tests for login") and a seed test', 'A Markdown test plan in `specs/`']
+            - ['🎭 **Generator**', 'A scenario from the plan', 'A Playwright test file in `tests/`, checked by running its steps in a real browser']
+            - ['🎭 **Healer**', 'Failing tests', 'Fixed tests — or tests marked `test.fixme()` when it believes the app is broken']
+        - type: paragraph
+          text: >-
+            Each agent gets a set of tools from a Playwright MCP server that ships with `@playwright/test`
+            (`npx playwright run-test-mcp-server`): browser tools like those in Playwright MCP, plus test tools such
+            as `test_run`, `test_debug`, `planner_save_plan` and `generator_write_test`.
+    why_exists:
+      blocks:
+        - type: paragraph
+          text: >-
+            A general assistant can write Playwright code, but it often guesses the page structure. The test agents
+            are tied to the Playwright runner: they open the app from your own seed test, look at real accessibility
+            snapshots, run the generated steps before saving them, and debug failures with the real runner. That
+            makes their output more grounded — and easier to review, because each step has a clear artefact (plan,
+            test file, fix).
+    analogy:
+      blocks:
+        - type: paragraph
+          text: >-
+            A small test team. The **analyst** walks through the product and writes the test plan; the **automation
+            engineer** turns each scenario into a script and runs it once; the **maintainer** investigates red builds
+            and fixes scripts. You are the **test lead** who approves the plan, reviews the scripts and decides
+            whether a red build is a broken test or a broken product.
+    simple_explanation:
+      blocks:
+        - type: code
+          language: bash
+          caption: Terminal — add the agents for Claude Code
+          code: |
+            npx playwright init-agents --loop=claude
+        - type: paragraph
+          text: 'Real output in a project with a `playwright.config.ts`:'
+        - type: code
+          language: text
+          caption: Output of npx playwright init-agents --loop=claude (Playwright 1.65.2)
+          code: |
+             🎭 Using project "" as a primary project
+             📝 specs\README.md - directory for test plans
+             🌱 tests\seed.spec.ts - default environment seed file
+             🤖 .claude\agents\playwright-test-generator.md - agent definition
+             🤖 .claude\agents\playwright-test-healer.md - agent definition
+             🤖 .claude\agents\playwright-test-planner.md - agent definition
+             🔧 .mcp.json - mcp configuration
+             ✅ Done.
+        - type: table
+          headers: [Option, Meaning]
+          rows:
+            - ['`--loop <loop>`', 'Which AI client to write files for: `claude`, `codex`, `copilot`, `opencode`, `vscode`, `vscode-legacy`']
+            - ['`-c, --config <file>`', 'The Playwright config to use for finding the project for the seed test']
+            - ['`--project <project>`', 'Which project from the config to use for the seed test']
+            - ['`--prompts`', 'Also add prompt files to the agent setup']
+        - type: list
+          items:
+            - 'The `.mcp.json` registers a server called `playwright-test` that runs `npx playwright run-test-mcp-server` (on Windows it is written as `cmd /c npx …`).'
+            - 'Each agent file is Markdown with a header listing its tools (for example the healer gets `test_run`, `test_debug` and `browser_generate_locator`) and the instructions it follows.'
+            - 'With `--loop=vscode` the files go to `.github/agents/*.agent.md` and `.vscode/mcp.json` instead, plus a `.github/workflows/copilot-setup-steps.yml` for the Copilot coding agent.'
+            - '**Run `init-agents` again after upgrading Playwright**, so the agent definitions match the new tools.'
+    practical_implementation:
+      blocks:
+        - type: heading
+          text: 1. Write the seed test
+        - type: paragraph
+          text: >-
+            The seed test is where every agent session starts: the agents run it, then continue in the same page.
+            Put shared setup here — the start page, a logged-in state, fixtures your tests use. This one opens the
+            practice shop's home page (`baseURL` is `http://localhost:3414` in the config):
+        - type: code
+          language: typescript
+          caption: tests/seed.spec.ts
+          code: |
+            import { test, expect } from '@playwright/test';
+
+            test.describe('Test group', () => {
+              test('seed', async ({ page }) => {
+                // Agents start every session from the state this test leaves: the shop's home page.
+                await page.goto('/');
+                await expect(page.getByRole('heading', { name: 'Practice Web' })).toBeVisible();
+              });
+            });
+        - type: heading
+          text: 2. Plan
+        - type: code
+          language: text
+          caption: Request to the planner in Claude Code
+          code: |
+            Use the playwright-test-planner agent: plan tests for the login page
+            (/login). Cover a successful login, a wrong password and empty fields.
+            Save the plan as specs/login.md.
+        - type: paragraph
+          text: >-
+            The planner explores the page through the browser tools and saves a Markdown plan: numbered sections
+            with a **Seed** line, scenarios with steps and expected results. **Review it like any test plan** — are
+            the expected results right, is anything important missing? Edit the file; it is yours.
+        - type: heading
+          text: 3. Generate
+        - type: paragraph
+          text: >-
+            Ask the generator to turn a scenario into a test. It replays the steps in the browser, then writes one
+            file per scenario with comments for each step and `spec`/`seed` comments that link back to the plan.
+            A test in that format, run green against the practice shop:
+        - type: code
+          language: typescript
+          caption: tests/login/rejects-wrong-password.spec.ts
+          code: |
+            // spec: specs/login.md
+            // seed: tests/seed.spec.ts
+
+            import { test, expect } from '@playwright/test';
+
+            test.describe('Login', () => {
+              test('Rejects a wrong password', async ({ page }) => {
+                // 1. Open the login page
+                await page.goto('/login');
+
+                // 2. Enter a valid user name and a wrong password, then submit
+                await page.getByLabel('Username').fill('alice');
+                await page.getByLabel('Password').fill('wrong-pass');
+                await page.getByRole('button', { name: 'Log in' }).click();
+
+                // 3. The user stays on the login page and sees an error
+                await expect(page).toHaveURL(/\/login\?error=1$/);
+                await expect(page.getByRole('alert')).toHaveText('Invalid username or password');
+              });
+            });
+        - type: heading
+          text: 4. Heal
+        - type: paragraph
+          text: >-
+            When tests fail, ask the healer to fix them. It runs the tests, debugs each failure, inspects the page and
+            edits the test — typically locators, waits or data that changed. If it is confident the test is right and
+            the app is wrong, its instructions tell it to mark the test `test.fixme()` instead of forcing it green.
+    common_mistakes:
+      blocks:
+        - type: list
+          items:
+            - '**Skipping the plan review** — wrong expectations in the plan become wrong assertions in every test.'
+            - '**A seed test that depends on leftover data**, so agent sessions start from a different state each time.'
+            - '**Merging healed tests without reading the diff.**'
+            - '**Old agent files after a Playwright upgrade** — tool names change between versions; run `init-agents` again.'
+    exercises_beginner:
+      blocks:
+        - type: exercise
+          prompt: 'Which command adds the test agents for GitHub Copilot in VS Code, and which agent would you ask to fix a test that broke after a button was renamed?'
+          solution: '`npx playwright init-agents --loop=vscode`. In 1.65.2 it writes `.github/agents/*.agent.md`, `.vscode/mcp.json` and a `copilot-setup-steps.yml` workflow (`--loop=copilot` wrote the same files). The healer fixes failing tests.'
+        - type: exercise
+          prompt: 'Your app needs a logged-in user for every test. Where do you put the login so the agents use it?'
+          solution: 'In the seed test (or in a fixture/storage state the seed test uses), because every agent session starts from the seed.'
+    interview_questions:
+      blocks:
+        - type: qa
+          items:
+            - q: What are Playwright test agents?
+              a: >-
+                Three agent definitions that ship with Playwright — planner, generator and healer — added with
+                `npx playwright init-agents`. They use a Playwright MCP server to explore the app, write a Markdown
+                test plan, generate test files from it, and fix failing tests.
+            - q: What is the seed test for?
+              a: >-
+                It defines the starting state and environment for the agents: they run it first and continue in its
+                page, so it holds shared setup such as navigation, login and fixtures.
+    topic_assessment:
+      blocks:
+        - type: qa
+          items:
+            - q: Which folder holds the planner's test plans?
+              a: '`specs/`.'
+            - q: What does the healer do when it believes the application, not the test, is wrong?
+              a: 'Marks the test `test.fixme()` instead of changing it to pass.'
+            - q: Which MCP server do the agents use?
+              a: '`playwright-test`, started with `npx playwright run-test-mcp-server`.'
+  intermediate:
+    internals:
+      blocks:
+        - type: heading
+          text: How the pieces fit
+        - type: steps
+          items:
+            - title: Agent definitions
+              text: 'Files such as `.claude/agents/playwright-test-planner.md` describe the role, allowed tools and step-by-step instructions. Your client loads them as sub-agents.'
+            - title: Test MCP server
+              text: '`npx playwright run-test-mcp-server` reads your Playwright config, and offers browser tools plus test tools (`test_list`, `test_run`, `test_debug`, `planner_setup_page`, `generator_setup_page`, `generator_read_log`, `generator_write_test`, `planner_save_plan`).'
+            - title: Setup through the seed
+              text: 'The `*_setup_page` tools run the seed test, so the browser is in your known starting state before exploring or generating.'
+            - title: Verified generation
+              text: 'The generator performs every step in the browser first, reads the log of what Playwright did, and writes the test from that log — so locators come from the real page.'
+            - title: Debug-driven healing
+              text: 'The healer runs `test_run`, then `test_debug` for each failure, inspects snapshots, console and network, edits the file and runs again.'
+        - type: callout
+          tone: note
+          text: >-
+            The agent files are ordinary text in your repository. Read them once — they show exactly what each agent
+            is told to do — and adjust them (for example adding your team's locator rules) if needed. Re-running
+            `init-agents` overwrites them, so keep your changes small and documented.
+    practical_implementation:
+      blocks:
+        - type: heading
+          text: Reviewing each stage
+        - type: table
+          headers: [Stage, Review questions]
+          rows:
+            - ['Plan', 'Are expected results taken from requirements? Are negative and boundary cases there? Anything the planner could not reach (emails, payments, other roles)?']
+            - ['Generated test', 'Do assertions check business results, not only visibility? Are locators user-facing? Independent data? Does it fail when the feature breaks?']
+            - ['Healed test', 'What exactly changed? Locator or timing changes are usually fine; changed expected values or removed assertions need a person to decide']
+        - type: heading
+          text: Guarding against "healing" real bugs
+        - type: list
+          items:
+            - 'Require a pull request for every healer change, and read it with `git diff` — never let it commit directly.'
+            - 'Add a rule to the project instructions file: "Never change an expected value or remove an assertion to make a test pass."'
+            - 'Treat each `test.fixme()` the healer adds as a possible bug report: check the app and file a defect if the product is wrong.'
+            - 'Run the agents against a test environment with test data only.'
+        - type: heading
+          text: Where agents fit
+        - type: list
+          items:
+            - '**Good fit:** drafting tests for new pages, filling coverage gaps, first triage of a large red build after a UI change.'
+            - '**Poor fit:** deciding release readiness, complex business rules the page does not show, anything needing data from other systems.'
+            - '**CI:** run the generated tests in CI like any others; run the agents themselves on a developer machine or a controlled job, not on every build.'
+    scenarios:
+      blocks:
+        - type: paragraph
+          text: >-
+            A team used the planner on a new returns page. The plan had 14 good scenarios but expected a refund "to
+            the original card" for all orders — the real rule was store credit for sale items. The tester fixed the
+            plan before generating, which avoided six wrong tests. Two weeks later a redesign broke nine tests; the
+            healer fixed eight locators and marked one test `fixme` because the "Confirm return" button no longer
+            appeared for gift orders — a real bug, found the same day.
+    common_mistakes:
+      blocks:
+        - type: list
+          items:
+            - '**Generating from an unreviewed plan.**'
+            - '**Giving agents production URLs or real accounts** in the seed or config.'
+            - '**Ignoring `fixme` markers** — they pile up and hide real failures.'
+            - '**Assuming the generated test is correct because the generator ran it** — it proves the steps work, not that the assertions are right.'
+    exercises_intermediate:
+      blocks:
+        - type: exercise
+          prompt: 'The healer''s diff changes `toHaveText(''£12.50'')` to `toHaveText(''£12.05'')`. Approve or reject?'
+          solution: >-
+            Reject until a person checks the requirement or price list. A changed expected value can mean the test
+            was wrong — or that the app now shows a wrong price. If the app is wrong, file a bug and keep the test
+            failing (or mark it fixme with a link to the bug).
+        - type: exercise
+          prompt: 'Your config has projects "chromium" and "mobile". How do you make the agents use the mobile project for the seed test?'
+          solution: '`npx playwright init-agents --loop=claude --project=mobile` (add `-c path/to/playwright.config.ts` if the config is not in the default place).'
+    interview_questions:
+      blocks:
+        - type: qa
+          items:
+            - q: How do you keep an AI healer from hiding real bugs?
+              a: >-
+                Review every healer change in a pull request, allow locator and timing fixes but require a human
+                decision for changed expected values or removed assertions, add that rule to the agent instructions,
+                and treat `fixme` markers as potential defects.
+            - q: Does a generated test that passed once prove the feature works?
+              a: >-
+                No. It proves the steps run. You still check that the assertions match the requirement and that the
+                test fails when the feature is broken.

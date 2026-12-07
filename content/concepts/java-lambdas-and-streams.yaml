@@ -1,0 +1,837 @@
+slug: java-lambdas-and-streams
+title: Java Lambdas, Streams and Optional for Testers
+summary: Process test data in a few readable lines — functional interfaces, lambdas, method references, the Stream API, collectors such as groupingBy and partitioningBy, and Optional — with examples that filter test results, group defects and build run summaries.
+baseDifficulty: intermediate
+estMinutes: 70
+technologies: [java]
+techVersionNote: Run on JDK 21.0.3 with Maven 3.9.9 and JUnit 6.1.3 (release 21). Stream.toList() needs Java 16+, Collectors.teeing Java 12+.
+provenance:
+  authorKind: ai
+  model: claude-opus-5-5
+  promptVersion: java-core-1
+prerequisites:
+  - { slug: java-collections, strength: required }
+  - { slug: java-generics, strength: recommended }
+objectives:
+  beginner:
+    - Write lambdas for the common functional interfaces Predicate, Function, Consumer and Supplier.
+    - Replace simple lambdas with method references.
+    - Build stream pipelines with filter, map, sorted, limit, count and toList.
+    - Use Optional to handle a value that may be missing, without get().
+  intermediate:
+    - Summarise data with collectors — groupingBy, counting, partitioningBy, toMap, joining and averaging.
+    - Use flatMap, reduce, anyMatch/allMatch and primitive streams.
+    - Combine functions and predicates with andThen, and, or and negate.
+  advanced:
+    - Explain laziness, short-circuiting and the order in which pipeline stages run.
+    - Avoid side effects, shared mutable state and parallel-stream traps.
+    - Use advanced collectors (downstream collectors, map suppliers, teeing, merge functions) and know when a loop is clearer.
+references:
+  - url: https://dev.java/learn/lambdas/
+    title: Lambda Expressions
+    publisher: Oracle (dev.java)
+    isOfficial: true
+  - url: https://dev.java/learn/api/streams/
+    title: The Stream API
+    publisher: Oracle (dev.java)
+    isOfficial: true
+  - url: https://docs.oracle.com/en/java/javase/21/docs/api/java.base/java/util/stream/package-summary.html
+    title: java.util.stream package (Java 21 API)
+    publisher: Oracle
+    isOfficial: true
+  - url: https://docs.oracle.com/en/java/javase/21/docs/api/java.base/java/util/stream/Collectors.html
+    title: java.util.stream.Collectors (Java 21 API)
+    publisher: Oracle
+    isOfficial: true
+  - url: https://docs.oracle.com/en/java/javase/21/docs/api/java.base/java/util/Optional.html
+    title: java.util.Optional (Java 21 API)
+    publisher: Oracle
+    isOfficial: true
+
+levels:
+  beginner:
+    what_is:
+      blocks:
+        - type: list
+          items:
+            - 'A **lambda** is a short anonymous function: `result -> result.failed()` means "given a result, return whether it failed".'
+            - 'A **functional interface** is an interface with exactly one abstract method, such as `Predicate<T>` (`test`) or `Function<T, R>` (`apply`). A lambda is an implementation of that one method.'
+            - 'A **method reference** such as `TestResult::name` is an even shorter lambda that just calls an existing method.'
+            - 'A **stream** is a pipeline over a sequence of elements: a source (a list), zero or more intermediate operations (`filter`, `map`, `sorted`) and one terminal operation (`count`, `toList`, `collect`).'
+            - '**Optional<T>** is a container that holds a value or is empty — a clear way for a method to say "there may be no result".'
+        - type: code
+          language: java
+          caption: A loop and the same logic as a stream
+          code: |
+            // Loop: names of the slowest three failed tests
+            List<TestResult> failed = new ArrayList<>();
+            for (TestResult r : results) {
+                if (r.status() == Status.FAILED) failed.add(r);
+            }
+            failed.sort(Comparator.comparingLong(TestResult::durationMs).reversed());
+            List<String> names = new ArrayList<>();
+            for (int i = 0; i < Math.min(3, failed.size()); i++) names.add(failed.get(i).name());
+
+            // Stream: the same, read top to bottom
+            List<String> names = results.stream()
+                .filter(r -> r.status() == Status.FAILED)
+                .sorted(Comparator.comparingLong(TestResult::durationMs).reversed())
+                .limit(3)
+                .map(TestResult::name)
+                .toList();
+    why_exists:
+      blocks:
+        - type: paragraph
+          text: >-
+            Test code constantly filters, transforms and summarises: "all visible buttons", "prices of all cart rows",
+            "failures grouped by module", "is any response slower than 2 s?". Streams express that intent directly
+            instead of spelling out loops, temporary lists and counters, so there are fewer places for bugs. Lambdas are
+            also how you pass behaviour to libraries: Selenium's `wait.until(d -> ...)`, JUnit's `assertThrows(...,
+            () -> ...)`, Playwright's and REST Assured's filters all take lambdas.
+    analogy:
+      blocks:
+        - type: paragraph
+          text: >-
+            A stream is a conveyor belt in a sorting facility. Parcels (elements) come from the loading dock (the
+            source), pass stations that throw some out (`filter`), relabel them (`map`) or put them in order
+            (`sorted`), and at the end a worker packs or counts them (the terminal operation). Nothing moves until that
+            last worker starts — and the belt is used only once.
+    simple_explanation:
+      blocks:
+        - type: table
+          caption: The functional interfaces you meet most
+          headers: [Interface, Method, Takes → returns, Example lambda]
+          rows:
+            - ['`Predicate<T>`', '`test`', 'T → boolean', '`r -> r.durationMs() > 2000`']
+            - ['`Function<T, R>`', '`apply`', 'T → R', '`r -> r.name().toUpperCase()`']
+            - ['`Consumer<T>`', '`accept`', 'T → nothing', '`r -> System.out.println(r)`']
+            - ['`Supplier<T>`', '`get`', 'nothing → T', '`() -> new ChromeDriver()`']
+            - ['`BiFunction<T, U, R>`', '`apply`', 'T, U → R', '`(a, b) -> a + b`']
+            - ['`UnaryOperator<T>`', '`apply`', 'T → T', '`s -> s.trim()`']
+            - ['`Runnable`', '`run`', 'nothing → nothing', '`() -> page.refresh()`']
+        - type: table
+          caption: Four kinds of method reference
+          headers: [Kind, Method reference, Equivalent lambda]
+          rows:
+            - ['Static method', '`Integer::parseInt`', '`s -> Integer.parseInt(s)`']
+            - ['Instance method of the element', '`String::trim`', '`s -> s.trim()`']
+            - ['Instance method of a given object', '`System.out::println`', '`x -> System.out.println(x)`']
+            - ['Constructor', '`ArrayList::new`', '`() -> new ArrayList<>()`']
+        - type: list
+          items:
+            - 'Lambda syntax: `x -> expr`, `(x, y) -> expr`, `() -> expr`, or a block `x -> { ...; return value; }`.'
+            - 'A lambda can use local variables from around it only if they are **effectively final** (never reassigned).'
+            - 'Streams do not change their source list. `toList()` returns a new, unmodifiable list.'
+            - 'A stream can be consumed only once; create a new one from the source for a second pipeline.'
+    practical_implementation:
+      blocks:
+        - type: code
+          language: xml
+          caption: pom.xml
+          code: |
+            <?xml version="1.0" encoding="UTF-8"?>
+            <project xmlns="http://maven.apache.org/POM/4.0.0"
+                     xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+                     xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
+              <modelVersion>4.0.0</modelVersion>
+              <groupId>com.example</groupId>
+              <artifactId>java-streams</artifactId>
+              <version>1.0-SNAPSHOT</version>
+
+              <properties>
+                <maven.compiler.release>21</maven.compiler.release>
+                <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
+              </properties>
+
+              <dependencies>
+                <dependency>
+                  <groupId>org.junit.jupiter</groupId>
+                  <artifactId>junit-jupiter</artifactId>
+                  <version>6.1.3</version>
+                  <scope>test</scope>
+                </dependency>
+              </dependencies>
+
+              <build>
+                <plugins>
+                  <plugin>
+                    <groupId>org.apache.maven.plugins</groupId>
+                    <artifactId>maven-compiler-plugin</artifactId>
+                    <version>3.16.0</version>
+                  </plugin>
+                  <plugin>
+                    <groupId>org.apache.maven.plugins</groupId>
+                    <artifactId>maven-surefire-plugin</artifactId>
+                    <version>3.6.1</version>
+                  </plugin>
+                </plugins>
+              </build>
+            </project>
+        - type: code
+          language: java
+          caption: src/main/java/com/example/streams/TestResult.java
+          code: |
+            package com.example.streams;
+
+            import java.util.List;
+
+            /** One test result from a run. Status is a small enum (enums get their own lesson). */
+            public record TestResult(String name, String module, Status status, long durationMs, List<String> tags) {
+
+                public enum Status { PASSED, FAILED, SKIPPED }
+
+                public boolean failed() {
+                    return status == Status.FAILED;
+                }
+
+                /** Sample data used by the tests. */
+                public static List<TestResult> sampleRun() {
+                    return List.of(
+                        new TestResult("loginWithValidUser", "auth", Status.PASSED, 820, List.of("smoke")),
+                        new TestResult("loginWithLockedUser", "auth", Status.FAILED, 1430, List.of("regression")),
+                        new TestResult("addToCart", "cart", Status.PASSED, 640, List.of("smoke", "cart")),
+                        new TestResult("applyCoupon", "cart", Status.FAILED, 2950, List.of("regression", "cart")),
+                        new TestResult("checkoutWithCard", "checkout", Status.FAILED, 5120, List.of("smoke", "payment")),
+                        new TestResult("checkoutWithInvoice", "checkout", Status.SKIPPED, 0, List.of("payment")),
+                        new TestResult("searchByTitle", "search", Status.PASSED, 310, List.of("smoke")));
+                }
+            }
+        - type: code
+          language: java
+          caption: src/test/java/com/example/streams/LambdasAndStreamsTest.java
+          code: |
+            package com.example.streams;
+
+            import static org.junit.jupiter.api.Assertions.assertEquals;
+            import static org.junit.jupiter.api.Assertions.assertFalse;
+            import static org.junit.jupiter.api.Assertions.assertThrows;
+            import static org.junit.jupiter.api.Assertions.assertTrue;
+
+            import com.example.streams.TestResult.Status;
+            import java.util.ArrayList;
+            import java.util.Comparator;
+            import java.util.List;
+            import java.util.Optional;
+            import java.util.function.Consumer;
+            import java.util.function.Function;
+            import java.util.function.Predicate;
+            import java.util.function.Supplier;
+            import java.util.stream.Stream;
+            import org.junit.jupiter.api.Test;
+
+            class LambdasAndStreamsTest {
+
+                private final List<TestResult> run = TestResult.sampleRun();
+
+                @Test
+                void lambdasImplementFunctionalInterfaces() {
+                    Predicate<TestResult> slow = r -> r.durationMs() > 2000;
+                    Function<TestResult, String> label = r -> r.module() + "/" + r.name();
+                    Supplier<List<String>> newLog = ArrayList::new;          // constructor reference
+                    List<String> log = newLog.get();
+                    Consumer<String> logger = log::add;                       // method of a given object
+
+                    TestResult coupon = run.get(3);
+                    assertTrue(slow.test(coupon));
+                    assertEquals("cart/applyCoupon", label.apply(coupon));
+                    logger.accept("checked " + coupon.name());
+                    assertEquals(List.of("checked applyCoupon"), log);
+                }
+
+                @Test
+                void filterMapSortedLimit() {
+                    List<String> slowestFailures = run.stream()
+                        .filter(TestResult::failed)
+                        .sorted(Comparator.comparingLong(TestResult::durationMs).reversed())
+                        .limit(2)
+                        .map(TestResult::name)
+                        .toList();
+                    assertEquals(List.of("checkoutWithCard", "applyCoupon"), slowestFailures);
+                }
+
+                @Test
+                void countMatchAndFind() {
+                    assertEquals(3, run.stream().filter(TestResult::failed).count());
+                    assertTrue(run.stream().anyMatch(r -> r.durationMs() > 5000));
+                    assertFalse(run.stream().allMatch(r -> r.status() == Status.PASSED));
+                    assertTrue(run.stream().noneMatch(r -> r.name().isBlank()));
+
+                    Optional<TestResult> firstSearch = run.stream().filter(r -> r.module().equals("search")).findFirst();
+                    assertEquals("searchByTitle", firstSearch.map(TestResult::name).orElse("none"));
+                }
+
+                @Test
+                void distinctModulesAndTotalDuration() {
+                    List<String> modules = run.stream().map(TestResult::module).distinct().toList();
+                    assertEquals(List.of("auth", "cart", "checkout", "search"), modules);
+
+                    long totalMs = run.stream().mapToLong(TestResult::durationMs).sum();
+                    assertEquals(11_270, totalMs);
+                }
+
+                @Test
+                void optionalForValuesThatMayBeMissing() {
+                    Optional<TestResult> payment = findByName("checkoutWithCard");
+                    Optional<TestResult> unknown = findByName("doesNotExist");
+
+                    assertTrue(payment.isPresent());
+                    assertEquals(5120L, payment.map(TestResult::durationMs).orElse(0L));
+                    assertTrue(unknown.isEmpty());
+                    assertEquals("not run", unknown.map(TestResult::name).orElse("not run"));
+
+                    IllegalStateException error = assertThrows(IllegalStateException.class,
+                        () -> unknown.orElseThrow(() -> new IllegalStateException("no test named doesNotExist")));
+                    assertEquals("no test named doesNotExist", error.getMessage());
+                }
+
+                private Optional<TestResult> findByName(String name) {
+                    return run.stream().filter(r -> r.name().equals(name)).findFirst();
+                }
+
+                @Test
+                void streamsAreLazyAndSingleUse() {
+                    Stream<TestResult> stream = run.stream().filter(TestResult::failed);
+                    assertEquals(3, stream.count());
+                    assertThrows(IllegalStateException.class, stream::count);   // already consumed
+                }
+
+                @Test
+                void effectivelyFinalCapture() {
+                    long limitMs = 1000;                     // never reassigned: can be used in the lambda
+                    List<String> slow = run.stream().filter(r -> r.durationMs() > limitMs).map(TestResult::name).toList();
+                    assertEquals(List.of("loginWithLockedUser", "applyCoupon", "checkoutWithCard"), slow);
+                    // limitMs = 2000;                       // would make the lambda above a compile error
+                }
+            }
+        - type: code
+          language: text
+          caption: mvn test (summary)
+          code: |
+            [INFO] Tests run: 7, Failures: 0, Errors: 0, Skipped: 0 -- in com.example.streams.LambdasAndStreamsTest
+            [INFO] BUILD SUCCESS
+        - type: list
+          items:
+            - '`.sorted(Comparator.comparingLong(TestResult::durationMs).reversed())` sorts longest first; `.limit(2)` keeps the first two.'
+            - '`distinct()` uses `equals` and keeps the first occurrence order of an ordered source.'
+            - '`mapToLong(...).sum()` uses a primitive `LongStream` — no boxing, and `sum()`, `average()`, `max()` are built in.'
+            - '`orElse(x)` returns the value or x; `orElseThrow(...)` returns the value or throws your exception — both avoid the risky `get()`.'
+    common_mistakes:
+      blocks:
+        - type: list
+          items:
+            - '**Calling `optional.get()` without checking.** It throws NoSuchElementException on an empty Optional. Use `orElse`, `orElseThrow` or `map`.'
+            - '**Forgetting the terminal operation.** `list.stream().filter(...).map(...)` alone does nothing.'
+            - '**Modifying the source or an outside list inside `forEach`/`map`.** Collect results instead: `.toList()`.'
+            - '**Reusing a stream** stored in a variable — the second terminal operation throws IllegalStateException.'
+            - '**Trying to change a local variable inside a lambda** (`count++`). It does not compile; use `count()` or a collector.'
+            - '**Returning null from a method that returns Optional.** Return `Optional.empty()`.'
+            - '**Trying to `add` to the result of `toList()`.** It is unmodifiable; use `collect(Collectors.toCollection(ArrayList::new))` if you need to change it.'
+    exercises_beginner:
+      blocks:
+        - type: exercise
+          prompt: From the sample run, return the names of passed tests tagged "smoke", sorted alphabetically.
+          solution: |
+            ```java
+            List<String> smokePassed = run.stream()
+                .filter(r -> r.status() == Status.PASSED)
+                .filter(r -> r.tags().contains("smoke"))
+                .map(TestResult::name)
+                .sorted()
+                .toList();
+            // [addToCart, loginWithValidUser, searchByTitle]
+            ```
+        - type: exercise
+          prompt: 'Write a method `Optional<String> firstFailedModule(List<TestResult> run)` and use it to produce the text "first failure in: auth" or "no failures".'
+          solution: |
+            ```java
+            static Optional<String> firstFailedModule(List<TestResult> run) {
+                return run.stream().filter(TestResult::failed).map(TestResult::module).findFirst();
+            }
+
+            String message = firstFailedModule(run)
+                .map(module -> "first failure in: " + module)
+                .orElse("no failures");
+            ```
+        - type: exercise
+          prompt: 'Rewrite each lambda as a method reference: s -> s.toLowerCase(), s -> Integer.parseInt(s), () -> new HashSet<String>(), r -> r.name().'
+          solution: '`String::toLowerCase`, `Integer::parseInt`, `HashSet::new`, `TestResult::name`.'
+    interview_questions:
+      blocks:
+        - type: qa
+          items:
+            - q: What is a functional interface? Name four from java.util.function.
+              a: >-
+                An interface with exactly one abstract method, which a lambda or method reference can implement
+                (`@FunctionalInterface` lets the compiler check it). Predicate, Function, Consumer, Supplier — also
+                BiFunction, UnaryOperator, BinaryOperator.
+            - q: What is the difference between intermediate and terminal operations?
+              a: >-
+                Intermediate operations (filter, map, sorted, distinct, limit) return a new stream and are lazy.
+                Terminal operations (count, collect, toList, forEach, findFirst, anyMatch, reduce) produce a result or
+                side effect and trigger the processing. A stream can have only one terminal operation.
+            - q: What is the difference between map and flatMap?
+              a: >-
+                `map` transforms each element into exactly one element. `flatMap` transforms each element into a stream
+                and flattens all those streams into one — for example, all tags of all tests into one stream of tags.
+            - q: What is Optional for, and what should you avoid?
+              a: >-
+                It is a return type that makes "maybe no value" explicit. Avoid `get()` without a check, avoid Optional
+                fields and parameters, and never return null where an Optional is expected.
+            - q: Show a lambda used with Selenium.
+              a: >-
+                `new WebDriverWait(driver, Duration.ofSeconds(10)).until(d -> d.findElement(By.id("status")).getText().equals("Paid"))`
+                — `until` takes a function from the driver to a value; it polls until the value is true or non-null.
+    topic_assessment:
+      blocks:
+        - type: qa
+          items:
+            - q: Which functional interface fits "given a test result, return true or false"?
+              a: '`Predicate<TestResult>`.'
+            - q: Does `results.stream().filter(...)` change the `results` list?
+              a: No. Streams never modify their source; you collect the result into a new list.
+            - q: What does `Optional.empty().orElse("x")` return?
+              a: '`"x"`.'
+  intermediate:
+    internals:
+      blocks:
+        - type: heading
+          text: Collectors — summarising in one pass
+        - type: table
+          headers: [Collector, Result]
+          rows:
+            - ['`Collectors.groupingBy(TestResult::module)`', '`Map<String, List<TestResult>>`']
+            - ['`groupingBy(TestResult::module, counting())`', '`Map<String, Long>` — counts per key']
+            - ['`groupingBy(key, mapping(TestResult::name, toList()))`', 'Names per key instead of whole objects']
+            - ['`partitioningBy(TestResult::failed)`', '`Map<Boolean, List<TestResult>>` with keys true and false']
+            - ['`toMap(TestResult::name, TestResult::durationMs)`', '`Map<String, Long>`; throws on duplicate keys unless you give a merge function']
+            - ['`joining(", ", "[", "]")`', 'One String']
+            - ['`averagingLong(...)`, `summarizingLong(...)`', 'Average, or count/sum/min/max/average together']
+        - type: paragraph
+          text: >-
+            Collectors can be nested: `groupingBy` takes a **downstream** collector that decides what to do with each
+            group. Predicates and functions can be combined too: `slow.and(failed)`, `failed.negate()`,
+            `trim.andThen(String::toLowerCase)`.
+    practical_implementation:
+      blocks:
+        - type: code
+          language: java
+          caption: src/main/java/com/example/streams/RunReport.java
+          code: |
+            package com.example.streams;
+
+            import static java.util.stream.Collectors.counting;
+            import static java.util.stream.Collectors.groupingBy;
+            import static java.util.stream.Collectors.joining;
+            import static java.util.stream.Collectors.mapping;
+            import static java.util.stream.Collectors.partitioningBy;
+            import static java.util.stream.Collectors.toList;
+
+            import java.util.List;
+            import java.util.Map;
+            import java.util.TreeMap;
+
+            /** Summaries a test report needs, each in a single stream pipeline. */
+            public final class RunReport {
+
+                private RunReport() {
+                }
+
+                public static Map<String, Long> failuresPerModule(List<TestResult> run) {
+                    return run.stream()
+                        .filter(TestResult::failed)
+                        .collect(groupingBy(TestResult::module, TreeMap::new, counting()));
+                }
+
+                public static Map<String, List<String>> testNamesPerTag(List<TestResult> run) {
+                    record TagAndName(String tag, String name) {}   // a local record as a small helper type
+                    return run.stream()
+                        .flatMap(r -> r.tags().stream().map(tag -> new TagAndName(tag, r.name())))
+                        .collect(groupingBy(TagAndName::tag, TreeMap::new, mapping(TagAndName::name, toList())));
+                }
+
+                public static Map<Boolean, List<String>> namesByFailed(List<TestResult> run) {
+                    return run.stream().collect(partitioningBy(TestResult::failed, mapping(TestResult::name, toList())));
+                }
+
+                public static String failureLine(List<TestResult> run) {
+                    return run.stream()
+                        .filter(TestResult::failed)
+                        .map(r -> r.name() + " (" + r.durationMs() + " ms)")
+                        .collect(joining(", ", "Failed: ", ""));
+                }
+            }
+        - type: code
+          language: java
+          caption: src/test/java/com/example/streams/CollectorsTest.java
+          code: |
+            package com.example.streams;
+
+            import static org.junit.jupiter.api.Assertions.assertEquals;
+            import static org.junit.jupiter.api.Assertions.assertThrows;
+
+            import com.example.streams.TestResult.Status;
+            import java.util.List;
+            import java.util.LongSummaryStatistics;
+            import java.util.Map;
+            import java.util.function.Function;
+            import java.util.function.Predicate;
+            import java.util.stream.Collectors;
+            import java.util.stream.IntStream;
+            import org.junit.jupiter.api.Test;
+
+            class CollectorsTest {
+
+                private final List<TestResult> run = TestResult.sampleRun();
+
+                @Test
+                void groupingAndCounting() {
+                    assertEquals("{auth=1, cart=1, checkout=1}", RunReport.failuresPerModule(run).toString());
+                }
+
+                @Test
+                void flatMapAndGroupByTag() {
+                    Map<String, List<String>> byTag = RunReport.testNamesPerTag(run);
+                    assertEquals(List.of("checkoutWithCard", "checkoutWithInvoice"), byTag.get("payment"));
+                    assertEquals(List.of("cart", "payment", "regression", "smoke"), List.copyOf(byTag.keySet()));
+                    assertEquals(4, byTag.get("smoke").size());
+                }
+
+                @Test
+                void partitioningIntoTwoGroups() {
+                    Map<Boolean, List<String>> split = RunReport.namesByFailed(run);
+                    assertEquals(List.of("loginWithLockedUser", "applyCoupon", "checkoutWithCard"), split.get(true));
+                    assertEquals(4, split.get(false).size());
+                }
+
+                @Test
+                void joiningIntoOneLine() {
+                    assertEquals("Failed: loginWithLockedUser (1430 ms), applyCoupon (2950 ms), checkoutWithCard (5120 ms)",
+                        RunReport.failureLine(run));
+                }
+
+                @Test
+                void toMapNeedsUniqueKeysOrAMergeFunction() {
+                    Map<String, Long> durationByName = run.stream()
+                        .collect(Collectors.toMap(TestResult::name, TestResult::durationMs));
+                    assertEquals(640L, durationByName.get("addToCart"));
+
+                    assertThrows(IllegalStateException.class, () -> run.stream()
+                        .collect(Collectors.toMap(TestResult::module, TestResult::durationMs)));   // "Duplicate key auth"
+
+                    Map<String, Long> slowestPerModule = run.stream()
+                        .collect(Collectors.toMap(TestResult::module, TestResult::durationMs, Math::max));
+                    assertEquals(5120L, slowestPerModule.get("checkout"));
+                }
+
+                @Test
+                void statisticsAndReduce() {
+                    LongSummaryStatistics stats = run.stream()
+                        .filter(r -> r.status() != Status.SKIPPED)
+                        .collect(Collectors.summarizingLong(TestResult::durationMs));
+                    assertEquals(6, stats.getCount());
+                    assertEquals(310, stats.getMin());
+                    assertEquals(5120, stats.getMax());
+                    assertEquals(1878.33, stats.getAverage(), 0.01);
+
+                    long total = run.stream().map(TestResult::durationMs).reduce(0L, Long::sum);
+                    assertEquals(11_270L, total);
+                }
+
+                @Test
+                void combiningPredicatesAndFunctions() {
+                    Predicate<TestResult> failed = TestResult::failed;
+                    Predicate<TestResult> slow = r -> r.durationMs() > 2000;
+                    assertEquals(2, run.stream().filter(failed.and(slow)).count());
+                    assertEquals(4, run.stream().filter(failed.negate()).count());
+
+                    Function<String, String> clean = String::strip;
+                    Function<String, String> cleanLower = clean.andThen(String::toLowerCase);
+                    assertEquals("checkout", cleanLower.apply("  CheckOut \n"));
+                }
+
+                @Test
+                void primitiveStreamsForTestData() {
+                    List<String> users = IntStream.rangeClosed(1, 3).mapToObj(i -> "user" + i + "@example.com").toList();
+                    assertEquals(List.of("user1@example.com", "user2@example.com", "user3@example.com"), users);
+                    long secondSlowest = run.stream().mapToLong(TestResult::durationMs).sorted().skip(5).findFirst().orElseThrow();
+                    assertEquals(2950L, secondSlowest);
+                }
+            }
+        - type: code
+          language: text
+          caption: mvn test (summary)
+          code: |
+            [INFO] Tests run: 8, Failures: 0, Errors: 0, Skipped: 0 -- in com.example.streams.CollectorsTest
+            [INFO] Tests run: 7, Failures: 0, Errors: 0, Skipped: 0 -- in com.example.streams.LambdasAndStreamsTest
+            [INFO] Tests run: 15, Failures: 0, Errors: 0, Skipped: 0
+            [INFO] BUILD SUCCESS
+        - type: list
+          items:
+            - '`groupingBy(key, TreeMap::new, counting())` — the middle argument chooses the map type, so keys come out sorted.'
+            - '`flatMap` turns each result into one `(tag, name)` pair per tag, then all pairs form one stream.'
+            - 'A **local record** (`TagAndName`) declared inside a method is a neat way to carry two values through a pipeline.'
+            - '`toMap` with `Math::max` as merge function keeps the larger duration when two results share a module.'
+    scenarios:
+      blocks:
+        - type: paragraph
+          text: >-
+            **Verifying a sorted table.** A UI test had to prove a price column was sorted ascending. The team read the
+            cells into a list, created a sorted copy with `prices.stream().sorted().toList()`, and asserted both lists
+            were equal — two lines, and the failure message shows the actual and expected order.
+        - type: paragraph
+          text: >-
+            **The Monday report.** A tester turned a 200-line report script that used nested loops and maps of maps into
+            five pipelines with `groupingBy`, `partitioningBy` and `summarizingLong`. Each statistic became a small,
+            separately tested method like those in `RunReport`.
+        - type: paragraph
+          text: >-
+            **"Duplicate key" in production data.** A helper used `Collectors.toMap(User::email, u -> u)` on users from a
+            staging database and crashed with `IllegalStateException: Duplicate key`. Two accounts shared an email with
+            different case — a real data-quality bug the test surfaced. The helper now normalises emails and passes a
+            merge function that fails with a clear message.
+    common_mistakes:
+      blocks:
+        - type: list
+          items:
+            - '**Using `toMap` on keys that might repeat** without a merge function.'
+            - '**Relying on `groupingBy` order** with the default `HashMap`. Pass `TreeMap::new` or `LinkedHashMap::new`.'
+            - '**Overlong pipelines** with complex lambdas. Extract named methods (`TestResult::failed`) or split into steps.'
+            - '**`forEach` with side effects instead of a collector**, such as adding to an outside map.'
+            - '**Boxing in hot paths** — `map(r -> r.durationMs()).reduce(...)` boxes every value; `mapToLong(...).sum()` does not.'
+    exercises_intermediate:
+      blocks:
+        - type: exercise
+          prompt: Build a Map<Status, Long> with the number of tests per status, in enum order (PASSED, FAILED, SKIPPED).
+          solution: |
+            ```java
+            Map<Status, Long> perStatus = run.stream()
+                .collect(Collectors.groupingBy(TestResult::status,
+                    () -> new EnumMap<>(Status.class), Collectors.counting()));
+            // {PASSED=3, FAILED=3, SKIPPED=1}
+            ```
+        - type: exercise
+          prompt: Compute the pass rate of non-skipped tests as a percentage with one decimal ("50.0%") using partitioningBy or counting.
+          solution: |
+            ```java
+            Map<Boolean, Long> counts = run.stream()
+                .filter(r -> r.status() != Status.SKIPPED)
+                .collect(Collectors.partitioningBy(r -> r.status() == Status.PASSED, Collectors.counting()));
+            long passed = counts.get(true);
+            long total = passed + counts.get(false);
+            String rate = String.format(Locale.ROOT, "%.1f%%", passed * 100.0 / total);
+            // 3 of 6 -> "50.0%"
+            ```
+            `partitioningBy` always contains both keys, so `get(false)` is never null.
+        - type: exercise
+          prompt: Write a test helper `assertSortedAscending(List<Integer> values)` using streams, and make its failure message show the expected order.
+          solution: |
+            ```java
+            static void assertSortedAscending(List<Integer> values) {
+                List<Integer> sorted = values.stream().sorted().toList();
+                assertEquals(sorted, values, "values are not sorted ascending");
+            }
+            ```
+            On failure JUnit prints "values are not sorted ascending ==> expected: <[sorted]> but was: <[actual]>".
+    interview_questions:
+      blocks:
+        - type: qa
+          items:
+            - q: How would you count failed tests per module with streams?
+              a: '`results.stream().filter(TestResult::failed).collect(Collectors.groupingBy(TestResult::module, Collectors.counting()))` — add `TreeMap::new` as the second argument for sorted keys.'
+            - q: What is the difference between groupingBy and partitioningBy?
+              a: >-
+                `groupingBy` creates one group per distinct key value. `partitioningBy` splits by a predicate into exactly
+                two groups, true and false — both keys are always present, even if a group is empty.
+            - q: What happens when toMap meets a duplicate key?
+              a: >-
+                It throws IllegalStateException ("Duplicate key ..."). Pass a merge function as the third argument to
+                decide which value to keep, or use groupingBy if you want all values.
+            - q: When is a for loop better than a stream?
+              a: >-
+                When you need early exit with complex conditions, checked exceptions, several mutable results updated
+                together, or index-based logic; or when the stream version would be harder to read. Streams are a tool,
+                not a goal.
+  advanced:
+    internals:
+      blocks:
+        - type: heading
+          text: How a pipeline really runs
+        - type: list
+          items:
+            - '**Lazy:** intermediate operations only build the pipeline. Work starts when the terminal operation runs.'
+            - '**Element by element:** each element travels through all stages before the next one starts (for stateless stages). `filter` → `map` → `findFirst` may touch only the first few elements.'
+            - '**Short-circuiting:** `findFirst`, `anyMatch`, `allMatch`, `noneMatch` and `limit` can stop early — even on infinite streams.'
+            - '**Stateful stages** such as `sorted` and `distinct` must see all (or many) elements before passing anything on.'
+            - '**Parallel streams** split the work across the common ForkJoinPool. They need stateless, non-interfering lambdas; side effects into a shared `ArrayList` lose or corrupt data. In test code, parallel streams around WebDriver or HTTP calls are almost never a good idea — use the test runner''s parallelism instead.'
+    practical_implementation:
+      blocks:
+        - type: code
+          language: java
+          caption: src/test/java/com/example/streams/StreamsAdvancedTest.java
+          code: |
+            package com.example.streams;
+
+            import static org.junit.jupiter.api.Assertions.assertEquals;
+            import static org.junit.jupiter.api.Assertions.assertTrue;
+
+            import java.util.ArrayList;
+            import java.util.List;
+            import java.util.Map;
+            import java.util.TreeMap;
+            import java.util.stream.Collectors;
+            import java.util.stream.IntStream;
+            import java.util.stream.Stream;
+            import org.junit.jupiter.api.Test;
+
+            class StreamsAdvancedTest {
+
+                private final List<TestResult> run = TestResult.sampleRun();
+
+                @Test
+                void stagesRunElementByElementAndStopEarly() {
+                    List<String> trace = new ArrayList<>();
+                    String firstFailure = run.stream()
+                        .peek(r -> trace.add("filter " + r.name()))
+                        .filter(TestResult::failed)
+                        .peek(r -> trace.add("map " + r.name()))
+                        .map(TestResult::name)
+                        .findFirst()
+                        .orElseThrow();
+
+                    assertEquals("loginWithLockedUser", firstFailure);
+                    // Only two elements were pulled; the remaining five were never touched.
+                    assertEquals(List.of("filter loginWithValidUser", "filter loginWithLockedUser", "map loginWithLockedUser"), trace);
+                }
+
+                @Test
+                void nothingHappensWithoutATerminalOperation() {
+                    List<String> trace = new ArrayList<>();
+                    Stream<String> pipeline = run.stream().map(r -> {
+                        trace.add(r.name());
+                        return r.name();
+                    });
+                    assertTrue(trace.isEmpty());
+                    pipeline.toList();
+                    assertEquals(7, trace.size());
+                }
+
+                @Test
+                void infiniteStreamsNeedAShortCircuit() {
+                    // Retry delays doubling from 100 ms, capped below 2 s.
+                    List<Integer> backoff = Stream.iterate(100, delay -> delay * 2).takeWhile(delay -> delay < 2000).toList();
+                    assertEquals(List.of(100, 200, 400, 800, 1600), backoff);
+                }
+
+                @Test
+                void sharedMutableStateBreaksParallelStreams() {
+                    List<Integer> unsafe = new ArrayList<>();
+                    try {
+                        IntStream.range(0, 10_000).parallel().forEach(unsafe::add);   // data race
+                    } catch (ArrayIndexOutOfBoundsException e) {
+                        // can also blow up while the ArrayList resizes
+                    }
+                    List<Integer> safe = IntStream.range(0, 10_000).parallel().boxed().toList();
+
+                    assertEquals(10_000, safe.size());                 // collecting is always correct
+                    assertEquals(List.of(0, 1, 2), safe.subList(0, 3)); // and keeps encounter order
+                    System.out.println("unsafe list size after parallel forEach: " + unsafe.size());
+                }
+
+                @Test
+                void downstreamCollectorsAndTeeing() {
+                    Map<String, Long> maxDurationPerModule = run.stream()
+                        .collect(Collectors.groupingBy(TestResult::module, TreeMap::new,
+                            Collectors.collectingAndThen(
+                                Collectors.maxBy(java.util.Comparator.comparingLong(TestResult::durationMs)),
+                                max -> max.map(TestResult::durationMs).orElse(0L))));
+                    assertEquals("{auth=1430, cart=2950, checkout=5120, search=310}", maxDurationPerModule.toString());
+
+                    String summary = run.stream().collect(Collectors.teeing(
+                        Collectors.filtering(TestResult::failed, Collectors.counting()),
+                        Collectors.counting(),
+                        (failed, total) -> failed + " of " + total + " failed"));
+                    assertEquals("3 of 7 failed", summary);
+                }
+            }
+        - type: code
+          language: text
+          caption: mvn test (summary, with the printed line from the parallel test)
+          code: |
+            unsafe list size after parallel forEach: 9734
+            [INFO] Tests run: 8, Failures: 0, Errors: 0, Skipped: 0 -- in com.example.streams.CollectorsTest
+            [INFO] Tests run: 7, Failures: 0, Errors: 0, Skipped: 0 -- in com.example.streams.LambdasAndStreamsTest
+            [INFO] Tests run: 5, Failures: 0, Errors: 0, Skipped: 0 -- in com.example.streams.StreamsAdvancedTest
+            [INFO] Tests run: 20, Failures: 0, Errors: 0, Skipped: 0
+            [INFO] BUILD SUCCESS
+        - type: callout
+          tone: warning
+          text: >-
+            The size printed for the unsafe list differs from run to run and machine to machine (it was 9734 on the run
+            above instead of 10000) — that is exactly the problem. The test does not assert on it, because a test must
+            not depend on a race. `peek` is used here only to make the evaluation order visible; do not use it for real
+            work.
+    scenarios:
+      blocks:
+        - type: paragraph
+          text: >-
+            **"Speeding up" a suite with parallel streams.** A data-setup helper created 500 users with
+            `users.parallelStream().forEach(api::createUser)` and collected IDs into an `ArrayList`. Some runs created
+            497 IDs, some threw ArrayIndexOutOfBoundsException, and the API was throttled. The fix: a bounded
+            `ExecutorService` (see the concurrency lesson) and results gathered with futures — or simply sequential
+            creation through a bulk endpoint.
+        - type: paragraph
+          text: >-
+            **Polling with an infinite stream.** A helper used `Stream.iterate(...)` with `takeWhile` to compute backoff
+            delays for a retry loop. Because `takeWhile` short-circuits, the infinite source was safe, and the delay
+            schedule became a one-line, unit-tested value.
+    common_mistakes:
+      blocks:
+        - type: list
+          items:
+            - '**Using `peek` for logic.** It may not run for elements a short-circuiting operation skips, or at all when the stream can compute the result without it (such as `count()` on a sized source).'
+            - '**Parallel streams around I/O.** They use the shared common pool, give no control over concurrency limits and make failures harder to read.'
+            - '**Infinite streams without `limit` or `takeWhile`** — the terminal operation never returns.'
+            - '**Collectors that are hard to read.** If a collector needs three nested levels, consider a small loop or a named helper method.'
+    exercises_advanced:
+      blocks:
+        - type: exercise
+          prompt: 'Predict the trace for run.stream().peek(r -> trace.add("a " + r.name())).sorted(Comparator.comparing(TestResult::name)).peek(r -> trace.add("b " + r.name())).findFirst() — how many "a" and "b" entries appear, and why?'
+          solution: >-
+            Seven "a" entries and one "b" entry. `sorted` is a stateful stage: it must receive every element (seven "a"
+            entries) before it knows the smallest one. After sorting, `findFirst` short-circuits, so only the first
+            element ("addToCart") passes the second peek.
+        - type: exercise
+          prompt: Using teeing, produce a record Summary(long failed, double averageMs) from the run in one pass.
+          solution: |
+            ```java
+            record Summary(long failed, double averageMs) {}
+
+            Summary summary = run.stream().collect(Collectors.teeing(
+                Collectors.filtering(TestResult::failed, Collectors.counting()),
+                Collectors.averagingLong(TestResult::durationMs),
+                Summary::new));
+            // Summary[failed=3, averageMs=1610.0]
+            ```
+            The average includes the skipped test's 0 ms: 11 270 / 7 = 1610.0.
+    interview_questions:
+      blocks:
+        - type: qa
+          items:
+            - q: Are streams lazy? What does that mean in practice?
+              a: >-
+                Yes. Intermediate operations only describe the pipeline; nothing runs until a terminal operation. Elements
+                flow one at a time through stateless stages, so short-circuiting operations such as findFirst can stop
+                after a few elements, and infinite sources work with limit or takeWhile.
+            - q: When would you use a parallel stream?
+              a: >-
+                For CPU-heavy, side-effect-free work on large in-memory data where measurements show a gain. Not for I/O
+                such as HTTP calls or browsers, not with shared mutable state, and not when order-dependent side effects
+                matter.
+            - q: What is the difference between reduce and collect?
+              a: >-
+                `reduce` combines immutable values into one (`reduce(0L, Long::sum)`). `collect` is a mutable reduction
+                into a container (list, map, StringBuilder) through a Collector, which is efficient and safe in parallel.
+            - q: What does Collectors.teeing do?
+              a: >-
+                It sends every element to two collectors at once and merges their two results with a function — for
+                example failed count and total count in a single pass.

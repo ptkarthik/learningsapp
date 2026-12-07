@@ -1,0 +1,327 @@
+slug: load-testing-with-jmeter
+title: Load Testing with Apache JMeter
+summary: Build and run load tests with Apache JMeter — test plans, thread groups, samplers, config elements, extractors, assertions, timers and listeners, parameters with properties, non-GUI runs, HTML dashboard reports and running JMeter in CI.
+baseDifficulty: intermediate
+estMinutes: 50
+technologies: [performance-testing, java]
+techVersionNote: Apache JMeter 5.6.3 on Java 21, run against the practice API.
+provenance:
+  authorKind: ai
+  model: claude-opus-5-5
+  promptVersion: gaps-1
+prerequisites:
+  - { slug: performance-testing-fundamentals, strength: required }
+  - { slug: api-testing-fundamentals, strength: recommended }
+objectives:
+  beginner:
+    - Explain the parts of a JMeter test plan and the order they run in.
+    - Build a plan with a thread group, HTTP samplers, an extractor, assertions and a timer.
+    - Run JMeter in non-GUI mode and open the HTML report.
+  intermediate:
+    - Parameterise plans with properties and data files.
+    - Read the dashboard and make CI fail on errors or slow responses.
+    - Avoid the common JMeter mistakes that distort results.
+references:
+  - url: https://jmeter.apache.org/usermanual/get-started.html
+    title: Getting Started
+    publisher: Apache Software Foundation
+    isOfficial: true
+  - url: https://jmeter.apache.org/usermanual/test_plan.html
+    title: Elements of a Test Plan
+    publisher: Apache Software Foundation
+    isOfficial: true
+  - url: https://jmeter.apache.org/usermanual/generating-dashboard.html
+    title: Generating Report Dashboard
+    publisher: Apache Software Foundation
+    isOfficial: true
+  - url: https://jmeter.apache.org/usermanual/best-practices.html
+    title: Best Practices
+    publisher: Apache Software Foundation
+    isOfficial: true
+  - url: https://jmeter.apache.org/download_jmeter.cgi
+    title: Download Apache JMeter
+    publisher: Apache Software Foundation
+    isOfficial: true
+
+levels:
+  beginner:
+    what_is:
+      blocks:
+        - type: paragraph
+          text: >-
+            **Apache JMeter** is a free, Java-based load-testing tool. You build a **test plan** in its GUI — a tree of
+            elements such as thread groups (users), samplers (requests), assertions and timers — and save it as a
+            `.jmx` file. For the real test you run that file in **non-GUI mode** from the command line, which
+            produces a results file and an HTML dashboard.
+    why_exists:
+      blocks:
+        - type: paragraph
+          text: >-
+            JMeter has been the most widely used open-source load-testing tool for many years and appears in many job
+            descriptions and enterprise projects. It supports HTTP, JDBC, JMS, FTP and more, needs no programming for
+            typical tests, and has a large plugin ecosystem.
+    analogy:
+      blocks:
+        - type: paragraph
+          text: >-
+            A model railway. The thread group is the number of trains; samplers are the stations they stop at; timers
+            are how long they wait at each station; assertions are the inspectors checking each train; listeners are the
+            people writing down arrival times. You design it on the table (GUI), then run the real timetable with the
+            lights off (non-GUI).
+    simple_explanation:
+      blocks:
+        - type: table
+          headers: [Element, Purpose, Example]
+          rows:
+            - ['Thread Group', 'Number of users, ramp-up time, loops or duration', '20 users, 10 s ramp-up, 30 loops']
+            - ['Sampler', 'A request', 'HTTP Request GET /books']
+            - ['Config element', 'Shared settings or data', 'HTTP Request Defaults (host, port), CSV Data Set Config']
+            - ['Post-processor', 'Takes values out of a response', 'JSON Extractor → `${bookId}`']
+            - ['Assertion', 'Marks a sample failed when the check fails', 'Response code is 200, duration < 500 ms']
+            - ['Timer', 'A pause before a sampler — think time', 'Constant Timer 1,000 ms']
+            - ['Listener', 'Shows or saves results', 'View Results Tree (debugging only), Summary Report']
+        - type: paragraph
+          text: >-
+            Elements apply by **scope**: a timer or assertion placed under a sampler applies only to that sampler;
+            placed at thread-group level it applies to every sampler in it. For each sampler JMeter runs, in order:
+            config elements, pre-processors, timers, the sampler, post-processors, assertions, listeners.
+        - type: code
+          language: bash
+          caption: Install and start
+          code: |
+            # JMeter 5.6.3 needs Java 8 or later; a current LTS such as Java 21 is a good choice.
+            # Download apache-jmeter-5.6.3 (zip or tgz) from jmeter.apache.org and unpack it.
+            ./apache-jmeter-5.6.3/bin/jmeter          # opens the GUI to build and debug plans (jmeter.bat on Windows)
+    practical_implementation:
+      blocks:
+        - type: paragraph
+          text: >-
+            This is the file the GUI saves for a plan with HTTP Request Defaults, a thread group with two HTTP requests,
+            a JSON Extractor, a response-code assertion, a duration assertion and a 1-second constant timer. Host, port,
+            users and loops come from properties with defaults, so the same file runs everywhere. You normally build it
+            by clicking in the GUI; reading the XML once helps to understand what is saved.
+        - type: code
+          language: xml
+          caption: books-load.jmx
+          code: |
+            <?xml version="1.0" encoding="UTF-8"?>
+            <jmeterTestPlan version="1.2" properties="5.0" jmeter="5.6.3">
+              <hashTree>
+                <TestPlan guiclass="TestPlanGui" testclass="TestPlan" testname="Books API load test">
+                  <elementProp name="TestPlan.user_defined_variables" elementType="Arguments" guiclass="ArgumentsPanel" testclass="Arguments">
+                    <collectionProp name="Arguments.arguments"/>
+                  </elementProp>
+                </TestPlan>
+                <hashTree>
+                  <ConfigTestElement guiclass="HttpDefaultsGui" testclass="ConfigTestElement" testname="HTTP Request Defaults">
+                    <stringProp name="HTTPSampler.protocol">http</stringProp>
+                    <stringProp name="HTTPSampler.domain">${__P(host,localhost)}</stringProp>
+                    <stringProp name="HTTPSampler.port">${__P(port,3333)}</stringProp>
+                    <elementProp name="HTTPsampler.Arguments" elementType="Arguments" guiclass="HTTPArgumentsPanel" testclass="Arguments">
+                      <collectionProp name="Arguments.arguments"/>
+                    </elementProp>
+                  </ConfigTestElement>
+                  <hashTree/>
+                  <ThreadGroup guiclass="ThreadGroupGui" testclass="ThreadGroup" testname="Browsing users">
+                    <stringProp name="ThreadGroup.num_threads">${__P(users,20)}</stringProp>
+                    <stringProp name="ThreadGroup.ramp_time">10</stringProp>
+                    <stringProp name="ThreadGroup.on_sample_error">continue</stringProp>
+                    <elementProp name="ThreadGroup.main_controller" elementType="LoopController" guiclass="LoopControlPanel" testclass="LoopController">
+                      <stringProp name="LoopController.loops">${__P(loops,30)}</stringProp>
+                      <boolProp name="LoopController.continue_forever">false</boolProp>
+                    </elementProp>
+                  </ThreadGroup>
+                  <hashTree>
+                    <HTTPSamplerProxy guiclass="HttpTestSampleGui" testclass="HTTPSamplerProxy" testname="GET /books">
+                      <stringProp name="HTTPSampler.path">/books?limit=10</stringProp>
+                      <stringProp name="HTTPSampler.method">GET</stringProp>
+                      <boolProp name="HTTPSampler.use_keepalive">true</boolProp>
+                      <boolProp name="HTTPSampler.follow_redirects">true</boolProp>
+                      <elementProp name="HTTPsampler.Arguments" elementType="Arguments" guiclass="HTTPArgumentsPanel" testclass="Arguments">
+                        <collectionProp name="Arguments.arguments"/>
+                      </elementProp>
+                    </HTTPSamplerProxy>
+                    <hashTree>
+                      <JSONPostProcessor guiclass="JSONPostProcessorGui" testclass="JSONPostProcessor" testname="Extract first book id">
+                        <stringProp name="JSONPostProcessor.referenceNames">bookId</stringProp>
+                        <stringProp name="JSONPostProcessor.jsonPathExprs">$.items[0].id</stringProp>
+                        <stringProp name="JSONPostProcessor.match_numbers">1</stringProp>
+                        <stringProp name="JSONPostProcessor.defaultValues">NOT_FOUND</stringProp>
+                      </JSONPostProcessor>
+                      <hashTree/>
+                    </hashTree>
+                    <HTTPSamplerProxy guiclass="HttpTestSampleGui" testclass="HTTPSamplerProxy" testname="GET /books/:id">
+                      <stringProp name="HTTPSampler.path">/books/${bookId}</stringProp>
+                      <stringProp name="HTTPSampler.method">GET</stringProp>
+                      <boolProp name="HTTPSampler.use_keepalive">true</boolProp>
+                      <boolProp name="HTTPSampler.follow_redirects">true</boolProp>
+                      <elementProp name="HTTPsampler.Arguments" elementType="Arguments" guiclass="HTTPArgumentsPanel" testclass="Arguments">
+                        <collectionProp name="Arguments.arguments"/>
+                      </elementProp>
+                    </HTTPSamplerProxy>
+                    <hashTree>
+                      <ResponseAssertion guiclass="AssertionGui" testclass="ResponseAssertion" testname="Status is 200">
+                        <collectionProp name="Asserion.test_strings">
+                          <stringProp name="49586">200</stringProp>
+                        </collectionProp>
+                        <stringProp name="Assertion.test_field">Assertion.response_code</stringProp>
+                        <intProp name="Assertion.test_type">8</intProp>
+                      </ResponseAssertion>
+                      <hashTree/>
+                      <DurationAssertion guiclass="DurationAssertionGui" testclass="DurationAssertion" testname="Faster than 500 ms">
+                        <stringProp name="DurationAssertion.duration">500</stringProp>
+                      </DurationAssertion>
+                      <hashTree/>
+                    </hashTree>
+                    <ConstantTimer guiclass="ConstantTimerGui" testclass="ConstantTimer" testname="Think time 1 s">
+                      <stringProp name="ConstantTimer.delay">1000</stringProp>
+                    </ConstantTimer>
+                    <hashTree/>
+                  </hashTree>
+                </hashTree>
+              </hashTree>
+            </jmeterTestPlan>
+        - type: code
+          language: bash
+          caption: Run in non-GUI mode
+          code: |
+            jmeter -n -t books-load.jmx -Jhost=localhost -Jport=3333 -Jusers=20 -Jloops=30 \
+                   -l results.jtl -e -o report
+            # -n non-GUI · -t test plan · -J set a property · -l results file · -e -o build the HTML dashboard in report/
+        - type: code
+          language: text
+          caption: Console output (end of a real run)
+          code: |
+            summary =   1200 in 00:01:10 =   17.2/s Avg:     2 Min:     1 Max:    70 Err:     0 (0.00%)
+            Tidying up ...
+            ... end of run
+        - type: list
+          items:
+            - '`${__P(users,20)}` reads the property `users` (set with `-Jusers=…`) and uses 20 when it is not set. Fields that hold such a function are saved as `stringProp`.'
+            - 'The JSON Extractor saves `$.items[0].id` in the variable `bookId`, used in the next request''s path `/books/${bookId}`. Every thread has its own copy of variables.'
+            - '20 users × 30 loops × 2 requests = 1,200 samples. Open `report/index.html` for the dashboard: statistics per request with percentiles and errors, and graphs over time.'
+            - 'The samplers keep connections open (`use_keepalive`, on by default in the GUI). In a hand-edited version without it, each request opened a new connection; run through Docker, some connections then took over a minute and 1% of samples failed the duration assertion.'
+    common_mistakes:
+      blocks:
+        - type: list
+          items:
+            - '**Running the load test in the GUI** — the GUI uses a lot of memory and CPU and distorts results; use it only to build and debug.'
+            - '**View Results Tree enabled during the load test** — it keeps every response in memory. Disable or remove it.'
+            - '**No assertions** — by default JMeter only counts failed connections and HTTP error codes as failures.'
+            - '**No timers** — every thread sends requests back to back.'
+            - '**Hard-coded host names** — use HTTP Request Defaults and properties.'
+    exercises_beginner:
+      blocks:
+        - type: exercise
+          prompt: 'Run the plan with 50 users and 10 loops against a server at test-api.example.com, port 8080, without changing the file.'
+          solution: '`jmeter -n -t books-load.jmx -Jhost=test-api.example.com -Jport=8080 -Jusers=50 -Jloops=10 -l results.jtl -e -o report` — the `report` folder must not exist or must be empty.'
+        - type: exercise
+          prompt: 'In the dashboard, every GET /books/:id sample failed with response code 404. What probably happened?'
+          solution: 'The JSON Extractor did not find an id, so `bookId` got its default `NOT_FOUND` and the requests went to `/books/NOT_FOUND`. Check the extractor''s JSON path against a real response (with View Results Tree in the GUI, one thread). The response-code assertion is what made these samples count as failures.'
+    interview_questions:
+      blocks:
+        - type: qa
+          items:
+            - q: Why should JMeter load tests run in non-GUI mode?
+              a: >-
+                The GUI and its listeners use a lot of CPU and memory, which limits the load and distorts response
+                times. Non-GUI mode (`jmeter -n`) only runs the plan and writes results to a file; the HTML dashboard is
+                generated from that file afterwards.
+            - q: How do you pass a value from one request to the next in JMeter?
+              a: >-
+                With a post-processor on the first request — JSON Extractor, Regular Expression Extractor, XPath or
+                Boundary Extractor — that stores a value in a variable; later samplers use it as `${name}`. Variables
+                are per thread.
+    topic_assessment:
+      blocks:
+        - type: qa
+          items:
+            - q: 'What does `${__P(port,3333)}` mean?'
+              a: 'The value of the property `port` (set with `-Jport=…`), or 3333 if it is not set.'
+            - q: Where do you put a timer so that it adds think time before every request of a thread group?
+              a: 'Directly under the thread group, so every sampler in it is in the timer''s scope.'
+  intermediate:
+    internals:
+      blocks:
+        - type: heading
+          text: Data, properties and correlation
+        - type: table
+          headers: [Need, JMeter element]
+          rows:
+            - ['A different user per thread', 'CSV Data Set Config with a users file ("Sharing mode", "Recycle on EOF")']
+            - ['Login token for later requests', 'JSON Extractor on the login response + HTTP Header Manager `Authorization: Bearer ${token}`']
+            - ['Cookies and sessions', 'HTTP Cookie Manager']
+            - ['Unique values', '`${__UUID()}`, `${__Random(1,1000)}`, `${__threadNum}`']
+            - ['A target throughput', 'Constant Throughput Timer, or plugin thread groups based on arrival rates']
+            - ['Logic', 'If, Loop, While, Transaction and Throughput controllers']
+        - type: paragraph
+          text: >-
+            A **Transaction Controller** groups several samplers into one measured business step (for example
+            "Checkout" = cart + address + payment), which is usually what the performance requirement talks about.
+    practical_implementation:
+      blocks:
+        - type: heading
+          text: JMeter in CI
+        - type: paragraph
+          text: >-
+            JMeter's exit code is 0 even when samples failed — in a real run with 12 failed samples (1%) the command
+            still finished normally. A pipeline therefore checks the results itself, for example by reading the
+            dashboard's `statistics.json`:
+        - type: code
+          language: python
+          caption: check_results.py
+          code: |
+            import json
+            import sys
+
+            stats = json.load(open("report/statistics.json"))["Total"]
+            error_pct = stats["errorPct"]
+            p95_ms = stats["pct2ResTime"]  # pct1 = 90th, pct2 = 95th, pct3 = 99th percentile
+            print(f"samples={stats['sampleCount']} errors={error_pct:.2f}% p95={p95_ms:.0f} ms")
+            if error_pct > 1 or p95_ms > 300:
+                sys.exit("Performance targets missed")
+        - type: list
+          items:
+            - '`pct1ResTime`, `pct2ResTime` and `pct3ResTime` are the 90th, 95th and 99th percentiles (the dashboard''s default percentiles).'
+            - 'In a container: use an image with Java (for example `eclipse-temurin:21-jdk`) and the unpacked JMeter, or a maintained JMeter image your company trusts.'
+            - 'Archive `results.jtl` and the `report` folder as CI artifacts.'
+            - 'Maven and Gradle plugins (such as the jmeter-maven-plugin) can run plans as part of a Java build; for very high load, JMeter can run distributed with several load-generating servers.'
+    scenarios:
+      blocks:
+        - type: paragraph
+          text: >-
+            A team's JMeter test showed p95 = 40 ms for the product page — far better than production. The tester
+            noticed that all 200 threads requested the same product id, so every response came from a cache. With a
+            CSV Data Set of 5,000 real product ids, p95 rose to 380 ms, and the database showed a missing index on the
+            product-variants query, which was then fixed.
+    common_mistakes:
+      blocks:
+        - type: list
+          items:
+            - '**Treating exit code 0 as success** — check errors and percentiles from the results.'
+            - '**The same data for every thread** — caches and locks distort results.'
+            - '**Saving response data in results files** during load tests — huge files and slower runs.'
+            - '**One JMeter machine for very high load** — watch its CPU, memory and network; scale out when it is the limit.'
+    exercises_intermediate:
+      blocks:
+        - type: exercise
+          prompt: 'Extend the plan so each thread logs in first and sends the token with every later request.'
+          solution: 'Add a Once Only Controller with POST /auth/login and a JSON body with username and password (read from a CSV Data Set for different users), a JSON Extractor `token` = `$.token`, a response-code assertion, and an HTTP Header Manager at thread-group level with `Authorization: Bearer ${token}`.'
+        - type: exercise
+          prompt: 'The dashboard shows throughput falling during the run while response times rise and errors stay at 0. What does that tell you?'
+          solution: 'With a fixed number of threads (a closed model), slower responses mean each thread finishes fewer iterations, so throughput falls — the system slows down under sustained load (a growing queue, a leak, a slower database). Compare with server metrics over the same time, and consider an arrival-rate test to see the full effect.'
+    interview_questions:
+      blocks:
+        - type: qa
+          items:
+            - q: How do you handle dynamic values such as session ids or tokens in JMeter?
+              a: >-
+                Correlation: extract the value from the response that creates it with a post-processor (JSON, regex or
+                boundary extractor) into a variable and use it in later requests, often through an HTTP Header Manager
+                or the Cookie Manager. Check it with a Debug Sampler or View Results Tree while building the plan.
+            - q: What is the difference between JMeter and k6?
+              a: >-
+                JMeter is Java-based, builds plans mostly in a GUI saved as XML, supports many protocols and has many
+                plugins. k6 is written in Go, uses JavaScript scripts, needs fewer resources per virtual user and has
+                thresholds with exit codes built in, which fits code review and CI. Both handle load, stress and soak
+                tests; the team's skills and the protocols needed usually decide.

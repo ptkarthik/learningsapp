@@ -1,0 +1,371 @@
+slug: test-design-techniques
+title: Test Design Techniques
+summary: Choose a small set of tests that finds the most defects — equivalence partitioning, boundary value analysis, decision tables and state transitions.
+baseDifficulty: beginner
+estMinutes: 40
+technologies: [software-testing, python, javascript, typescript]
+provenance:
+  authorKind: ai
+  model: claude-opus-5-5
+  promptVersion: batch3-1
+prerequisites:
+  - { slug: software-testing-fundamentals, strength: recommended }
+objectives:
+  beginner:
+    - Split inputs into equivalence partitions, valid and invalid.
+    - Pick boundary values for each partition.
+    - Turn partitions and boundaries into parameterised tests.
+  intermediate:
+    - Build a decision table for rules that combine several conditions.
+    - Derive tests from a state transition diagram, including invalid transitions.
+    - Explain when to use each technique and when to add exploratory testing.
+references:
+  - url: https://istqb.org/certifications/certified-tester-foundation-level-ctfl-v4-0/
+    title: Certified Tester Foundation Level (CTFL) v4.0
+    publisher: ISTQB
+    isOfficial: true
+  - url: https://docs.pytest.org/en/stable/how-to/parametrize.html
+    title: How to parametrize fixtures and test functions
+    publisher: pytest documentation
+    isOfficial: true
+
+levels:
+  beginner:
+    what_is:
+      blocks:
+        - type: paragraph
+          text: >-
+            **Test design techniques** are systematic ways to choose test cases. Instead of guessing, you analyse the
+            requirement and derive a small set of tests that covers it well. The two you will use most are **equivalence
+            partitioning** and **boundary value analysis**.
+    why_exists:
+      blocks:
+        - type: paragraph
+          text: >-
+            You cannot test every input: an age field accepts thousands of numbers, plus text, blanks and negative values.
+            Testing random values wastes effort and misses the places where defects actually hide. These techniques give
+            you few tests, each with a clear reason, and a way to show what you have covered.
+    analogy:
+      blocks:
+        - type: paragraph
+          text: >-
+            To check a lift's weight limit you do not try every weight from 1 kg to 2,000 kg. You try a normal load, a load
+            exactly at the limit, and one just over it — because if the lift is going to misbehave, that is where.
+    simple_explanation:
+      blocks:
+        - type: paragraph
+          text: 'Requirement: a cinema charges by age. Ages 0–12 pay 5, 13–64 pay 12, 65–120 pay 6. Anything else is rejected.'
+        - type: heading
+          text: Equivalence partitioning
+        - type: paragraph
+          text: >-
+            Group inputs that the system should treat the same way. If one value in a group works, the others very
+            likely do too, so one test per group is enough.
+        - type: table
+          headers: [Partition, Values, Expected, Example test]
+          rows:
+            - [Invalid — too low, '…, -2, -1', Rejected, '-5']
+            - [Child, 0 – 12, '5', '7']
+            - [Adult, 13 – 64, '12', '30']
+            - [Senior, 65 – 120, '6', '80']
+            - [Invalid — too high, '121, 122, …', Rejected, '150']
+            - [Invalid — not a whole number, '30.5, "thirty", blank', Rejected, '30.5']
+        - type: heading
+          text: Boundary value analysis
+        - type: paragraph
+          text: >-
+            Defects cluster at the edges of partitions — a developer writes `<` instead of `<=`. Test the values on each
+            side of every boundary. Using **two-value** boundary analysis, that is the last value of one partition and the
+            first value of the next.
+        - type: table
+          headers: [Boundary, Values to test]
+          rows:
+            - [Invalid / child, '-1, 0']
+            - [Child / adult, '12, 13']
+            - [Adult / senior, '64, 65']
+            - [Senior / invalid, '120, 121']
+        - type: callout
+          tone: tip
+          text: >-
+            Boundary values usually cover the partitions too: 12 is a child, 13 an adult. Add a typical middle value
+            only if it tells you something the boundaries do not.
+    practical_implementation:
+      blocks:
+        - type: paragraph
+          text: >-
+            Each row of the tables becomes one test case. A **parameterised test** runs the same test body once per row of
+            data, so the test reads like the table.
+        - type: code_variants
+          caption: Boundary and invalid-partition tests as parameterised tests
+          variants:
+            python: |
+              import pytest
+
+
+              def ticket_price(age):
+                  if not isinstance(age, int) or age < 0 or age > 120:
+                      raise ValueError(f"invalid age: {age!r}")
+                  if age <= 12:
+                      return 5
+                  if age <= 64:
+                      return 12
+                  return 6
+
+
+              @pytest.mark.parametrize(
+                  "age, expected",
+                  [
+                      (0, 5), (12, 5),      # child boundaries
+                      (13, 12), (64, 12),   # adult boundaries
+                      (65, 6), (120, 6),    # senior boundaries
+                  ],
+              )
+              def test_valid_boundaries(age, expected):
+                  assert ticket_price(age) == expected
+
+
+              @pytest.mark.parametrize("age", [-1, 121, 30.5, "30"])
+              def test_invalid_ages_are_rejected(age):
+                  with pytest.raises(ValueError):
+                      ticket_price(age)
+            javascript: |
+              import { test } from 'node:test';
+              import assert from 'node:assert/strict';
+
+              function ticketPrice(age) {
+                if (!Number.isInteger(age) || age < 0 || age > 120) {
+                  throw new RangeError(`invalid age: ${age}`);
+                }
+                if (age <= 12) return 5;
+                if (age <= 64) return 12;
+                return 6;
+              }
+
+              const boundaries = [
+                [0, 5], [12, 5],
+                [13, 12], [64, 12],
+                [65, 6], [120, 6],
+              ];
+
+              for (const [age, expected] of boundaries) {
+                test(`age ${age} pays ${expected}`, () => {
+                  assert.equal(ticketPrice(age), expected);
+                });
+              }
+
+              for (const age of [-1, 121, 30.5, '30']) {
+                test(`age ${JSON.stringify(age)} is rejected`, () => {
+                  assert.throws(() => ticketPrice(age), RangeError);
+                });
+              }
+            typescript: |
+              import { test } from 'node:test';
+              import assert from 'node:assert/strict';
+
+              function ticketPrice(age: number): number {
+                if (!Number.isInteger(age) || age < 0 || age > 120) {
+                  throw new RangeError(`invalid age: ${age}`);
+                }
+                if (age <= 12) return 5;
+                if (age <= 64) return 12;
+                return 6;
+              }
+
+              const boundaries: [age: number, expected: number][] = [
+                [0, 5], [12, 5],
+                [13, 12], [64, 12],
+                [65, 6], [120, 6],
+              ];
+
+              for (const [age, expected] of boundaries) {
+                test(`age ${age} pays ${expected}`, () => {
+                  assert.equal(ticketPrice(age), expected);
+                });
+              }
+
+              // A string such as '30' is rejected by the compiler, so only numeric invalid values are tested here.
+              for (const age of [-1, 121, 30.5]) {
+                test(`age ${age} is rejected`, () => {
+                  assert.throws(() => ticketPrice(age), RangeError);
+                });
+              }
+        - type: paragraph
+          text: >-
+            Run the Python file with `pytest`, and the JavaScript or TypeScript file with `node --test`. Each data row is
+            reported as its own test, so a failure names the exact age that broke.
+    common_mistakes:
+      blocks:
+        - type: list
+          items:
+            - '**Forgetting invalid partitions.** Wrong type, blank, negative and too-large values are partitions too, and are where many defects live.'
+            - '**Testing only one side of a boundary.** Testing 12 but not 13 cannot catch a condition wrongly written as `age <= 13`, which still gives 12 the child price.'
+            - '**Several invalid values in one test.** If a test sends a negative age *and* a blank name, you cannot tell which one was rejected.'
+            - '**Guessing the boundaries.** Read them from the requirement; ask when it is unclear whether 65 counts as a senior.'
+    exercises_beginner:
+      blocks:
+        - type: exercise
+          prompt: 'A password must be 8 to 64 characters long. List the partitions and the two-value boundary tests.'
+          solution: 'Partitions: too short (0–7), valid (8–64), too long (65+). Boundary tests: lengths 7 and 8, and 64 and 65. Also consider an empty password (length 0) as its own special case.'
+        - type: exercise
+          prompt: 'A shop gives free delivery on orders of 50.00 or more. Prices have two decimal places. Which values do you test?'
+          solution: '49.99 (just below: delivery charged) and 50.00 (at the boundary: free). The step between values is 0.01, so 49.99 is the closest value below.'
+    interview_questions:
+      blocks:
+        - type: qa
+          items:
+            - q: Why do boundary values find so many defects?
+              a: >-
+                Boundaries are where the code makes decisions, and comparison operators are easy to get wrong — `<` versus
+                `<=`, or an off-by-one in a loop. A value just either side of the boundary exposes those mistakes, while a
+                value in the middle of a partition never will.
+            - q: What is the difference between two-value and three-value boundary analysis?
+              a: >-
+                Two-value tests the boundary value and its closest neighbour in the next partition (12 and 13). Three-value
+                also tests the neighbour on the other side (11, 12 and 13), which catches a few more mistakes, such as a
+                condition written as `age == 12`.
+    topic_assessment:
+      blocks:
+        - type: qa
+          items:
+            - q: Valid ages are 18 to 65. What are the two-value boundary tests?
+              a: 17, 18, 65 and 66.
+            - q: What is an equivalence partition?
+              a: A group of inputs the system should treat the same way, so testing one value from it represents the whole group.
+  intermediate:
+    internals:
+      blocks:
+        - type: heading
+          text: Decision tables
+        - type: paragraph
+          text: >-
+            When a result depends on a **combination** of conditions, list every combination in a table. Each column is
+            a rule and becomes a test. Example: a loan is approved only for members with a good credit score; non-members
+            with a good score are referred to a person.
+        - type: table
+          headers: [Condition / action, Rule 1, Rule 2, Rule 3, Rule 4]
+          rows:
+            - [Is a member, 'Yes', 'Yes', 'No', 'No']
+            - [Credit score ≥ 700, 'Yes', 'No', 'Yes', 'No']
+            - [Result, Approve, Decline, Refer, Decline]
+        - type: paragraph
+          text: >-
+            n yes/no conditions give 2ⁿ rules. Rules with the same result that differ only in a condition that makes no
+            difference can be merged — rules 2 and 4 both decline whenever the score is low, so "score below 700 →
+            decline" covers both.
+        - type: heading
+          text: State transition testing
+        - type: code
+          language: text
+          caption: An order's states and the events that move it between them
+          code: |
+            [Created] --pay--> [Paid] --ship--> [Shipped] --deliver--> [Delivered]
+                |                 |
+                +----cancel----> [Cancelled] <----cancel---+
+        - type: paragraph
+          text: >-
+            Test every valid transition at least once (pay, ship, deliver, cancel from Created, cancel from Paid). Then test
+            **invalid** transitions — ship a Created order, cancel a Shipped order, pay twice — which the system must
+            reject. Invalid transitions are a rich source of defects because developers rarely think about them.
+    practical_implementation:
+      blocks:
+        - type: code_variants
+          caption: The decision table as a parameterised test — one row per rule
+          variants:
+            python: |
+              import pytest
+
+
+              def loan_decision(is_member, credit_score):
+                  if credit_score < 700:
+                      return "decline"
+                  return "approve" if is_member else "refer"
+
+
+              @pytest.mark.parametrize(
+                  "is_member, score, expected",
+                  [
+                      (True, 700, "approve"),   # rule 1 (score exactly on the boundary)
+                      (True, 699, "decline"),   # rule 2
+                      (False, 750, "refer"),    # rule 3
+                      (False, 600, "decline"),  # rule 4
+                  ],
+              )
+              def test_loan_rules(is_member, score, expected):
+                  assert loan_decision(is_member, score) == expected
+            javascript: |
+              import { test } from 'node:test';
+              import assert from 'node:assert/strict';
+
+              function loanDecision(isMember, creditScore) {
+                if (creditScore < 700) return 'decline';
+                return isMember ? 'approve' : 'refer';
+              }
+
+              const rules = [
+                { rule: 1, isMember: true, score: 700, expected: 'approve' },
+                { rule: 2, isMember: true, score: 699, expected: 'decline' },
+                { rule: 3, isMember: false, score: 750, expected: 'refer' },
+                { rule: 4, isMember: false, score: 600, expected: 'decline' },
+              ];
+
+              for (const { rule, isMember, score, expected } of rules) {
+                test(`rule ${rule}: member=${isMember}, score=${score} -> ${expected}`, () => {
+                  assert.equal(loanDecision(isMember, score), expected);
+                });
+              }
+            typescript: |
+              import { test } from 'node:test';
+              import assert from 'node:assert/strict';
+
+              type Decision = 'approve' | 'decline' | 'refer';
+
+              function loanDecision(isMember: boolean, creditScore: number): Decision {
+                if (creditScore < 700) return 'decline';
+                return isMember ? 'approve' : 'refer';
+              }
+
+              const rules: { rule: number; isMember: boolean; score: number; expected: Decision }[] = [
+                { rule: 1, isMember: true, score: 700, expected: 'approve' },
+                { rule: 2, isMember: true, score: 699, expected: 'decline' },
+                { rule: 3, isMember: false, score: 750, expected: 'refer' },
+                { rule: 4, isMember: false, score: 600, expected: 'decline' },
+              ];
+
+              for (const { rule, isMember, score, expected } of rules) {
+                test(`rule ${rule}: member=${isMember}, score=${score} -> ${expected}`, () => {
+                  assert.equal(loanDecision(isMember, score), expected);
+                });
+              }
+        - type: callout
+          tone: tip
+          text: >-
+            Techniques combine: the scores 700 and 699 are boundary values chosen *inside* the decision-table rules, so
+            these four tests also check the score boundary.
+    common_mistakes:
+      blocks:
+        - type: list
+          items:
+            - '**Testing only valid state transitions.** The system must also refuse the invalid ones.'
+            - '**Merging decision-table rules too eagerly.** Merge only when the result truly does not depend on the condition.'
+            - '**Relying on techniques alone.** Add exploratory testing, guided by experience, to find what no specification mentioned.'
+    exercises_intermediate:
+      blocks:
+        - type: exercise
+          prompt: 'Free shipping applies if the order is 50 or more OR the customer is a premium member. Premium members also get a 10% discount. Build the decision table.'
+          solution: 'Conditions: order ≥ 50 (Y/N), premium (Y/N) — 4 rules. Y/Y: free shipping, 10% off. Y/N: free shipping, no discount. N/Y: free shipping, 10% off. N/N: shipping charged, no discount. Test the order condition with 49.99 and 50.00.'
+        - type: exercise
+          prompt: 'List three invalid transitions to test for the order state diagram.'
+          solution: 'Any three of: ship a Created (unpaid) order; deliver a Paid order that was not shipped; cancel a Shipped or Delivered order; pay a Cancelled order; pay an already Paid order.'
+    interview_questions:
+      blocks:
+        - type: qa
+          items:
+            - q: When would you use a decision table instead of equivalence partitioning?
+              a: >-
+                When the outcome depends on combinations of conditions rather than on one input's range. Partitioning
+                handles each input separately; a decision table makes sure every meaningful combination is considered.
+            - q: What is the difference between 0-switch and 1-switch coverage in state transition testing?
+              a: >-
+                0-switch coverage tests every single valid transition. 1-switch coverage tests every pair of consecutive
+                transitions (for example, pay then ship), which can find defects that only appear after a particular
+                sequence of events.

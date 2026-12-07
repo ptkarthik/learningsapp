@@ -1,0 +1,795 @@
+slug: java-syntax-and-control-flow
+title: Java Syntax and Control Flow for Testers
+summary: The building blocks of every Java test — primitive types, operators, if/else, switch statements and switch expressions, loops, arrays and var — learned through small QA examples and "learning tests" that prove how Java behaves.
+baseDifficulty: beginner
+estMinutes: 55
+technologies: [java]
+techVersionNote: Run on JDK 21.0.3 with Maven 3.9.9 and JUnit 6.1.3 (compiled with release 21). Switch expressions need Java 14+, var needs Java 10+.
+provenance:
+  authorKind: ai
+  model: claude-opus-5-5
+  promptVersion: java-core-1
+prerequisites:
+  - { slug: java-for-testers-setup, strength: required }
+  - { slug: variables-and-types, strength: recommended }
+objectives:
+  beginner:
+    - Declare variables with the eight primitive types, String and var, and pick the right type for a value.
+    - Use arithmetic, comparison and logical operators and predict integer division and remainder results.
+    - Make decisions with if/else and switch, and repeat work with for, enhanced for, while and do-while loops.
+    - Create, read and loop over arrays.
+  intermediate:
+    - Explain overflow, floating-point rounding, casting and short-circuit evaluation and the bugs they cause in tests.
+    - Write switch expressions with arrow labels, several labels per case and yield.
+    - Work with two-dimensional arrays, labelled break and the Arrays helper class.
+    - Write "learning tests" that pin down language behaviour you are unsure about.
+references:
+  - url: https://dev.java/learn/language-basics/
+    title: Language Basics
+    publisher: Oracle (dev.java)
+    isOfficial: true
+  - url: https://docs.oracle.com/javase/tutorial/java/nutsandbolts/index.html
+    title: The Java Tutorials — Language Basics
+    publisher: Oracle
+    isOfficial: true
+  - url: https://docs.oracle.com/en/java/javase/21/language/switch-expressions-and-statements.html
+    title: Switch Expressions and Statements (Java 21)
+    publisher: Oracle
+    isOfficial: true
+  - url: https://docs.oracle.com/javase/specs/jls/se21/html/jls-4.html
+    title: Java Language Specification — Types, Values and Variables
+    publisher: Oracle
+    isOfficial: true
+  - url: https://docs.oracle.com/en/java/javase/21/docs/api/java.base/java/util/Arrays.html
+    title: java.util.Arrays (Java 21 API)
+    publisher: Oracle
+    isOfficial: true
+
+levels:
+  beginner:
+    what_is:
+      blocks:
+        - type: paragraph
+          text: >-
+            **Syntax** is the grammar of Java: how to declare variables, write expressions and end statements with `;`.
+            **Control flow** decides which statements run and how often: `if`/`else` and `switch` choose between paths,
+            and loops (`for`, `while`, `do-while`) repeat work. Every test you write — "retry three times", "check every
+            row of the table", "if the status is 4xx, read the error body" — is built from these few constructs.
+        - type: code
+          language: java
+          caption: A taste of everything in this lesson
+          code: |
+            int[] responseTimesMs = {120, 340, 95, 1200};   // an array of ints
+            int slow = 0;                                     // a counter
+            for (int time : responseTimesMs) {                // loop over every element
+                if (time > 1000) {                            // decision
+                    slow++;
+                }
+            }
+            String verdict = switch (slow) {                  // switch expression returns a value
+                case 0 -> "fast";
+                case 1, 2 -> "check the slow calls";
+                default -> "performance problem";
+            };
+    why_exists:
+      blocks:
+        - type: paragraph
+          text: >-
+            Automation code is ordinary code. Waits are loops, assertions on lists are loops, choosing test data per
+            environment is a switch, and a wrong type (an `int` that overflows, a `double` used for money) produces
+            tests that pass for the wrong reason. Knowing exactly how Java evaluates expressions lets you read failures
+            quickly and write checks you can trust.
+    analogy:
+      blocks:
+        - type: paragraph
+          text: >-
+            A manual test case already has control flow. "For each user role, log in; if the role is admin, check the
+            Settings menu, otherwise check it is hidden; repeat the payment step until it succeeds, at most three
+            times." Java gives you precise words for those same instructions: `for`, `if`/`else`, `while`.
+    simple_explanation:
+      blocks:
+        - type: heading
+          text: Variables and types
+        - type: paragraph
+          text: >-
+            Java is **statically typed**: every variable has a type that is fixed when the code compiles. There are
+            eight **primitive types** that hold plain values, and **reference types** (classes such as `String`) that
+            point to objects.
+        - type: table
+          headers: [Type, Holds, Example, Typical test use]
+          rows:
+            - ['`int`', 'Whole numbers, about ±2.1 billion', '`int status = 200;`', 'Status codes, counts, indexes']
+            - ['`long`', 'Very large whole numbers', '`long timeoutMs = 30_000L;`', 'Timestamps, durations in ms, IDs']
+            - ['`double`', 'Decimal numbers (approximate)', '`double ratio = 0.95;`', 'Pass rates, averages']
+            - ['`boolean`', '`true` or `false`', '`boolean visible = true;`', 'Flags, results of checks']
+            - ['`char`', 'One UTF-16 character', '`char grade = ''A'';`', 'Rare in tests']
+            - ['`byte`, `short`, `float`', 'Smaller ranges / less precision', '`float f = 1.5f;`', 'Rare — use int and double']
+            - ['`String` (a class)', 'Text', '`String user = "alice";`', 'Almost everything']
+        - type: list
+          items:
+            - '`var` lets the compiler infer the type of a **local** variable from its value: `var count = 3;` is still an `int`. It saves typing, but the type never changes.'
+            - '`final` makes a variable unchangeable after its first assignment: `final String baseUrl = "http://localhost";`.'
+            - 'Underscores make long numbers readable: `30_000` is thirty thousand.'
+        - type: heading
+          text: Operators
+        - type: table
+          headers: [Operators, Meaning, Example → result]
+          rows:
+            - ['`+ - * /`', 'Arithmetic. `/` on two ints throws away the remainder', '`7 / 2` → `3`, `7 / 2.0` → `3.5`']
+            - ['`%`', 'Remainder', '`7 % 3` → `1`; `n % 2 == 0` means even']
+            - ['`== != < > <= >=`', 'Comparison, result is boolean', '`status >= 400`']
+            - ['`&& || !`', 'Logical and, or, not', '`status >= 200 && status < 300`']
+            - ['`++ -- += -=`', 'Shortcuts to change a variable', '`attempts++` adds 1']
+            - ['`? :`', 'Ternary: a short if/else that returns a value', '`ok ? "PASS" : "FAIL"`']
+        - type: heading
+          text: Decisions and loops
+        - type: code
+          language: java
+          caption: The four loops and if/else
+          code: |
+            if (status >= 500) {
+                System.out.println("server error");
+            } else if (status >= 400) {
+                System.out.println("client error");
+            } else {
+                System.out.println("ok");
+            }
+
+            for (int i = 0; i < 3; i++) { }          // counting loop: i = 0, 1, 2
+            for (String browser : browsers) { }      // enhanced for: every element of an array or list
+            while (!pageLoaded && attempts < 10) { } // repeat while a condition is true (may run 0 times)
+            do { } while (retry);                    // runs at least once, then checks the condition
+        - type: list
+          items:
+            - '`break` leaves the loop immediately; `continue` skips to the next round.'
+            - 'Arrays have a fixed length: `int[] codes = {200, 404};` or `new int[5]` (five zeros). Indexes start at 0 and end at `length - 1`.'
+            - 'Reading `codes[2]` from a two-element array throws `ArrayIndexOutOfBoundsException` at run time.'
+    practical_implementation:
+      blocks:
+        - type: paragraph
+          text: >-
+            The project has two small classes that a test framework could really use — response-time statistics and
+            HTTP status categories — and tests for them. Use the same `pom.xml` shape as in the setup lesson.
+        - type: code
+          language: xml
+          caption: pom.xml
+          code: |
+            <?xml version="1.0" encoding="UTF-8"?>
+            <project xmlns="http://maven.apache.org/POM/4.0.0"
+                     xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+                     xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
+              <modelVersion>4.0.0</modelVersion>
+              <groupId>com.example</groupId>
+              <artifactId>java-syntax</artifactId>
+              <version>1.0-SNAPSHOT</version>
+
+              <properties>
+                <maven.compiler.release>21</maven.compiler.release>
+                <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
+              </properties>
+
+              <dependencies>
+                <dependency>
+                  <groupId>org.junit.jupiter</groupId>
+                  <artifactId>junit-jupiter</artifactId>
+                  <version>6.1.3</version>
+                  <scope>test</scope>
+                </dependency>
+              </dependencies>
+
+              <build>
+                <plugins>
+                  <plugin>
+                    <groupId>org.apache.maven.plugins</groupId>
+                    <artifactId>maven-compiler-plugin</artifactId>
+                    <version>3.16.0</version>
+                  </plugin>
+                  <plugin>
+                    <groupId>org.apache.maven.plugins</groupId>
+                    <artifactId>maven-surefire-plugin</artifactId>
+                    <version>3.6.1</version>
+                  </plugin>
+                </plugins>
+              </build>
+            </project>
+        - type: code
+          language: java
+          caption: src/main/java/com/example/syntax/ResponseStats.java
+          code: |
+            package com.example.syntax;
+
+            /** Simple statistics over response times measured by an API test. */
+            public class ResponseStats {
+
+                public static double average(int[] timesMs) {
+                    if (timesMs.length == 0) {
+                        throw new IllegalArgumentException("no response times");
+                    }
+                    long total = 0;                       // long: a sum of many ints can overflow int
+                    for (int time : timesMs) {
+                        total += time;
+                    }
+                    return (double) total / timesMs.length; // cast first, or the division is integer division
+                }
+
+                public static int max(int[] timesMs) {
+                    int max = timesMs[0];
+                    for (int i = 1; i < timesMs.length; i++) {
+                        if (timesMs[i] > max) {
+                            max = timesMs[i];
+                        }
+                    }
+                    return max;
+                }
+
+                public static int countSlowerThan(int[] timesMs, int limitMs) {
+                    int count = 0;
+                    for (int time : timesMs) {
+                        if (time > limitMs) {
+                            count++;
+                        }
+                    }
+                    return count;
+                }
+
+                /** Index of the first response slower than the limit, or -1 if there is none. */
+                public static int firstSlowerThan(int[] timesMs, int limitMs) {
+                    int index = 0;
+                    while (index < timesMs.length) {
+                        if (timesMs[index] > limitMs) {
+                            return index;
+                        }
+                        index++;
+                    }
+                    return -1;
+                }
+            }
+        - type: code
+          language: java
+          caption: src/main/java/com/example/syntax/StatusCodes.java
+          code: |
+            package com.example.syntax;
+
+            public class StatusCodes {
+
+                /** Classic switch statement: each case needs break, or execution falls through. */
+                public static String categoryOldStyle(int status) {
+                    String category;
+                    switch (status / 100) {
+                        case 2:
+                            category = "success";
+                            break;
+                        case 3:
+                            category = "redirect";
+                            break;
+                        case 4:
+                            category = "client error";
+                            break;
+                        case 5:
+                            category = "server error";
+                            break;
+                        default:
+                            category = "unknown";
+                    }
+                    return category;
+                }
+
+                /** Switch expression (Java 14+): arrow labels, no fall-through, returns a value. */
+                public static String category(int status) {
+                    return switch (status / 100) {
+                        case 2 -> "success";
+                        case 3 -> "redirect";
+                        case 4 -> "client error";
+                        case 5 -> "server error";
+                        default -> "unknown";
+                    };
+                }
+
+                public static boolean isRetryable(int status) {
+                    return status == 429 || status == 502 || status == 503 || status == 504;
+                }
+            }
+        - type: code
+          language: java
+          caption: src/test/java/com/example/syntax/ResponseStatsTest.java
+          code: |
+            package com.example.syntax;
+
+            import static org.junit.jupiter.api.Assertions.assertEquals;
+            import static org.junit.jupiter.api.Assertions.assertFalse;
+            import static org.junit.jupiter.api.Assertions.assertTrue;
+
+            import org.junit.jupiter.api.Test;
+
+            class ResponseStatsTest {
+
+                private final int[] times = {120, 340, 95, 1200, 410};
+
+                @Test
+                void calculatesAverageMaxAndSlowCalls() {
+                    assertEquals(433.0, ResponseStats.average(times));
+                    assertEquals(1200, ResponseStats.max(times));
+                    assertEquals(1, ResponseStats.countSlowerThan(times, 1000));
+                    assertEquals(3, ResponseStats.firstSlowerThan(times, 1000));
+                    assertEquals(-1, ResponseStats.firstSlowerThan(times, 5000));
+                }
+
+                @Test
+                void bothSwitchStylesAgree() {
+                    int[] samples = {200, 201, 301, 404, 429, 500, 503, 99};
+                    for (int status : samples) {
+                        assertEquals(StatusCodes.categoryOldStyle(status), StatusCodes.category(status));
+                    }
+                    assertEquals("client error", StatusCodes.category(429));
+                    assertEquals("unknown", StatusCodes.category(99));
+                }
+
+                @Test
+                void onlyTemporaryFailuresAreRetried() {
+                    assertTrue(StatusCodes.isRetryable(503));
+                    assertFalse(StatusCodes.isRetryable(500));
+                    assertFalse(StatusCodes.isRetryable(404));
+                }
+            }
+        - type: paragraph
+          text: >-
+            The next class is a set of **learning tests**: tests that do not check your product but pin down how Java
+            itself behaves. When you are unsure what an expression returns, write a one-line test instead of guessing.
+            Every assertion below passed.
+        - type: code
+          language: java
+          caption: src/test/java/com/example/syntax/JavaBasicsLearningTest.java
+          code: |
+            package com.example.syntax;
+
+            import static org.junit.jupiter.api.Assertions.assertEquals;
+            import static org.junit.jupiter.api.Assertions.assertNotEquals;
+            import static org.junit.jupiter.api.Assertions.assertThrows;
+            import static org.junit.jupiter.api.Assertions.assertTrue;
+
+            import org.junit.jupiter.api.Test;
+
+            class JavaBasicsLearningTest {
+
+                @Test
+                void integerDivisionDropsTheRemainder() {
+                    assertEquals(3, 7 / 2);
+                    assertEquals(1, 7 % 2);
+                    assertEquals(3.5, 7 / 2.0);
+                    assertEquals(-3, -7 / 2); // rounds toward zero, not down
+                }
+
+                @Test
+                void varInfersTheTypeOnce() {
+                    var retries = 3;          // int
+                    var browser = "chrome";   // String
+                    retries += 1;
+                    assertEquals(4, retries);
+                    assertEquals(6, browser.length());
+                }
+
+                @Test
+                void incrementBeforeAndAfter() {
+                    int attempts = 1;
+                    int seen = attempts++;   // use the value, then add 1
+                    assertEquals(1, seen);
+                    assertEquals(2, attempts);
+                    seen = ++attempts;       // add 1, then use the value
+                    assertEquals(3, seen);
+                }
+
+                @Test
+                void ternaryOperatorChoosesAValue() {
+                    int failed = 0;
+                    String result = failed == 0 ? "PASS" : "FAIL";
+                    assertEquals("PASS", result);
+                }
+
+                @Test
+                void loopsWithBreakAndContinue() {
+                    int[] codes = {200, 200, 404, 200, 500, 200};
+                    int checked = 0;
+                    for (int code : codes) {
+                        if (code == 404) {
+                            continue;   // skip this element
+                        }
+                        if (code == 500) {
+                            break;      // stop the loop completely
+                        }
+                        checked++;
+                    }
+                    assertEquals(3, checked); // 200, 200, 200 before the 500
+                }
+
+                @Test
+                void doWhileRunsAtLeastOnce() {
+                    int runs = 0;
+                    do {
+                        runs++;
+                    } while (runs < 0);
+                    assertEquals(1, runs);
+                }
+
+                @Test
+                void arraysHaveAFixedLengthAndStartAtZero() {
+                    String[] browsers = {"chrome", "firefox", "edge"};
+                    assertEquals(3, browsers.length);
+                    assertEquals("chrome", browsers[0]);
+                    assertEquals("edge", browsers[browsers.length - 1]);
+                    assertThrows(ArrayIndexOutOfBoundsException.class, () -> System.out.println(browsers[3]));
+
+                    int[] counts = new int[2];
+                    assertEquals(0, counts[1]); // new arrays are filled with default values
+                }
+
+                @Test
+                void doublesAreApproximate() {
+                    assertNotEquals(0.3, 0.1 + 0.2);
+                    assertEquals(0.3, 0.1 + 0.2, 0.000001); // compare doubles with a tolerance
+                    assertTrue(Math.abs((0.1 + 0.2) - 0.3) < 1e-9);
+                }
+            }
+        - type: code
+          language: text
+          caption: mvn test
+          code: |
+            [INFO] Running com.example.syntax.JavaBasicsLearningTest
+            [INFO] Tests run: 8, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.046 s -- in com.example.syntax.JavaBasicsLearningTest
+            [INFO] Running com.example.syntax.ResponseStatsTest
+            [INFO] Tests run: 3, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.012 s -- in com.example.syntax.ResponseStatsTest
+            [INFO] Tests run: 11, Failures: 0, Errors: 0, Skipped: 0
+            [INFO] BUILD SUCCESS
+    common_mistakes:
+      blocks:
+        - type: list
+          items:
+            - '**Integer division by accident.** `passed / total * 100` with ints gives 0 for 9/10. Write `passed * 100.0 / total`.'
+            - '**`=` instead of `==`.** `if (status = 200)` does not compile in Java, which protects you — but read the error carefully.'
+            - '**Off-by-one in loops.** `i <= array.length` reads one element too far; use `i < array.length` or an enhanced for loop.'
+            - '**Missing `break` in an old-style switch** — the next case runs too ("fall-through"). Prefer switch expressions with `->`.'
+            - '**Comparing doubles with `assertEquals(expected, actual)` without a tolerance.** Use the three-argument version with a delta.'
+            - '**Using `double` for money.** Use whole cents in an `int`/`long`, or `BigDecimal`.'
+            - '**Using `==` to compare Strings.** That compares references, not text — the Strings lesson explains why; use `equals`.'
+    exercises_beginner:
+      blocks:
+        - type: exercise
+          prompt: 'Write a method `passRate(int passed, int total)` that returns the pass percentage as a double (9 of 10 → 90.0) and returns 0.0 when total is 0. Add a test.'
+          solution: |
+            ```java
+            public static double passRate(int passed, int total) {
+                if (total == 0) {
+                    return 0.0;
+                }
+                return passed * 100.0 / total;   // 100.0 makes the whole expression a double
+            }
+
+            @Test
+            void passRate() {
+                assertEquals(90.0, ResponseStats.passRate(9, 10));
+                assertEquals(0.0, ResponseStats.passRate(0, 0));
+            }
+            ```
+        - type: exercise
+          prompt: Using a switch expression, write `envUrl(String env)` that returns "http://localhost:8080" for "local", "https://test.example.com" for "test" and "qa", and throws IllegalArgumentException for anything else.
+          solution: |
+            ```java
+            public static String envUrl(String env) {
+                return switch (env) {
+                    case "local" -> "http://localhost:8080";
+                    case "test", "qa" -> "https://test.example.com";
+                    default -> throw new IllegalArgumentException("unknown environment: " + env);
+                };
+            }
+            ```
+            A `case` can list several labels separated by commas, and a `default` branch may throw instead of returning.
+        - type: exercise
+          prompt: 'Predict the values, then check them with a learning test: `10 / 4`, `10 % 4`, `10 / 4.0`, `(int) 9.99`.'
+          solution: |
+            `2`, `2`, `2.5` and `9` — a cast from double to int cuts off the decimals, it does not round.
+            ```java
+            @Test
+            void predictions() {
+                assertEquals(2, 10 / 4);
+                assertEquals(2, 10 % 4);
+                assertEquals(2.5, 10 / 4.0);
+                assertEquals(9, (int) 9.99);
+            }
+            ```
+    interview_questions:
+      blocks:
+        - type: qa
+          items:
+            - q: What are the primitive types in Java?
+              a: >-
+                `byte`, `short`, `int`, `long` (whole numbers), `float`, `double` (floating point), `char` (a UTF-16
+                character) and `boolean`. Everything else — String, arrays, collections, your own classes — is a
+                reference type.
+            - q: What is the difference between a while loop and a do-while loop?
+              a: >-
+                `while` checks its condition first and may run zero times. `do-while` runs the body once and then checks,
+                so it always runs at least once — useful for "try, then decide whether to retry".
+            - q: What is the difference between break and continue?
+              a: '`break` exits the loop (or switch) completely; `continue` skips the rest of the current iteration and starts the next one.'
+            - q: What does `var` do? Does it make Java dynamically typed?
+              a: >-
+                No. `var` lets the compiler infer a local variable's type from its initial value; the type is fixed at
+                compile time. It only works for local variables with an initializer, not for fields or parameters.
+            - q: What are the advantages of switch expressions over the classic switch statement?
+              a: >-
+                They return a value, use `->` so there is no accidental fall-through, can list several labels per case,
+                and the compiler checks the cases are exhaustive (a `default` is needed for ints and Strings).
+    topic_assessment:
+      blocks:
+        - type: qa
+          items:
+            - q: What is the value of `5 / 2` and of `5 / 2.0`?
+              a: '`2` (integer division) and `2.5`.'
+            - q: An array is declared as `int[] a = new int[4];`. What is `a.length` and what is `a[3]`?
+              a: '`4` and `0` — new int arrays are filled with zeros, and the last index is 3.'
+            - q: Which loop is the most natural for "check every element of an array"?
+              a: 'The enhanced for loop: `for (int value : array) { ... }`.'
+  intermediate:
+    internals:
+      blocks:
+        - type: heading
+          text: How Java evaluates numbers and conditions
+        - type: list
+          items:
+            - '**Overflow wraps silently.** `Integer.MAX_VALUE + 1` becomes `Integer.MIN_VALUE` without any error. Use `long` for sums and millisecond timestamps, or `Math.addExact` when overflow must fail loudly.'
+            - '**Numeric promotion.** In `int + long` the int is widened to long; in `int / double` the int becomes a double. The result type is the "wider" type.'
+            - '**Narrowing casts lose data.** `(int) 3.99` is 3; `(int) 3_000_000_000L` is a negative number. A cast tells the compiler "I know", it does not check.'
+            - '**Compound assignment hides a cast.** `byte b = 10; b += 300;` compiles (it is `b = (byte)(b + 300)`), while `b = b + 300;` does not.'
+            - '**Short-circuit evaluation.** In `a && b`, b is only evaluated if a is true; in `a || b`, only if a is false. That makes `element != null && element.isDisplayed()` safe.'
+            - '**Floating point is binary.** 0.1 has no exact binary representation, so sums drift. Compare with a tolerance and never use `double` for money.'
+        - type: heading
+          text: Switch expressions in depth
+        - type: paragraph
+          text: >-
+            A switch **expression** produces a value. With arrow labels each case is independent. When a case needs
+            several statements, use a block and `yield` the value. The compiler requires every possible value to be
+            covered — for `int` and `String` that means a `default`; for enums and sealed types the cases themselves
+            can be exhaustive (see the modern-features lesson).
+        - type: code
+          language: java
+          caption: src/main/java/com/example/syntax/Triage.java
+          code: |
+            package com.example.syntax;
+
+            public class Triage {
+
+                /** Turns a bug priority label into a fix deadline in days. */
+                public static int deadlineDays(String priority, boolean customerReported) {
+                    return switch (priority.toUpperCase()) {
+                        case "P1", "BLOCKER" -> 1;
+                        case "P2" -> {
+                            int days = 3;
+                            if (customerReported) {
+                                days = 2;
+                            }
+                            yield days;            // yield returns the value from a block
+                        }
+                        case "P3" -> 14;
+                        default -> 30;
+                    };
+                }
+            }
+        - type: heading
+          text: Two-dimensional arrays and labelled break
+        - type: paragraph
+          text: >-
+            A 2D array is an array of arrays — handy for a results matrix such as browsers × test cases. A **labelled
+            break** leaves an outer loop from inside an inner loop.
+        - type: code
+          language: java
+          caption: src/main/java/com/example/syntax/ResultMatrix.java
+          code: |
+            package com.example.syntax;
+
+            public class ResultMatrix {
+
+                /** results[browser][test]: true = passed. */
+                public static int countFailures(boolean[][] results) {
+                    int failures = 0;
+                    for (boolean[] browserRow : results) {
+                        for (boolean passed : browserRow) {
+                            if (!passed) {
+                                failures++;
+                            }
+                        }
+                    }
+                    return failures;
+                }
+
+                /** "browser,test" position of the first failure, or "none". */
+                public static String firstFailure(boolean[][] results) {
+                    String found = "none";
+                    search:
+                    for (int b = 0; b < results.length; b++) {
+                        for (int t = 0; t < results[b].length; t++) {
+                            if (!results[b][t]) {
+                                found = b + "," + t;
+                                break search;     // leaves both loops
+                            }
+                        }
+                    }
+                    return found;
+                }
+            }
+    practical_implementation:
+      blocks:
+        - type: code
+          language: java
+          caption: src/test/java/com/example/syntax/IntermediateSyntaxTest.java
+          code: |
+            package com.example.syntax;
+
+            import static org.junit.jupiter.api.Assertions.assertArrayEquals;
+            import static org.junit.jupiter.api.Assertions.assertEquals;
+            import static org.junit.jupiter.api.Assertions.assertFalse;
+            import static org.junit.jupiter.api.Assertions.assertThrows;
+
+            import java.util.Arrays;
+            import org.junit.jupiter.api.Test;
+
+            class IntermediateSyntaxTest {
+
+                @Test
+                void overflowWrapsAround() {
+                    int big = Integer.MAX_VALUE;
+                    assertEquals(Integer.MIN_VALUE, big + 1);
+                    assertEquals(2_147_483_648L, big + 1L);  // widen to long first
+                    assertThrows(ArithmeticException.class, () -> Math.addExact(big, 1));
+                }
+
+                @Test
+                void castsCutAndCompoundAssignmentCasts() {
+                    assertEquals(3, (int) 3.99);
+                    assertEquals(4, Math.round(3.5));
+                    byte b = 10;
+                    b += 300;                       // (byte) 310 wraps to 54
+                    assertEquals(54, b);
+                }
+
+                @Test
+                void shortCircuitAvoidsTheSecondCheck() {
+                    String label = null;
+                    // label.isEmpty() would throw NullPointerException, but && stops after the first false
+                    boolean hasText = label != null && !label.isEmpty();
+                    assertFalse(hasText);
+                }
+
+                @Test
+                void switchExpressionWithYield() {
+                    assertEquals(1, Triage.deadlineDays("blocker", false));
+                    assertEquals(3, Triage.deadlineDays("P2", false));
+                    assertEquals(2, Triage.deadlineDays("p2", true));
+                    assertEquals(30, Triage.deadlineDays("P4", true));
+                }
+
+                @Test
+                void twoDimensionalArrays() {
+                    boolean[][] results = {
+                        {true, true, true},    // chrome
+                        {true, false, true},   // firefox
+                        {false, true, true}    // edge
+                    };
+                    assertEquals(2, ResultMatrix.countFailures(results));
+                    assertEquals("1,1", ResultMatrix.firstFailure(results));
+                }
+
+                @Test
+                void arraysHelperClass() {
+                    int[] times = {340, 95, 1200, 120};
+                    int[] copy = Arrays.copyOf(times, times.length);
+                    Arrays.sort(copy);
+                    assertArrayEquals(new int[] {95, 120, 340, 1200}, copy);
+                    assertEquals("[340, 95, 1200, 120]", Arrays.toString(times)); // original unchanged
+                    assertEquals(2, Arrays.binarySearch(copy, 340));              // works on sorted arrays only
+                }
+            }
+        - type: code
+          language: text
+          caption: mvn test (all three classes)
+          code: |
+            [INFO] Tests run: 6, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.131 s -- in com.example.syntax.IntermediateSyntaxTest
+            [INFO] Tests run: 8, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.046 s -- in com.example.syntax.JavaBasicsLearningTest
+            [INFO] Tests run: 3, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.012 s -- in com.example.syntax.ResponseStatsTest
+            [INFO] Tests run: 17, Failures: 0, Errors: 0, Skipped: 0
+            [INFO] BUILD SUCCESS
+        - type: callout
+          tone: tip
+          text: >-
+            `assertArrayEquals` compares arrays element by element. `assertEquals(array1, array2)` on two arrays
+            compares references and fails even when the contents are the same.
+    scenarios:
+      blocks:
+        - type: paragraph
+          text: >-
+            **A pass-rate gate that never failed.** A CI script computed `int rate = passed / total * 100;` and failed the
+            build when the rate was below 95. With 190 of 200 tests passing, `190 / 200` is 0 in integer arithmetic, so the
+            rate was 0 — but the comparison had been written the wrong way round too, so the gate always passed. A
+            learning test for the formula (`assertEquals(95.0, rate(190, 200))`) exposed both bugs.
+        - type: paragraph
+          text: >-
+            **Polling with a loop.** A test waited for a background job with `while (!done) { done = checkJob(); }` and
+            hung forever on CI when the job crashed. A wait loop always needs a limit (attempts or a deadline) and a
+            pause between checks; test libraries such as Awaitility or Selenium's `WebDriverWait` package exactly that.
+    common_mistakes:
+      blocks:
+        - type: list
+          items:
+            - '**Endless polling loops** without a maximum number of attempts or a time limit.'
+            - '**Summing many ints into an `int`.** Large totals (bytes, milliseconds) overflow silently; use `long`.'
+            - '**Assuming `Math.round` returns an int.** `Math.round(double)` returns a `long`.'
+            - '**Deeply nested if/else chains** for mapping values. A switch expression or a `Map` is easier to read and test.'
+            - '**Sorting the array you were given.** `Arrays.sort` changes it in place; copy first when the caller still needs the original order.'
+    exercises_intermediate:
+      blocks:
+        - type: exercise
+          prompt: 'Write `waitForJob(boolean[] checks, int maxAttempts)` that returns the attempt number (1-based) of the first `true` in `checks`, or throws IllegalStateException("job not done after N attempts") when none of the first maxAttempts checks is true. Use a loop with a limit.'
+          solution: |
+            ```java
+            public static int waitForJob(boolean[] checks, int maxAttempts) {
+                int limit = Math.min(maxAttempts, checks.length);
+                for (int attempt = 1; attempt <= limit; attempt++) {
+                    if (checks[attempt - 1]) {
+                        return attempt;
+                    }
+                    // a real wait would pause here, e.g. Thread.sleep(500)
+                }
+                throw new IllegalStateException("job not done after " + maxAttempts + " attempts");
+            }
+            ```
+            `waitForJob(new boolean[] {false, false, true}, 5)` returns 3; with `maxAttempts` 2 it throws.
+        - type: exercise
+          prompt: Rewrite `StatusCodes.isRetryable` as a switch expression that returns a boolean. Which version is easier to extend?
+          solution: |
+            ```java
+            public static boolean isRetryable(int status) {
+                return switch (status) {
+                    case 429, 502, 503, 504 -> true;
+                    default -> false;
+                };
+            }
+            ```
+            The switch version: adding a code means adding one label to a list, and the cases read like a table.
+        - type: exercise
+          prompt: Extend `ResultMatrix` with `failuresPerBrowser(boolean[][] results)` returning an int array with one failure count per row. Test it with the matrix from the lesson.
+          solution: |
+            ```java
+            public static int[] failuresPerBrowser(boolean[][] results) {
+                int[] counts = new int[results.length];
+                for (int b = 0; b < results.length; b++) {
+                    for (boolean passed : results[b]) {
+                        if (!passed) {
+                            counts[b]++;
+                        }
+                    }
+                }
+                return counts;
+            }
+            // assertArrayEquals(new int[] {0, 1, 1}, ResultMatrix.failuresPerBrowser(results));
+            ```
+    interview_questions:
+      blocks:
+        - type: qa
+          items:
+            - q: What happens when an int overflows in Java?
+              a: >-
+                It wraps around silently using two's-complement arithmetic — `Integer.MAX_VALUE + 1` equals
+                `Integer.MIN_VALUE`. No exception is thrown unless you use `Math.addExact`, `Math.multiplyExact` and
+                similar methods.
+            - q: What is short-circuit evaluation? Give a testing example.
+              a: >-
+                `&&` and `||` stop evaluating as soon as the result is known. `element != null && element.isDisplayed()`
+                never calls `isDisplayed()` on null. The non-short-circuit `&` and `|` always evaluate both sides.
+            - q: What is the difference between a switch statement and a switch expression?
+              a: >-
+                A statement performs actions and (with colon labels) falls through without `break`. An expression
+                produces a value, uses `->` or `yield`, never falls through, and must be exhaustive.
+            - q: Why should you not use double for money, and what do you use instead?
+              a: >-
+                Doubles are binary approximations, so 0.1 + 0.2 is not exactly 0.3 and rounding errors add up. Use whole
+                cents in a `long` or `BigDecimal` with an explicit scale and rounding mode.
+            - q: How do you compare two arrays in a JUnit test?
+              a: '`assertArrayEquals(expected, actual)`, which compares length and every element. For text output, `Arrays.toString(array)`.'

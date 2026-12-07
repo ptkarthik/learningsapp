@@ -1,0 +1,413 @@
+slug: jenkins-pipelines-for-testers
+title: Jenkins Pipelines for Testers
+summary: Run automated tests in Jenkins with a declarative Jenkinsfile — agents, stages, parameters, triggers, credentials, test reports, artifacts, parallel stages, failed versus unstable builds and workspace cleanup — using a pytest API suite.
+baseDifficulty: intermediate
+estMinutes: 55
+technologies: [ci-cd]
+techVersionNote: Jenkins 2.580.3 LTS with the Pipeline, Git, JUnit, Credentials Binding and Timestamper plugins; pytest 9.2, requests 2.34, ruff 0.17.
+provenance:
+  authorKind: ai
+  model: claude-opus-5-5
+  promptVersion: batch8-1
+prerequisites:
+  - { slug: ci-cd-for-testers, strength: required }
+  - { slug: github-actions-for-test-automation, strength: recommended }
+objectives:
+  beginner:
+    - Explain the parts of a declarative Jenkinsfile — agent, stages, steps and post.
+    - Create a Pipeline job that reads its Jenkinsfile from Git and runs a test suite.
+    - Pass credentials to tests safely and publish JUnit results and artifacts.
+  intermediate:
+    - Run stages in parallel and run stages only under conditions.
+    - Tell failed builds from unstable builds and decide which to use.
+    - Keep builds reproducible with workspace cleanup, timeouts and build retention.
+references:
+  - url: https://www.jenkins.io/doc/book/pipeline/syntax/
+    title: Pipeline Syntax
+    publisher: Jenkins
+    isOfficial: true
+  - url: https://www.jenkins.io/doc/book/pipeline/jenkinsfile/
+    title: Using a Jenkinsfile
+    publisher: Jenkins
+    isOfficial: true
+  - url: https://www.jenkins.io/doc/pipeline/steps/credentials-binding/
+    title: Credentials Binding plugin steps
+    publisher: Jenkins
+    isOfficial: true
+  - url: https://www.jenkins.io/doc/book/installing/docker/
+    title: Installing Jenkins with Docker
+    publisher: Jenkins
+    isOfficial: true
+  - url: https://plugins.jenkins.io/junit/
+    title: JUnit plugin
+    publisher: Jenkins
+    isOfficial: true
+
+levels:
+  beginner:
+    what_is:
+      blocks:
+        - type: paragraph
+          text: >-
+            **Jenkins** is an open-source automation server that many companies use for CI/CD. A **Pipeline** job
+            runs a **Jenkinsfile** — a file in the repository, written in a Groovy-based syntax, that describes the
+            build. In the **declarative** style a Jenkinsfile has a fixed shape: `pipeline { agent … stages { stage {
+            steps { … } } } post { … } }`. The **controller** schedules builds; **agents** (machines or containers)
+            run them in a folder called the **workspace**.
+    why_exists:
+      blocks:
+        - type: paragraph
+          text: >-
+            Many teams — especially in larger companies — run their builds in Jenkins rather than a hosted service,
+            often on their own machines inside the company network where the test environments live. As a tester you
+            will be asked to add test stages, read failed builds, and publish reports there. Keeping the pipeline in a
+            Jenkinsfile means it is versioned and reviewed with the code instead of being clicked together in the UI.
+    analogy:
+      blocks:
+        - type: paragraph
+          text: >-
+            A factory with a foreman and workers. The foreman (controller) keeps the list of jobs and hands each one to
+            a free worker (agent) with the right tools. The worker follows the instruction sheet (Jenkinsfile) station
+            by station (stages) at their own workbench (workspace), and at the end files a report (post actions) —
+            whether the work went well or not.
+    simple_explanation:
+      blocks:
+        - type: table
+          headers: [Part, Meaning]
+          rows:
+            - ['`agent any`', 'Run on any available agent; `agent { label ''linux'' }` picks agents with that label']
+            - ['`stages` / `stage(''Name'')`', 'The named phases shown in the build view, such as Install and API tests']
+            - ['`steps`', 'What a stage does: `sh` (shell on Linux/macOS), `bat` (Windows), `junit`, `archiveArtifacts` and other steps']
+            - ['`environment`', 'Environment variables for the whole pipeline or one stage']
+            - ['`parameters`', 'Inputs a person can set on **Build with Parameters**; read as `params.NAME` or `$NAME` in the shell']
+            - ['`triggers`', 'Start builds automatically, e.g. `cron(''H 2 * * 1-5'')`']
+            - ['`options`', 'Build settings: timeout, how many old builds to keep, no concurrent builds']
+            - ['`post`', 'Steps that run after the stages: `always`, `success`, `unstable`, `failure`, `cleanup` and more']
+        - type: paragraph
+          text: >-
+            The example runs the pytest API suite from the GitHub Actions lesson (`tests/`, `pytest.ini` and the
+            practice API `practice-api.mjs`). Only `requirements.txt` changes, adding ruff for the lint stage used
+            later.
+        - type: code
+          language: text
+          caption: requirements.txt
+          code: |
+            pytest==9.2.0
+            requests==2.34.2
+            ruff==0.17.6
+        - type: heading
+          text: A Jenkins to practise on
+        - type: paragraph
+          text: >-
+            The official `jenkins/jenkins` image contains only Jenkins and Java. This Dockerfile adds the tools the
+            pipeline uses (Python, Node.js, curl) and installs the plugins with `jenkins-plugin-cli`, so builds can
+            run on the controller itself — fine for learning, but in a real installation builds run on separate agents.
+        - type: code
+          language: dockerfile
+          caption: Dockerfile
+          code: |
+            FROM jenkins/jenkins:2.580.3-lts-jdk21
+
+            # Tools the test pipeline needs on the (built-in) agent
+            USER root
+            RUN apt-get update \
+             && apt-get install -y --no-install-recommends python3 python3-venv nodejs curl \
+             && rm -rf /var/lib/apt/lists/*
+            USER jenkins
+
+            COPY plugins.txt /usr/share/jenkins/ref/plugins.txt
+            RUN jenkins-plugin-cli --plugin-file /usr/share/jenkins/ref/plugins.txt
+        - type: code
+          language: text
+          caption: plugins.txt
+          code: |
+            workflow-aggregator
+            git
+            junit
+            credentials-binding
+            timestamper
+        - type: code
+          language: bash
+          caption: Start Jenkins
+          code: |
+            docker build -t jenkins-practice .
+            docker run -d --name jenkins -p 8080:8080 -v jenkins_home:/var/jenkins_home jenkins-practice
+            docker exec jenkins cat /var/jenkins_home/secrets/initialAdminPassword
+        - type: steps
+          items:
+            - title: Unlock
+              text: 'Open http://localhost:8080, paste the password the last command printed, install the suggested plugins (or none — the needed ones are already installed) and create an admin user. The `jenkins_home` volume keeps jobs and settings when the container is recreated.'
+            - title: Add the credential
+              text: '**Manage Jenkins → Credentials**, global domain, **Add Credentials**: kind **Username with password**, username `admin`, password `admin-pass`, ID `practice-api-admin`.'
+            - title: Create the job
+              text: '**New Item** → name `api-tests` → **Pipeline**. Under **Pipeline**, choose **Pipeline script from SCM**, **Git**, your repository URL (add a credential for a private repository), branch `*/main`, **Script Path** `Jenkinsfile`.'
+            - title: Build
+              text: 'Click **Build Now**. Jenkins learns the parameters during the first build; from then on the button is **Build with Parameters**.'
+    practical_implementation:
+      blocks:
+        - type: code
+          language: groovy
+          caption: Jenkinsfile
+          code: |
+            pipeline {
+                agent any // any machine (agent) that has python3, node and curl installed
+
+                options {
+                    timeout(time: 15, unit: 'MINUTES')
+                    buildDiscarder(logRotator(numToKeepStr: '30'))
+                    disableConcurrentBuilds()
+                    timestamps()
+                }
+
+                parameters {
+                    string(name: 'MARKER', defaultValue: '', description: 'pytest -m expression, for example: smoke')
+                }
+
+                triggers {
+                    cron('H 2 * * 1-5') // weekdays around 02:00; H spreads jobs across the hour
+                }
+
+                environment {
+                    API_BASE_URL = 'http://localhost:3333'
+                }
+
+                stages {
+                    stage('Install') {
+                        steps {
+                            sh 'python3 -m venv .venv'
+                            sh '.venv/bin/pip install -r requirements.txt'
+                        }
+                    }
+                    stage('API tests') {
+                        steps {
+                            withCredentials([usernamePassword(credentialsId: 'practice-api-admin',
+                                                              usernameVariable: 'ADMIN_USERNAME',
+                                                              passwordVariable: 'ADMIN_PASSWORD')]) {
+                                // Single quotes: the shell reads the variables, Groovy never sees the secret.
+                                sh '''
+                                    node practice-api.mjs > api.log 2>&1 &
+                                    curl -sf --retry 30 --retry-connrefused --retry-delay 1 "$API_BASE_URL/health"
+                                    .venv/bin/pytest -m "$MARKER" --junitxml=results/junit.xml
+                                '''
+                            }
+                        }
+                    }
+                }
+
+                post {
+                    always {
+                        junit testResults: 'results/*.xml', allowEmptyResults: true
+                        archiveArtifacts artifacts: 'results/**, api.log', allowEmptyArchive: true
+                    }
+                    cleanup {
+                        deleteDir() // empty the workspace, so old result files never reach the next build
+                    }
+                }
+            }
+        - type: list
+          items:
+            - '**`withCredentials`** puts the credential into environment variables only inside its block, and Jenkins replaces the values with `****` in the log.'
+            - '**Single quotes** around the `sh` script matter: the shell reads `$ADMIN_PASSWORD` at run time. With double quotes, Groovy would insert the secret into the command text, and Jenkins warns: *A secret was passed to "sh" using Groovy String interpolation, which is insecure.*'
+            - 'The API, the health check and pytest run in **one** `sh` step, so the background API runs exactly as long as the tests need it. Jenkins stops processes a build started when the build ends.'
+            - '`post { always { … } }` runs whether the stages passed or failed. `junit` shows the results in the build''s **Tests** view and keeps a trend across builds; `archiveArtifacts` keeps files for download.'
+            - '`H` in the cron expression lets Jenkins pick a fixed minute for this job, spreading jobs that share the same schedule.'
+            - 'With a failing test, pytest exits with code 1, the `sh` step fails, and the build is **FAILURE** — but `post` still records the results, so the Tests view shows which test failed.'
+    common_mistakes:
+      blocks:
+        - type: list
+          items:
+            - '**Defining the pipeline only in the job''s UI** ("Pipeline script") — nobody reviews changes and they are lost with the server.'
+            - '**Passwords in the Jenkinsfile or in parameters** instead of the credentials store.'
+            - '**Double-quoted `sh` strings with secrets** — Groovy interpolation puts the secret in the command.'
+            - '**Publishing results only on success** — then failed builds show no test report.'
+            - '**Running every build on the controller** in a real installation — builds should run on agents.'
+    exercises_beginner:
+      blocks:
+        - type: exercise
+          prompt: 'Add a choice parameter that lets the person starting the build pick the pytest marker: empty (all tests) or smoke.'
+          solution: "Replace the string parameter with `choice(name: 'MARKER', choices: ['', 'smoke'], description: 'Tests to run')`. The first choice is the default, so scheduled builds run every test. The shell step already reads `$MARKER`."
+        - type: exercise
+          prompt: 'A build fails at the pytest step and its Tests view is empty. The log shows the error "connection refused". What happened and where do you look?'
+          solution: 'The tests could not reach the API, so the problem happened before any test logic ran: the API did not start, crashed, or listens on another port. Open the archived `api.log` and check that the health check really passed; also check `API_BASE_URL`. An empty Tests view means no JUnit file was written — for example pytest stopped during collection — or the `junit` path is wrong.'
+    interview_questions:
+      blocks:
+        - type: qa
+          items:
+            - q: What is the difference between declarative and scripted pipelines?
+              a: >-
+                Both are written in a Jenkinsfile. Declarative pipelines have a fixed structure (`pipeline`, `agent`,
+                `stages`, `post`, `options`…), are validated before running and are easier to read; scripted
+                pipelines are plain Groovy in a `node { }` block and allow any logic. Declarative is the usual choice;
+                a `script { }` block allows small pieces of Groovy inside it.
+            - q: How do you use passwords or tokens in a Jenkins pipeline?
+              a: >-
+                Store them in the Jenkins credentials store and bind them with `withCredentials` (or `credentials()`
+                in `environment`). They exist only inside that block and are masked in the log. Use single-quoted
+                `sh` strings so the shell, not Groovy, expands them, and never echo or write them to files that get
+                archived.
+    topic_assessment:
+      blocks:
+        - type: qa
+          items:
+            - q: Which post condition runs no matter what the build result is?
+              a: '`always` — and `cleanup` runs after all other post conditions, also regardless of the result.'
+            - q: What does the `junit` step do?
+              a: 'It reads JUnit XML files, shows the results and trends in the build, and marks the build UNSTABLE if any test failed.'
+  intermediate:
+    internals:
+      blocks:
+        - type: heading
+          text: Failed or unstable?
+        - type: table
+          headers: [Result, Meaning, Typical cause]
+          rows:
+            - ['SUCCESS', 'Everything passed', '—']
+            - ['UNSTABLE', 'The build ran, but tests failed', '`junit` found failures, or the `unstable()` step was called']
+            - ['FAILURE', 'The pipeline itself broke', 'A step failed: install, lint, a script error, a timeout']
+            - ['ABORTED', 'Stopped before the end', 'Someone clicked stop, or a newer build replaced it']
+        - type: paragraph
+          text: >-
+            Many teams use UNSTABLE for "the product has a bug" and FAILURE for "the pipeline could not do its job".
+            To get that, the test step must not fail on its own: `sh(returnStatus: true, …)` returns the exit code
+            instead of failing, and the pipeline marks the build unstable. Both results should block a merge.
+        - type: code
+          language: groovy
+          caption: Jenkinsfile.release
+          code: |
+            pipeline {
+                agent any
+
+                options {
+                    timeout(time: 30, unit: 'MINUTES')
+                    disableConcurrentBuilds()
+                }
+
+                parameters {
+                    string(name: 'STAGING_API_URL', defaultValue: '', description: 'Smoke-test this URL after the checks (empty = skip)')
+                }
+
+                stages {
+                    stage('Install') {
+                        steps {
+                            sh 'python3 -m venv .venv && .venv/bin/pip install -r requirements.txt'
+                        }
+                    }
+                    stage('Checks') {
+                        parallel { // both run at the same time, in the same workspace
+                            stage('Lint') {
+                                steps {
+                                    sh '.venv/bin/ruff check tests'
+                                }
+                            }
+                            stage('API tests') {
+                                environment {
+                                    API_BASE_URL = 'http://localhost:3333'
+                                }
+                                steps {
+                                    withCredentials([usernamePassword(credentialsId: 'practice-api-admin',
+                                                                      usernameVariable: 'ADMIN_USERNAME',
+                                                                      passwordVariable: 'ADMIN_PASSWORD')]) {
+                                        script {
+                                            // returnStatus: a non-zero exit code does not fail the step
+                                            int status = sh(returnStatus: true, script: '''
+                                                node practice-api.mjs > api.log 2>&1 &
+                                                curl -sf --retry 30 --retry-connrefused --retry-delay 1 "$API_BASE_URL/health"
+                                                .venv/bin/pytest --junitxml=results/api.xml
+                                            ''')
+                                            if (status != 0) {
+                                                unstable("pytest exited with code ${status}")
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    stage('Smoke on staging') {
+                        when {
+                            expression { params.STAGING_API_URL?.trim() as boolean }
+                        }
+                        environment {
+                            API_BASE_URL = "${params.STAGING_API_URL}"
+                        }
+                        steps {
+                            sh '.venv/bin/pytest -m smoke --junitxml=results/smoke.xml'
+                        }
+                    }
+                }
+
+                post {
+                    always {
+                        junit testResults: 'results/*.xml', allowEmptyResults: true
+                        archiveArtifacts artifacts: 'results/**, api.log', allowEmptyArchive: true
+                    }
+                    unstable {
+                        echo 'Tests failed: open the Tests tab of this build.'
+                    }
+                    failure {
+                        echo 'A stage broke (install, lint or smoke): open the red stage to see why.'
+                    }
+                    cleanup {
+                        deleteDir() // empty the workspace, so old result files never reach the next build
+                    }
+                }
+            }
+        - type: list
+          items:
+            - '`parallel` runs Lint and API tests at the same time. They share the workspace, so they must not write the same files.'
+            - '`when { expression { … } }` skips the smoke stage unless a staging URL was given; the log says *Stage "Smoke on staging" skipped due to when conditional*. `params.STAGING_API_URL?.trim()` also handles the first build, before Jenkins knows the parameter.'
+            - '`deleteDir()` in `post { cleanup }` empties the workspace after every build. Without it, a `results/smoke.xml` from an earlier build stays in the workspace and `junit ''results/*.xml''` reports old results as new ones.'
+            - 'Results: a failing test makes this build UNSTABLE; a lint error or a failing smoke stage makes it FAILURE.'
+    practical_implementation:
+      blocks:
+        - type: table
+          headers: [Feature, Use]
+          rows:
+            - ['Multibranch Pipeline', 'One job per branch and pull request, found automatically; `when { branch ''main'' }` works only in this job type']
+            - ['`credentials(''id'')` in `environment`', 'For a username/password credential, `ADMIN = credentials(''id'')` sets `ADMIN` (user:password), `ADMIN_USR` and `ADMIN_PSW`']
+            - ['`stash` / `unstash`', 'Copy files between stages that run on different agents']
+            - ['`matrix`', 'Run the same stages for each combination of values, such as browser × operating system']
+            - ['`input`', 'Pause for a person to approve, for example before deploying; wrap it in a `timeout`']
+            - ['Shared libraries', 'Reuse pipeline code across many repositories']
+            - ['`agent { docker { image ''…'' } }`', 'Run a stage inside a container image with the right tools (needs the Docker Pipeline plugin and Docker on the agent)']
+    scenarios:
+      blocks:
+        - type: paragraph
+          text: >-
+            A Jenkins job reported 412 passed tests every night, although the suite had only 380. Someone had renamed a
+            test file months earlier: the old XML file was never deleted from the reused workspace, and `junit` read
+            both. A real regression in the renamed tests had been hidden behind the old, passing results. The tester
+            added `deleteDir()` in `post { cleanup }`, and the next build showed 380 tests with 3 failures.
+    common_mistakes:
+      blocks:
+        - type: list
+          items:
+            - '**`sh ''pytest || true''`** — the build is always green and failures are only visible if someone opens the report.'
+            - '**Reused workspaces with old result files** — clean the workspace or the results folder.'
+            - '**Parallel stages writing the same files or using the same port.**'
+            - '**No `timeout`** — a hung browser or API keeps an agent busy until someone notices.'
+            - '**Keeping every build forever** — use `buildDiscarder` so the controller''s disk does not fill up.'
+    exercises_intermediate:
+      blocks:
+        - type: exercise
+          prompt: 'Change Jenkinsfile.release so pull requests skip the smoke stage, while builds of main run it, using a Multibranch Pipeline.'
+          solution: "Use both conditions: `when { allOf { branch 'main'; expression { params.STAGING_API_URL?.trim() as boolean } } }`. In a Multibranch Pipeline, `branch 'main'` is true only for builds of the main branch; pull request builds have names such as PR-12."
+        - type: exercise
+          prompt: 'The UI tests take 40 minutes on one agent. You have four agents with the label "linux". How can Jenkins run them faster?'
+          solution: 'Use `parallel` with four stages, each with `agent { label ''linux'' }`, that run one part of the suite (for example pytest-xdist on each, or a shard of the test files, or Playwright `--shard=1/4` … `4/4`). Each stage needs its own checkout or `unstash` of the code, and its own results file, such as `results/ui-1.xml`, so `junit` can collect all of them at the end.'
+    interview_questions:
+      blocks:
+        - type: qa
+          items:
+            - q: What is the difference between an unstable and a failed build in Jenkins?
+              a: >-
+                FAILURE means a step failed and the pipeline stopped — the build or the pipeline itself broke.
+                UNSTABLE means the pipeline finished but quality checks did not pass, typically failed tests recorded by
+                `junit` or an explicit `unstable()` step. Separating them shows at a glance whether to look at the
+                product or at the pipeline.
+            - q: How do you make Jenkins builds reliable and fast?
+              a: >-
+                Run builds on agents with the needed tools (or in containers), keep the pipeline in a Jenkinsfile, clean
+                the workspace, set timeouts and build retention, run independent stages in parallel and split long
+                suites across agents, publish JUnit results and artifacts from `post { always }`, and keep secrets in
+                the credentials store.

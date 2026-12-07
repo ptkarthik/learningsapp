@@ -1,0 +1,827 @@
+slug: java-files-io-and-properties
+title: Files, CSV, Properties and Classpath Resources in Java
+summary: Read and write the files a test framework depends on — Path and Files, text and CSV files, .properties configuration with system-property and environment overrides, test data on the classpath, temporary folders and test artifacts — with explicit UTF-8 everywhere.
+baseDifficulty: beginner
+estMinutes: 55
+technologies: [java]
+techVersionNote: Run on JDK 21.0.3 with Maven 3.9.9 and JUnit 6.1.3 (release 21). Files.readString/writeString need Java 11+.
+provenance:
+  authorKind: ai
+  model: claude-opus-5-5
+  promptVersion: java-core-1
+prerequisites:
+  - { slug: java-exceptions, strength: required }
+  - { slug: java-collections, strength: required }
+  - { slug: test-environments-config-and-secrets, strength: recommended }
+objectives:
+  beginner:
+    - Build paths with Path.of and resolve, and read and write text files with Files.
+    - Read a simple CSV file into records and write a CSV report.
+    - Load a .properties file from the classpath and read typed values with defaults.
+    - Put test data in src/test/resources and use it from tests, including @CsvFileSource.
+  intermediate:
+    - Override file configuration with system properties and environment variables in a clear order.
+    - Stream large files and directory trees without leaking file handles.
+    - Explain why classpath resources must be read as streams, not Paths, and what the leading slash means.
+    - Manage test artifacts (screenshots, reports) and temporary files safely.
+references:
+  - url: https://dev.java/learn/java-io/
+    title: Java I/O API
+    publisher: Oracle (dev.java)
+    isOfficial: true
+  - url: https://docs.oracle.com/en/java/javase/21/docs/api/java.base/java/nio/file/Files.html
+    title: java.nio.file.Files (Java 21 API)
+    publisher: Oracle
+    isOfficial: true
+  - url: https://docs.oracle.com/en/java/javase/21/docs/api/java.base/java/util/Properties.html
+    title: java.util.Properties (Java 21 API)
+    publisher: Oracle
+    isOfficial: true
+  - url: https://docs.oracle.com/en/java/javase/21/docs/api/java.base/java/lang/Class.html#getResourceAsStream(java.lang.String)
+    title: Class.getResourceAsStream (Java 21 API)
+    publisher: Oracle
+    isOfficial: true
+  - url: https://docs.junit.org/current/user-guide/#writing-tests-parameterized-tests-sources-CsvFileSource
+    title: JUnit User Guide — @CsvFileSource
+    publisher: JUnit
+    isOfficial: true
+
+levels:
+  beginner:
+    what_is:
+      blocks:
+        - type: paragraph
+          text: >-
+            Java's modern file API lives in `java.nio.file`. A **Path** describes a location (`target/reports/run.csv`);
+            the **Files** class reads, writes, copies, lists and deletes. **Properties** files are simple `key=value`
+            text files used for configuration. **Classpath resources** are files under `src/main/resources` or
+            `src/test/resources` that Maven copies next to your compiled classes, so code can find them the same way on
+            every machine.
+        - type: code
+          language: text
+          caption: Where test files usually live
+          code: |
+            src/test/resources/config/test.properties     configuration defaults (no secrets)
+            src/test/resources/testdata/users.csv         data for data-driven tests
+            target/test-artifacts/                        screenshots, logs, generated reports (build output)
+    why_exists:
+      blocks:
+        - type: paragraph
+          text: >-
+            Real test frameworks read configuration (base URL, browser, timeouts), load test data (users, products,
+            payloads), and write evidence (screenshots, response dumps, CSV or HTML reports). Doing that with hard-coded
+            absolute paths like `C:\Users\me\data.csv` breaks on every other machine and on CI. Paths relative to the
+            project, classpath resources and configuration with overrides make the same suite run anywhere.
+    analogy:
+      blocks:
+        - type: paragraph
+          text: >-
+            A Path is an address on an envelope; Files is the postal service that actually delivers, picks up or returns
+            things. A properties file is the settings sheet taped inside a machine, and system properties are the
+            operator's switches that override the sheet for one run.
+    simple_explanation:
+      blocks:
+        - type: table
+          headers: [Task, Code]
+          rows:
+            - ['Build a path', '`Path report = Path.of("target", "reports", "run.csv");`']
+            - ['Child of a folder', '`dir.resolve("screenshot.png")`']
+            - ['Exists?', '`Files.exists(path)`, `Files.isDirectory(path)`']
+            - ['Create folders', '`Files.createDirectories(dir)` (no error if they exist)']
+            - ['Read all text', '`Files.readString(path, StandardCharsets.UTF_8)`']
+            - ['Read lines', '`Files.readAllLines(path, UTF_8)` (small files) or `Files.lines(path, UTF_8)` (stream, close it)']
+            - ['Write text', '`Files.writeString(path, text, UTF_8)` — creates or replaces']
+            - ['Append', '`Files.writeString(path, line, UTF_8, StandardOpenOption.CREATE, StandardOpenOption.APPEND)`']
+            - ['Copy / move / delete', '`Files.copy`, `Files.move`, `Files.deleteIfExists`']
+        - type: list
+          items:
+            - 'Relative paths are resolved against the **working directory**. With Maven that is the project folder, so `Path.of("target")` is the project''s target folder.'
+            - 'Always pass a charset (`StandardCharsets.UTF_8`). Without it, older APIs use the platform default and text with "é" or "€" can break between Windows and Linux.'
+            - 'Most `Files` methods throw the checked `IOException`; in tests, declare `throws IOException` on the test method.'
+            - 'A `.properties` file has one `key=value` per line; lines starting with `#` are comments. `Properties.load` reads it into a map of Strings.'
+    practical_implementation:
+      blocks:
+        - type: code
+          language: xml
+          caption: pom.xml
+          code: |
+            <?xml version="1.0" encoding="UTF-8"?>
+            <project xmlns="http://maven.apache.org/POM/4.0.0"
+                     xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+                     xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
+              <modelVersion>4.0.0</modelVersion>
+              <groupId>com.example</groupId>
+              <artifactId>java-files</artifactId>
+              <version>1.0-SNAPSHOT</version>
+
+              <properties>
+                <maven.compiler.release>21</maven.compiler.release>
+                <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
+              </properties>
+
+              <dependencies>
+                <dependency>
+                  <groupId>org.junit.jupiter</groupId>
+                  <artifactId>junit-jupiter</artifactId>
+                  <version>6.1.3</version>
+                  <scope>test</scope>
+                </dependency>
+              </dependencies>
+
+              <build>
+                <plugins>
+                  <plugin>
+                    <groupId>org.apache.maven.plugins</groupId>
+                    <artifactId>maven-compiler-plugin</artifactId>
+                    <version>3.16.0</version>
+                  </plugin>
+                  <plugin>
+                    <groupId>org.apache.maven.plugins</groupId>
+                    <artifactId>maven-surefire-plugin</artifactId>
+                    <version>3.6.1</version>
+                  </plugin>
+                </plugins>
+              </build>
+            </project>
+        - type: code
+          language: properties
+          caption: src/test/resources/config/test.properties
+          code: |
+            # Defaults for local runs. Never put real passwords here.
+            base.url=http://localhost:8080
+            browser=chrome
+            timeout.seconds=10
+            headless=true
+        - type: code
+          language: text
+          caption: src/test/resources/testdata/users.csv
+          code: |
+            username,email,role,active
+            alice,alice@example.com,admin,true
+            bob,bob@example.com,viewer,true
+            carol,carol@example.com,editor,false
+        - type: code
+          language: java
+          caption: src/main/java/com/example/io/UserRow.java
+          code: |
+            package com.example.io;
+
+            public record UserRow(String username, String email, String role, boolean active) {
+
+                /** Parses one CSV line without quotes or embedded commas. */
+                public static UserRow fromCsv(String line) {
+                    String[] cells = line.split(",", -1);   // -1 keeps empty trailing cells
+                    if (cells.length != 4) {
+                        throw new IllegalArgumentException("expected 4 cells but got " + cells.length + ": " + line);
+                    }
+                    return new UserRow(cells[0].strip(), cells[1].strip(), cells[2].strip(), Boolean.parseBoolean(cells[3].strip()));
+                }
+
+                public String toCsv() {
+                    return String.join(",", username, email, role, String.valueOf(active));
+                }
+            }
+        - type: code
+          language: java
+          caption: src/main/java/com/example/io/CsvFiles.java
+          code: |
+            package com.example.io;
+
+            import java.io.IOException;
+            import java.io.InputStream;
+            import java.io.UncheckedIOException;
+            import java.nio.charset.StandardCharsets;
+            import java.nio.file.Files;
+            import java.nio.file.Path;
+            import java.util.ArrayList;
+            import java.util.List;
+
+            public final class CsvFiles {
+
+                private CsvFiles() {
+                }
+
+                /** Reads users from a file on disk (first line is the header). */
+                public static List<UserRow> readUsers(Path file) throws IOException {
+                    List<String> lines = Files.readAllLines(file, StandardCharsets.UTF_8);
+                    return parse(lines);
+                }
+
+                /** Reads users from the classpath, e.g. "/testdata/users.csv" in src/test/resources. */
+                public static List<UserRow> readUsersFromClasspath(String resource) {
+                    try (InputStream in = CsvFiles.class.getResourceAsStream(resource)) {
+                        if (in == null) {
+                            throw new IllegalArgumentException("resource not found on classpath: " + resource);
+                        }
+                        String text = new String(in.readAllBytes(), StandardCharsets.UTF_8);
+                        return parse(text.lines().toList());
+                    } catch (IOException e) {
+                        throw new UncheckedIOException("could not read " + resource, e);
+                    }
+                }
+
+                public static void writeUsers(Path file, List<UserRow> users) throws IOException {
+                    List<String> lines = new ArrayList<>();
+                    lines.add("username,email,role,active");
+                    for (UserRow user : users) {
+                        lines.add(user.toCsv());
+                    }
+                    Files.createDirectories(file.toAbsolutePath().getParent());
+                    Files.write(file, lines, StandardCharsets.UTF_8);
+                }
+
+                private static List<UserRow> parse(List<String> lines) {
+                    return lines.stream()
+                        .skip(1)                          // header
+                        .filter(line -> !line.isBlank())
+                        .map(UserRow::fromCsv)
+                        .toList();
+                }
+            }
+        - type: code
+          language: java
+          caption: src/main/java/com/example/io/ConfigFile.java
+          code: |
+            package com.example.io;
+
+            import java.io.IOException;
+            import java.io.InputStream;
+            import java.io.InputStreamReader;
+            import java.io.Reader;
+            import java.io.UncheckedIOException;
+            import java.nio.charset.StandardCharsets;
+            import java.util.Properties;
+
+            /** Loads a .properties file from the classpath and offers typed getters. */
+            public class ConfigFile {
+
+                private final Properties properties = new Properties();
+
+                public ConfigFile(String resource) {
+                    try (InputStream in = ConfigFile.class.getResourceAsStream(resource)) {
+                        if (in == null) {
+                            throw new IllegalArgumentException("config not found on classpath: " + resource);
+                        }
+                        try (Reader reader = new InputStreamReader(in, StandardCharsets.UTF_8)) {
+                            properties.load(reader);
+                        }
+                    } catch (IOException e) {
+                        throw new UncheckedIOException(e);
+                    }
+                }
+
+                public String get(String key) {
+                    String value = properties.getProperty(key);
+                    if (value == null) {
+                        throw new IllegalStateException("missing config key: " + key);
+                    }
+                    return value.strip();
+                }
+
+                public String get(String key, String defaultValue) {
+                    return properties.getProperty(key, defaultValue).strip();
+                }
+
+                public int getInt(String key) {
+                    return Integer.parseInt(get(key));
+                }
+
+                public boolean getBoolean(String key) {
+                    return Boolean.parseBoolean(get(key));
+                }
+            }
+        - type: code
+          language: java
+          caption: src/test/java/com/example/io/FilesBasicsTest.java
+          code: |
+            package com.example.io;
+
+            import static org.junit.jupiter.api.Assertions.assertEquals;
+            import static org.junit.jupiter.api.Assertions.assertFalse;
+            import static org.junit.jupiter.api.Assertions.assertThrows;
+            import static org.junit.jupiter.api.Assertions.assertTrue;
+
+            import java.io.IOException;
+            import java.nio.charset.StandardCharsets;
+            import java.nio.file.Files;
+            import java.nio.file.Path;
+            import java.nio.file.StandardOpenOption;
+            import java.util.List;
+            import org.junit.jupiter.api.Test;
+            import org.junit.jupiter.api.io.TempDir;
+            import org.junit.jupiter.params.ParameterizedTest;
+            import org.junit.jupiter.params.provider.CsvFileSource;
+
+            class FilesBasicsTest {
+
+                @TempDir
+                Path tempDir;   // a fresh folder for every test, deleted afterwards
+
+                @Test
+                void pathsAreBuiltNotConcatenated() {
+                    Path report = Path.of("target", "reports", "run.csv");
+                    assertEquals("run.csv", report.getFileName().toString());
+                    assertEquals(Path.of("target", "reports"), report.getParent());
+                    assertEquals(Path.of("target", "reports", "screenshots", "login.png"),
+                        report.getParent().resolve("screenshots").resolve("login.png"));
+                    assertEquals(Path.of("target", "a.txt"), Path.of("target", "logs", "..", "a.txt").normalize());
+                }
+
+                @Test
+                void writeReadAndAppendText() throws IOException {
+                    Path log = tempDir.resolve("run.log");
+                    Files.writeString(log, "start ✓\n", StandardCharsets.UTF_8);
+                    Files.writeString(log, "price €42\n", StandardCharsets.UTF_8, StandardOpenOption.APPEND);
+
+                    assertEquals("start ✓\nprice €42\n", Files.readString(log, StandardCharsets.UTF_8));
+                    assertEquals(List.of("start ✓", "price €42"), Files.readAllLines(log, StandardCharsets.UTF_8));
+                }
+
+                @Test
+                void createCopyMoveDelete() throws IOException {
+                    Path shots = Files.createDirectories(tempDir.resolve("artifacts/screenshots"));
+                    Path original = Files.writeString(shots.resolve("login.txt"), "fake image");
+                    Path copy = Files.copy(original, shots.resolve("login-copy.txt"));
+                    Path moved = Files.move(copy, tempDir.resolve("kept.txt"));
+
+                    assertTrue(Files.exists(moved));
+                    assertFalse(Files.exists(copy));
+                    assertTrue(Files.deleteIfExists(original));
+                    assertFalse(Files.deleteIfExists(original));   // already gone: no exception
+                }
+
+                @Test
+                void readCsvFromTheClasspath() {
+                    List<UserRow> users = CsvFiles.readUsersFromClasspath("/testdata/users.csv");
+                    assertEquals(3, users.size());
+                    assertEquals(new UserRow("alice", "alice@example.com", "admin", true), users.get(0));
+                    assertEquals(List.of("alice", "bob"),
+                        users.stream().filter(UserRow::active).map(UserRow::username).toList());
+                }
+
+                @Test
+                void writeAndReadBackACsvReport() throws IOException {
+                    Path file = tempDir.resolve("out/users.csv");
+                    List<UserRow> users = List.of(new UserRow("dave", "dave@example.com", "viewer", false));
+                    CsvFiles.writeUsers(file, users);
+
+                    assertEquals("username,email,role,active\ndave,dave@example.com,viewer,false\n",
+                        Files.readString(file).replace("\r\n", "\n"));
+                    assertEquals(users, CsvFiles.readUsers(file));
+                }
+
+                @Test
+                void missingResourcesFailClearly() {
+                    IllegalArgumentException error = assertThrows(IllegalArgumentException.class,
+                        () -> CsvFiles.readUsersFromClasspath("/testdata/missing.csv"));
+                    assertEquals("resource not found on classpath: /testdata/missing.csv", error.getMessage());
+                }
+
+                @Test
+                void propertiesFromTheClasspath() {
+                    ConfigFile config = new ConfigFile("/config/test.properties");
+                    assertEquals("http://localhost:8080", config.get("base.url"));
+                    assertEquals(10, config.getInt("timeout.seconds"));
+                    assertTrue(config.getBoolean("headless"));
+                    assertEquals("en", config.get("locale", "en"));
+                    assertThrows(IllegalStateException.class, () -> config.get("db.password"));
+                }
+
+                @ParameterizedTest(name = "{0} has role {2}")
+                @CsvFileSource(resources = "/testdata/users.csv", numLinesToSkip = 1)
+                void dataDrivenFromCsvFile(String username, String email, String role, boolean active) {
+                    assertTrue(email.startsWith(username + "@"), email);
+                    assertFalse(role.isBlank());
+                }
+            }
+        - type: code
+          language: text
+          caption: mvn test (summary)
+          code: |
+            [INFO] Tests run: 10, Failures: 0, Errors: 0, Skipped: 0 -- in com.example.io.FilesBasicsTest
+            [INFO] BUILD SUCCESS
+        - type: list
+          items:
+            - '`@TempDir Path tempDir` gives every test an empty folder that JUnit deletes afterwards — tests never collide on file names.'
+            - '`getResourceAsStream("/testdata/users.csv")` — the leading `/` means "from the root of the classpath", which is `src/test/resources` in a test run.'
+            - '`@CsvFileSource` reads the same CSV file and runs the test once per data row (3 rows → 3 tests, plus 7 normal tests = 10).'
+            - '`Files.write(file, lines, UTF_8)` writes the platform line separator after each line — `\r\n` on Windows — so the test normalises before comparing.'
+    common_mistakes:
+      blocks:
+        - type: list
+          items:
+            - '**Absolute paths in tests** (`C:\\data\\users.csv`). Use classpath resources or paths relative to the project.'
+            - '**Building paths with `+ "/" +`.** Use `Path.of(...)` and `resolve` — they use the right separator.'
+            - '**Reading with the default charset.** Pass `StandardCharsets.UTF_8` everywhere, including `InputStreamReader`.'
+            - '**Not closing streams** from `Files.lines`, `Files.list` or `getResourceAsStream`. Use try-with-resources.'
+            - '**Parsing real CSV with `split(",")`.** Quoted fields such as `"Smith, John"` break it. For anything beyond simple data, use a CSV library (for example Apache Commons CSV or OpenCSV).'
+            - '**Secrets in properties files committed to Git.** Read them from environment variables or a secret store.'
+            - '**Writing test output into `src/`.** Generated files belong in `target/` (or a temp folder) so they are cleaned and never committed.'
+    exercises_beginner:
+      blocks:
+        - type: exercise
+          prompt: Write a method `saveResponse(String testName, String body)` that saves an API response body to target/test-artifacts/<testName>.json (creating the folders) and returns the path.
+          solution: |
+            ```java
+            public static Path saveResponse(String testName, String body) throws IOException {
+                Path dir = Files.createDirectories(Path.of("target", "test-artifacts"));
+                Path file = dir.resolve(testName + ".json");
+                return Files.writeString(file, body, StandardCharsets.UTF_8);
+            }
+            ```
+            In a CI job, archive `target/test-artifacts/**` so the files can be downloaded after a failure.
+        - type: exercise
+          prompt: Add products.csv (sku,name,priceCents) to src/test/resources/testdata with three rows, and write a @CsvFileSource test that checks every price is greater than zero.
+          solution: |
+            ```text
+            sku,name,priceCents
+            SKU-1,Mug,999
+            SKU-2,T-shirt,1999
+            SKU-3,Sticker,150
+            ```
+            ```java
+            @ParameterizedTest(name = "{0} costs {2} cents")
+            @CsvFileSource(resources = "/testdata/products.csv", numLinesToSkip = 1)
+            void pricesArePositive(String sku, String name, int priceCents) {
+                assertTrue(priceCents > 0, sku + " has price " + priceCents);
+            }
+            ```
+        - type: exercise
+          prompt: 'Why does `new ConfigFile("config/test.properties")` (without the leading slash) fail in the example, while "/config/test.properties" works?'
+          solution: >-
+            `Class.getResourceAsStream` resolves a name **without** a leading slash relative to the class's package —
+            here `com/example/io/config/test.properties`, which does not exist. With the slash, the name is absolute
+            from the classpath root. (`ClassLoader.getResourceAsStream` is different again: it always starts from the
+            root and must not have a leading slash.)
+    interview_questions:
+      blocks:
+        - type: qa
+          items:
+            - q: How do you read test data in a Java framework so it works on every machine?
+              a: >-
+                Put it in `src/test/resources` and read it from the classpath with `getResourceAsStream` (or JUnit's
+                `@CsvFileSource(resources = ...)`). Maven copies resources to `target/test-classes`, so the path is the
+                same locally and on CI.
+            - q: What is the difference between Files.readAllLines and Files.lines?
+              a: >-
+                `readAllLines` loads the whole file into a List — simple, fine for small files. `lines` returns a lazy
+                Stream that reads as you go — better for large files — and must be closed, ideally with
+                try-with-resources.
+            - q: How do you manage configuration for different environments?
+              a: >-
+                Defaults in a properties (or YAML) file per environment on the classpath, overridden by system properties
+                (`-Dbase.url=...`) and environment variables in CI, with secrets only in environment variables or a vault.
+                A single config class applies the precedence and fails fast on missing required keys.
+            - q: Why specify a charset when reading files?
+              a: >-
+                Without it some APIs use the platform default charset, which differed between Windows and Linux before
+                Java 18 (JEP 400 made UTF-8 the default). Explicit UTF-8 makes behaviour identical everywhere and
+                documents the intent.
+    topic_assessment:
+      blocks:
+        - type: qa
+          items:
+            - q: Which annotation gives a JUnit test a temporary folder?
+              a: '`@TempDir` on a `Path` field or parameter.'
+            - q: Where does Maven put files from src/test/resources during a test run?
+              a: In `target/test-classes`, which is on the test classpath.
+            - q: What does `Files.createDirectories` do if the folder already exists?
+              a: Nothing — it returns the path without an error (unlike `createDirectory`).
+  intermediate:
+    internals:
+      blocks:
+        - type: heading
+          text: Configuration precedence
+        - type: paragraph
+          text: >-
+            A common, predictable order is: **system property** (`mvn test -Dbase.url=...`) beats **environment
+            variable** (`BASE_URL`, set by CI) beats **properties file** beats **default in code**. Environment variable
+            names cannot contain dots in most shells, so map `base.url` to `BASE_URL`. Make the environment an injectable
+            `Map` instead of calling `System.getenv()` directly — then tests can check the precedence without changing the
+            real environment.
+        - type: heading
+          text: Classpath resources are not always files
+        - type: paragraph
+          text: >-
+            When tests run from Maven, resources sit in `target/test-classes` as real files. When a framework is
+            packaged as a JAR and used by another project, its resources are entries **inside the JAR**:
+            `Path.of(getResource(...).toURI())` then fails because there is no file. Reading through
+            `getResourceAsStream` works in both cases — make it your default.
+        - type: heading
+          text: Large files and directory trees
+        - type: list
+          items:
+            - '`Files.lines`, `Files.list`, `Files.walk` and `Files.newBufferedReader` keep the file or directory open until closed — always use try-with-resources.'
+            - '`Files.newBufferedWriter(path, UTF_8)` writes large outputs efficiently, line by line.'
+            - '`Files.walk(dir)` visits a whole tree; combined with `sorted(Comparator.reverseOrder())` it lets you delete files before their folders.'
+            - '`Files.move(tmp, target, ATOMIC_MOVE)` replaces a file in one step, so readers never see a half-written report (supported on most local file systems).'
+    practical_implementation:
+      blocks:
+        - type: code
+          language: java
+          caption: src/main/java/com/example/io/TestSettings.java
+          code: |
+            package com.example.io;
+
+            import java.util.Locale;
+            import java.util.Map;
+            import java.util.Optional;
+            import java.util.Properties;
+
+            /** Resolves settings: system property > environment variable > properties file > default. */
+            public class TestSettings {
+
+                private final Properties systemProperties;
+                private final Map<String, String> environment;
+                private final ConfigFile file;
+
+                public TestSettings(Properties systemProperties, Map<String, String> environment, ConfigFile file) {
+                    this.systemProperties = systemProperties;
+                    this.environment = environment;
+                    this.file = file;
+                }
+
+                /** The real thing, for use in tests. */
+                public static TestSettings load() {
+                    return new TestSettings(System.getProperties(), System.getenv(), new ConfigFile("/config/test.properties"));
+                }
+
+                public String get(String key, String defaultValue) {
+                    return Optional.ofNullable(systemProperties.getProperty(key))
+                        .or(() -> Optional.ofNullable(environment.get(toEnvName(key))))
+                        .orElseGet(() -> file.get(key, defaultValue));
+                }
+
+                public String source(String key) {
+                    if (systemProperties.getProperty(key) != null) {
+                        return "system property";
+                    }
+                    if (environment.get(toEnvName(key)) != null) {
+                        return "environment variable " + toEnvName(key);
+                    }
+                    return "file or default";
+                }
+
+                static String toEnvName(String key) {
+                    return key.replace('.', '_').toUpperCase(Locale.ROOT);   // base.url -> BASE_URL
+                }
+            }
+        - type: code
+          language: java
+          caption: src/main/java/com/example/io/Artifacts.java
+          code: |
+            package com.example.io;
+
+            import java.io.BufferedWriter;
+            import java.io.IOException;
+            import java.nio.charset.StandardCharsets;
+            import java.nio.file.Files;
+            import java.nio.file.Path;
+            import java.nio.file.StandardCopyOption;
+            import java.util.Comparator;
+            import java.util.List;
+            import java.util.stream.Stream;
+
+            /** Helpers for files a test run produces. */
+            public final class Artifacts {
+
+                private Artifacts() {
+                }
+
+                /** Counts lines that contain the text, without loading the whole file. */
+                public static long countLinesContaining(Path log, String text) throws IOException {
+                    try (Stream<String> lines = Files.lines(log, StandardCharsets.UTF_8)) {
+                        return lines.filter(line -> line.contains(text)).count();
+                    }
+                }
+
+                /** All files with the extension under a folder, relative and sorted for stable output. */
+                public static List<String> filesWithExtension(Path root, String extension) throws IOException {
+                    try (Stream<Path> paths = Files.walk(root)) {
+                        return paths.filter(Files::isRegularFile)
+                            .filter(p -> p.getFileName().toString().endsWith(extension))
+                            .map(p -> root.relativize(p).toString().replace('\\', '/'))
+                            .sorted()
+                            .toList();
+                    }
+                }
+
+                /** Writes the report to a temporary file first, then moves it into place in one step. */
+                public static void writeReportAtomically(Path target, List<String> lines) throws IOException {
+                    Files.createDirectories(target.toAbsolutePath().getParent());
+                    Path tmp = Files.createTempFile(target.toAbsolutePath().getParent(), "report", ".tmp");
+                    try (BufferedWriter writer = Files.newBufferedWriter(tmp, StandardCharsets.UTF_8)) {
+                        for (String line : lines) {
+                            writer.write(line);
+                            writer.newLine();
+                        }
+                    }
+                    Files.move(tmp, target, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+                }
+
+                /** Deletes a folder and everything in it (deepest entries first). */
+                public static void deleteTree(Path root) throws IOException {
+                    if (!Files.exists(root)) {
+                        return;
+                    }
+                    try (Stream<Path> paths = Files.walk(root)) {
+                        for (Path p : paths.sorted(Comparator.reverseOrder()).toList()) {
+                            Files.delete(p);
+                        }
+                    }
+                }
+            }
+        - type: code
+          language: java
+          caption: src/test/java/com/example/io/FilesIntermediateTest.java
+          code: |
+            package com.example.io;
+
+            import static org.junit.jupiter.api.Assertions.assertEquals;
+            import static org.junit.jupiter.api.Assertions.assertFalse;
+            import static org.junit.jupiter.api.Assertions.assertNotNull;
+            import static org.junit.jupiter.api.Assertions.assertNull;
+
+            import java.io.IOException;
+            import java.nio.charset.StandardCharsets;
+            import java.nio.file.Files;
+            import java.nio.file.Path;
+            import java.util.List;
+            import java.util.Map;
+            import java.util.Properties;
+            import org.junit.jupiter.api.Test;
+            import org.junit.jupiter.api.io.TempDir;
+
+            class FilesIntermediateTest {
+
+                private final ConfigFile file = new ConfigFile("/config/test.properties");
+
+                @Test
+                void precedenceSystemPropertyThenEnvironmentThenFile() {
+                    Properties sys = new Properties();
+                    Map<String, String> env = Map.of("BASE_URL", "https://ci.example.com", "BROWSER", "firefox");
+                    sys.setProperty("browser", "edge");
+
+                    TestSettings settings = new TestSettings(sys, env, file);
+
+                    assertEquals("edge", settings.get("browser", "chrome"));                       // system property wins
+                    assertEquals("https://ci.example.com", settings.get("base.url", "none"));       // then environment
+                    assertEquals("10", settings.get("timeout.seconds", "30"));                      // then file
+                    assertEquals("en", settings.get("locale", "en"));                               // then default
+                    assertEquals("environment variable BASE_URL", settings.source("base.url"));
+                }
+
+                @Test
+                void realSystemPropertiesWork() {
+                    System.setProperty("timeout.seconds", "45");
+                    try {
+                        assertEquals("45", TestSettings.load().get("timeout.seconds", "30"));
+                    } finally {
+                        System.clearProperty("timeout.seconds");   // do not leak into other tests
+                    }
+                }
+
+                @Test
+                void resourcesAreFoundRelativeToClassOrRoot() {
+                    assertNotNull(FilesIntermediateTest.class.getResource("/config/test.properties"));
+                    assertNull(FilesIntermediateTest.class.getResource("config/test.properties"));   // looks in com/example/io/
+                    assertNotNull(FilesIntermediateTest.class.getClassLoader().getResource("config/test.properties"));
+                }
+
+                @Test
+                void streamLargeFilesAndWalkTrees(@TempDir Path dir) throws IOException {
+                    Path log = dir.resolve("app.log");
+                    Files.write(log, List.of("INFO start", "ERROR payment", "INFO retry", "ERROR timeout"), StandardCharsets.UTF_8);
+                    assertEquals(2, Artifacts.countLinesContaining(log, "ERROR"));
+
+                    Files.createDirectories(dir.resolve("shots/chrome"));
+                    Files.writeString(dir.resolve("shots/chrome/login.png"), "x");
+                    Files.writeString(dir.resolve("shots/cart.png"), "x");
+                    Files.writeString(dir.resolve("shots/notes.txt"), "x");
+                    assertEquals(List.of("cart.png", "chrome/login.png"), Artifacts.filesWithExtension(dir.resolve("shots"), ".png"));
+
+                    Artifacts.deleteTree(dir.resolve("shots"));
+                    assertFalse(Files.exists(dir.resolve("shots")));
+                }
+
+                @Test
+                void atomicReportWrite(@TempDir Path dir) throws IOException {
+                    Path report = dir.resolve("reports/summary.txt");
+                    Artifacts.writeReportAtomically(report, List.of("passed=40", "failed=2"));
+                    Artifacts.writeReportAtomically(report, List.of("passed=41", "failed=1"));   // replaces it
+                    assertEquals(List.of("passed=41", "failed=1"), Files.readAllLines(report, StandardCharsets.UTF_8));
+                    try (var files = Files.list(dir.resolve("reports"))) {
+                        assertEquals(1, files.count());   // no leftover .tmp files
+                    }
+                }
+            }
+        - type: code
+          language: text
+          caption: mvn test (summary)
+          code: |
+            [INFO] Tests run: 10, Failures: 0, Errors: 0, Skipped: 0 -- in com.example.io.FilesBasicsTest
+            [INFO] Tests run: 5, Failures: 0, Errors: 0, Skipped: 0 -- in com.example.io.FilesIntermediateTest
+            [INFO] Tests run: 15, Failures: 0, Errors: 0, Skipped: 0
+            [INFO] BUILD SUCCESS
+        - type: callout
+          tone: warning
+          text: >-
+            `System.setProperty` changes global state for the whole JVM. The test restores it in `finally`, but if tests
+            run in parallel another test could see the value in between. Prefer the injectable constructor (first test)
+            for checking configuration logic.
+    scenarios:
+      blocks:
+        - type: paragraph
+          text: >-
+            **Works on my machine.** A suite loaded data with `new File("src/test/resources/users.csv")`. It worked from
+            the project folder but failed in the IDE when the run configuration used a different working directory, and
+            failed completely when the framework was shared as a JAR. Switching to `getResourceAsStream("/testdata/users.csv")`
+            fixed both.
+        - type: paragraph
+          text: >-
+            **"Too many open files".** A long nightly suite crashed on a Linux agent after a few thousand tests. A helper
+            used `Files.lines(path).count()` without closing the stream, leaking one file handle per call.
+            Try-with-resources fixed it.
+        - type: paragraph
+          text: >-
+            **Same tests, three environments.** One properties file per environment (`local.properties`,
+            `staging.properties`) on the classpath, chosen with `-Denv=staging`, with CI injecting `BASE_URL` and
+            secrets as environment variables. Developers changed nothing to run locally, and CI could point the suite at
+            a preview deployment with one variable.
+    common_mistakes:
+      blocks:
+        - type: list
+          items:
+            - '**`Path.of(resourceUrl.toURI())` for classpath resources** — breaks when resources are inside a JAR.'
+            - '**Leaking `Files.walk`/`Files.list` streams.** They hold directory handles open.'
+            - '**Tests that depend on files left by other tests.** Use `@TempDir` or create the files in the test.'
+            - '**Silent fallbacks to defaults** for required settings, such as running against localhost because `BASE_URL` was misspelt. Fail fast and log where each value came from.'
+            - '**Writing reports in place** while another process reads them. Write to a temp file and move it.'
+    exercises_intermediate:
+      blocks:
+        - type: exercise
+          prompt: 'Extend TestSettings with `int getInt(String key, int defaultValue)` that fails with a message naming the key and the source when the value is not a number (e.g. "timeout.seconds from system property is not a number: ''abc''").'
+          solution: |
+            ```java
+            public int getInt(String key, int defaultValue) {
+                String value = get(key, String.valueOf(defaultValue));
+                try {
+                    return Integer.parseInt(value.strip());
+                } catch (NumberFormatException e) {
+                    throw new IllegalArgumentException(
+                        key + " from " + source(key) + " is not a number: '" + value + "'", e);
+                }
+            }
+            ```
+        - type: exercise
+          prompt: Write `cleanOldArtifacts(Path dir, Duration maxAge)` that deletes regular files older than maxAge under dir, and returns how many were deleted. Use Files.walk and Files.getLastModifiedTime.
+          solution: |
+            ```java
+            public static int cleanOldArtifacts(Path dir, Duration maxAge) throws IOException {
+                Instant limit = Instant.now().minus(maxAge);
+                List<Path> old;
+                try (Stream<Path> paths = Files.walk(dir)) {
+                    old = paths.filter(Files::isRegularFile)
+                        .filter(p -> {
+                            try {
+                                return Files.getLastModifiedTime(p).toInstant().isBefore(limit);
+                            } catch (IOException e) {
+                                throw new UncheckedIOException(e);
+                            }
+                        })
+                        .toList();
+                }
+                for (Path p : old) {
+                    Files.deleteIfExists(p);
+                }
+                return old.size();
+            }
+            ```
+            Lambdas cannot throw checked exceptions, so `IOException` is wrapped in `UncheckedIOException` inside the filter.
+        - type: exercise
+          prompt: Your framework is used as a JAR dependency by another team, and loading "/testdata/users.csv" with Path.of(getResource(...).toURI()) throws FileSystemNotFoundException. Explain and fix.
+          solution: >-
+            Inside a JAR the resource URL has the form `jar:file:/...!/testdata/users.csv`; there is no plain file and
+            the default file system cannot open it. Read it with `getResourceAsStream` (as `CsvFiles.readUsersFromClasspath`
+            does) — streams work for both folders and JARs.
+    interview_questions:
+      blocks:
+        - type: qa
+          items:
+            - q: What is the difference between Class.getResourceAsStream and ClassLoader.getResourceAsStream?
+              a: >-
+                `Class.getResourceAsStream("x")` resolves relative to the class's package unless the name starts with `/`.
+                `ClassLoader.getResourceAsStream("x")` always resolves from the classpath root and the name must not start
+                with `/`.
+            - q: How do you make configuration overridable in CI without changing files?
+              a: >-
+                Resolve each key in a fixed order — system property, environment variable, file, default — in one config
+                class, so CI can pass `-Dkey=value` or set environment variables. Log the source of important values.
+            - q: How do you avoid leaking file handles?
+              a: >-
+                Close everything that opens a file or directory — streams from Files.lines/list/walk, readers, writers,
+                input streams — with try-with-resources.
+            - q: Where should a test framework write screenshots and logs?
+              a: >-
+                Under the build output folder (for example `target/test-artifacts`), with unique names per test (and per
+                thread in parallel runs), and the CI job archives that folder. Never into `src/`.

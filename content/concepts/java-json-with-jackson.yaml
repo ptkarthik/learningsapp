@@ -1,0 +1,676 @@
+slug: java-json-with-jackson
+title: JSON in Java with Jackson
+summary: Read, write and compare JSON in Java test code with Jackson — ObjectMapper and JsonMapper, mapping to records and POJOs, lists with TypeReference, the JsonNode tree, annotations, strict deserialisation for contract checks, building payloads and comparing responses while ignoring volatile fields.
+baseDifficulty: intermediate
+estMinutes: 55
+technologies: [java, api-testing]
+techVersionNote: Run on JDK 21.0.3 with Maven 3.9.9, Jackson 3.3.0 (tools.jackson, annotations 2.23) and JUnit 6.1.3. Jackson 3 needs Java 17+; the 2.x line uses the com.fasterxml.jackson packages.
+provenance:
+  authorKind: ai
+  model: claude-opus-5-5
+  promptVersion: java-core-1
+prerequisites:
+  - { slug: java-files-io-and-properties, strength: required }
+  - { slug: java-enums-records-and-modern-features, strength: recommended }
+  - { slug: api-testing-fundamentals, strength: recommended }
+objectives:
+  beginner:
+    - Serialise Java records to JSON and deserialise JSON into records and lists with ObjectMapper.
+    - Navigate a JSON document with JsonNode — get, path and JSON Pointer.
+    - Map JSON names that differ from Java names with @JsonProperty and leave out nulls with @JsonInclude.
+    - Load JSON test data from the classpath.
+  intermediate:
+    - Configure a strict mapper that fails on unknown properties for contract-style checks.
+    - Compare JSON documents ignoring key order and volatile fields such as IDs and timestamps.
+    - Build and modify payloads with ObjectNode for negative tests.
+    - Explain the main differences between Jackson 2 and Jackson 3 that affect test code.
+references:
+  - url: https://github.com/FasterXML/jackson
+    title: Jackson project home
+    publisher: FasterXML
+    isOfficial: true
+  - url: https://github.com/FasterXML/jackson-databind
+    title: jackson-databind README
+    publisher: FasterXML
+    isOfficial: true
+  - url: https://github.com/FasterXML/jackson/blob/main/jackson3/MIGRATING_TO_JACKSON_3.md
+    title: Migrating to Jackson 3
+    publisher: FasterXML
+    isOfficial: true
+  - url: https://github.com/FasterXML/jackson-annotations/wiki/Jackson-Annotations
+    title: Jackson Annotations
+    publisher: FasterXML
+    isOfficial: true
+  - url: https://www.rfc-editor.org/rfc/rfc6901
+    title: RFC 6901 — JSON Pointer
+    publisher: IETF
+    isOfficial: true
+
+levels:
+  beginner:
+    what_is:
+      blocks:
+        - type: paragraph
+          text: >-
+            **Jackson** is the most widely used JSON library for Java. Its central class, `ObjectMapper` (in Jackson 3
+            usually built as a `JsonMapper`), converts in both directions: Java objects → JSON text (**serialisation**)
+            and JSON text → Java objects (**deserialisation**). It can also read JSON into a generic **tree** of
+            `JsonNode` objects when you do not want a Java class for it.
+        - type: code
+          language: java
+          caption: The three things you do with Jackson
+          code: |
+            ObjectMapper mapper = new ObjectMapper();
+
+            String json = mapper.writeValueAsString(new Book(1, "Clean Code", 2008));   // object -> JSON
+            Book book = mapper.readValue(json, Book.class);                              // JSON -> object
+            JsonNode tree = mapper.readTree(json);                                       // JSON -> tree
+            String title = tree.get("title").asString();                                 // "Clean Code"
+    why_exists:
+      blocks:
+        - type: paragraph
+          text: >-
+            API tests send JSON request bodies and check JSON responses; UI tests often prepare data through APIs; test
+            data and expected results live in JSON files. Concatenating JSON strings by hand breaks on quotes and
+            commas, and checking responses with `contains("\"status\":\"PAID\"")` is fragile. Mapping JSON to typed
+            records makes payloads easy to build, assertions precise, and contract changes visible. REST Assured and
+            other API tools use Jackson under the hood for exactly this.
+    analogy:
+      blocks:
+        - type: paragraph
+          text: >-
+            Jackson is a translator between two languages that describe the same thing. A record is a filled-in form in
+            Java; JSON is the same form written as a letter. The translator rewrites one into the other, and with
+            `JsonNode` you can also read the letter paragraph by paragraph without translating all of it.
+    simple_explanation:
+      blocks:
+        - type: table
+          headers: [JSON, Java type Jackson uses]
+          rows:
+            - ['object `{...}`', 'A record or class with matching property names, a `Map<String, Object>`, or `ObjectNode`']
+            - ['array `[...]`', '`List<T>` (use a `TypeReference`), an array, or `ArrayNode`']
+            - ['string', '`String`, `LocalDate` and other `java.time` types (ISO format), enums']
+            - ['number', '`int`, `long`, `double`, `BigDecimal`']
+            - ['`true` / `false`', '`boolean`']
+            - ['`null`', '`null` (fails for primitive types such as `int` in Jackson 3)']
+        - type: list
+          items:
+            - 'Records work out of the box: the components are the JSON property names.'
+            - 'Jackson 3 supports `java.time` types without an extra module and writes dates as ISO strings such as `"2024-01-02"`.'
+            - 'Jackson 3 exceptions (`JacksonException` and subclasses) are unchecked — no `throws` clauses needed.'
+            - 'An `ObjectMapper` is thread-safe and expensive to create: create it once (a `static final` field) and reuse it.'
+    practical_implementation:
+      blocks:
+        - type: code
+          language: xml
+          caption: pom.xml
+          code: |
+            <?xml version="1.0" encoding="UTF-8"?>
+            <project xmlns="http://maven.apache.org/POM/4.0.0"
+                     xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+                     xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
+              <modelVersion>4.0.0</modelVersion>
+              <groupId>com.example</groupId>
+              <artifactId>java-json</artifactId>
+              <version>1.0-SNAPSHOT</version>
+
+              <properties>
+                <maven.compiler.release>21</maven.compiler.release>
+                <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
+              </properties>
+
+              <dependencies>
+                <!-- Jackson 3: groupId tools.jackson.core; brings jackson-core and jackson-annotations -->
+                <dependency>
+                  <groupId>tools.jackson.core</groupId>
+                  <artifactId>jackson-databind</artifactId>
+                  <version>3.3.0</version>
+                </dependency>
+                <dependency>
+                  <groupId>org.junit.jupiter</groupId>
+                  <artifactId>junit-jupiter</artifactId>
+                  <version>6.1.3</version>
+                  <scope>test</scope>
+                </dependency>
+              </dependencies>
+
+              <build>
+                <plugins>
+                  <plugin>
+                    <groupId>org.apache.maven.plugins</groupId>
+                    <artifactId>maven-compiler-plugin</artifactId>
+                    <version>3.16.0</version>
+                  </plugin>
+                  <plugin>
+                    <groupId>org.apache.maven.plugins</groupId>
+                    <artifactId>maven-surefire-plugin</artifactId>
+                    <version>3.6.1</version>
+                  </plugin>
+                </plugins>
+              </build>
+            </project>
+        - type: code
+          language: java
+          caption: src/main/java/com/example/json/Book.java
+          code: |
+            package com.example.json;
+
+            import com.fasterxml.jackson.annotation.JsonInclude;
+            import com.fasterxml.jackson.annotation.JsonProperty;
+            import java.time.LocalDate;
+            import java.util.List;
+
+            /** A book as the API sends it. JSON uses snake_case for two fields. */
+            @JsonInclude(JsonInclude.Include.NON_NULL)   // leave null fields out when writing JSON
+            public record Book(
+                Integer id,
+                String title,
+                String author,
+                @JsonProperty("published_on") LocalDate publishedOn,
+                @JsonProperty("in_stock") boolean inStock,
+                List<String> tags) {
+
+                /** A payload for POST /books: no id yet, so id is null and left out. */
+                public static Book newBook(String title, String author) {
+                    return new Book(null, title, author, null, true, List.of());
+                }
+            }
+        - type: code
+          language: json
+          caption: src/test/resources/responses/books.json
+          code: |
+            {
+              "total": 2,
+              "items": [
+                {"id": 1, "title": "Clean Code", "author": "Robert C. Martin", "published_on": "2008-08-01", "in_stock": true, "tags": ["craft"]},
+                {"id": 2, "title": "Refactoring", "author": "Martin Fowler", "published_on": "1999-07-08", "in_stock": false, "tags": ["craft", "design"]}
+              ]
+            }
+        - type: code
+          language: java
+          caption: src/test/java/com/example/json/JacksonBasicsTest.java
+          code: |
+            package com.example.json;
+
+            import static org.junit.jupiter.api.Assertions.assertEquals;
+            import static org.junit.jupiter.api.Assertions.assertFalse;
+            import static org.junit.jupiter.api.Assertions.assertThrows;
+            import static org.junit.jupiter.api.Assertions.assertTrue;
+
+            import java.io.InputStream;
+            import java.time.LocalDate;
+            import java.util.List;
+            import java.util.Map;
+            import org.junit.jupiter.api.Test;
+            import tools.jackson.core.type.TypeReference;
+            import tools.jackson.databind.JsonNode;
+            import tools.jackson.databind.ObjectMapper;
+            import tools.jackson.databind.exc.MismatchedInputException;
+            import tools.jackson.databind.json.JsonMapper;
+
+            class JacksonBasicsTest {
+
+                private static final ObjectMapper MAPPER = JsonMapper.builder().build();   // create once, reuse
+
+                @Test
+                void serialiseARecordToJson() {
+                    String json = MAPPER.writeValueAsString(Book.newBook("Effective Java", "Joshua Bloch"));
+                    assertEquals("{\"title\":\"Effective Java\",\"author\":\"Joshua Bloch\",\"in_stock\":true,\"tags\":[]}", json);
+                }
+
+                @Test
+                void deserialiseJsonIntoARecord() {
+                    String json = """
+                        {"id": 7, "title": "Domain-Driven Design", "author": "Eric Evans",
+                         "published_on": "2003-08-20", "in_stock": true, "tags": ["design"]}
+                        """;
+                    Book book = MAPPER.readValue(json, Book.class);
+                    assertEquals(7, book.id());
+                    assertEquals(LocalDate.of(2003, 8, 20), book.publishedOn());
+                    assertEquals(List.of("design"), book.tags());
+                }
+
+                @Test
+                void readAListWithTypeReference() throws Exception {
+                    try (InputStream in = getClass().getResourceAsStream("/responses/books.json")) {
+                        JsonNode root = MAPPER.readTree(in);
+                        List<Book> books = MAPPER.convertValue(root.get("items"), new TypeReference<List<Book>>() {});
+
+                        assertEquals(2, books.size());
+                        assertEquals("Refactoring", books.get(1).title());
+                        assertFalse(books.get(1).inStock());
+                    }
+                }
+
+                @Test
+                void navigateTheTreeWithoutAClass() throws Exception {
+                    JsonNode root;
+                    try (InputStream in = getClass().getResourceAsStream("/responses/books.json")) {
+                        root = MAPPER.readTree(in);
+                    }
+                    assertEquals(2, root.get("total").asInt());
+                    assertEquals("Martin Fowler", root.get("items").get(1).get("author").asString());
+                    assertEquals("design", root.at("/items/1/tags/1").asString());      // JSON Pointer
+                    assertTrue(root.path("nextPage").isMissingNode());                   // path() never returns null
+                    assertEquals(3, root.at("/items/0/tags").size() + root.at("/items/1/tags").size());
+                }
+
+                @Test
+                void mapsAndPrettyPrinting() {
+                    Map<String, Object> login = Map.of("username", "alice");
+                    assertEquals("{\"username\":\"alice\"}", MAPPER.writeValueAsString(login));
+
+                    String pretty = MAPPER.writerWithDefaultPrettyPrinter()
+                        .writeValueAsString(MAPPER.readTree("{\"a\":1,\"b\":[1,2]}"));
+                    assertEquals("{\n  \"a\" : 1,\n  \"b\" : [ 1, 2 ]\n}", pretty.replace("\r\n", "\n"));
+                }
+
+                @Test
+                void badJsonFailsWithAnUncheckedException() {
+                    assertThrows(MismatchedInputException.class,
+                        () -> MAPPER.readValue("{\"title\": \"X\", \"in_stock\": null}", Book.class));   // null for a boolean
+                }
+            }
+        - type: code
+          language: text
+          caption: mvn test (summary)
+          code: |
+            [INFO] Tests run: 6, Failures: 0, Errors: 0, Skipped: 0 -- in com.example.json.JacksonBasicsTest
+            [INFO] BUILD SUCCESS
+        - type: list
+          items:
+            - '`@JsonInclude(NON_NULL)` is why the new-book JSON has no `id` or `published_on` keys.'
+            - 'Record components are written in declaration order: title, author, in_stock, tags.'
+            - '`new TypeReference<List<Book>>() {}` keeps the element type that erasure would lose (see the generics lesson). `convertValue` maps an already-parsed node.'
+            - '`get("x")` returns null for a missing key; `path("x")` returns a "missing node" — safer in chains. `at("/items/1/tags/1")` uses JSON Pointer syntax.'
+            - 'In Jackson 3, `asString()` reads a value as text; Jackson 2 code uses `asText()` for the same thing.'
+    common_mistakes:
+      blocks:
+        - type: list
+          items:
+            - '**Creating a new ObjectMapper per call.** It is expensive and caches metadata; share one.'
+            - '**`readValue(json, List.class)`** — you get a list of `LinkedHashMap`s, not Books. Use a `TypeReference`.'
+            - '**Asserting on JSON strings.** Key order and whitespace differ between serialisers; compare trees or objects.'
+            - '**Mixing Jackson 2 and 3 imports.** `com.fasterxml.jackson.databind.ObjectMapper` (2.x) and `tools.jackson.databind.ObjectMapper` (3.x) are different classes; annotations stay in `com.fasterxml.jackson.annotation` for both.'
+            - '**Chaining `get()` on optional fields** — `root.get("a").get("b")` throws NullPointerException when "a" is missing. Use `path()` or `at()`.'
+            - '**Primitive types for optional fields.** A missing `int` becomes 0 silently; use `Integer` when "absent" must be visible.'
+    exercises_beginner:
+      blocks:
+        - type: exercise
+          prompt: 'Create a record LoginRequest(String username, String password) and serialise it. Then deserialise {"token":"abc","expires_in":3600} into a record LoginResponse with a Java field named expiresIn.'
+          solution: |
+            ```java
+            record LoginRequest(String username, String password) {}
+            record LoginResponse(String token, @JsonProperty("expires_in") int expiresIn) {}
+
+            String body = MAPPER.writeValueAsString(new LoginRequest("alice", "alice-pass"));
+            // {"username":"alice","password":"alice-pass"}
+
+            LoginResponse response = MAPPER.readValue("{\"token\":\"abc\",\"expires_in\":3600}", LoginResponse.class);
+            // response.expiresIn() == 3600
+            ```
+        - type: exercise
+          prompt: Using only JsonNode, collect the titles of all books that are in stock from responses/books.json.
+          solution: |
+            ```java
+            JsonNode root = MAPPER.readTree(getClass().getResourceAsStream("/responses/books.json"));
+            List<String> inStock = new ArrayList<>();
+            for (JsonNode item : root.get("items")) {        // ArrayNode is Iterable<JsonNode>
+                if (item.get("in_stock").asBoolean()) {
+                    inStock.add(item.get("title").asString());
+                }
+            }
+            // [Clean Code]
+            ```
+        - type: exercise
+          prompt: Why does `new ObjectMapper().readValue("[{\"id\":1}]", List.class).get(0)` not return a Book, and what does it return?
+          solution: >-
+            `List.class` carries no element type (type erasure), so Jackson does not know about Book and uses its
+            default for JSON objects: a `LinkedHashMap<String, Object>`. Use
+            `readValue(json, new TypeReference<List<Book>>() {})`.
+    interview_questions:
+      blocks:
+        - type: qa
+          items:
+            - q: What do serialisation and deserialisation mean in API testing?
+              a: >-
+                Serialisation converts Java objects (request payloads) into JSON text to send; deserialisation converts
+                JSON responses into Java objects to assert on. Jackson's ObjectMapper does both.
+            - q: What is the difference between mapping to a POJO/record and using JsonNode?
+              a: >-
+                A record gives typed, compile-checked access and documents the expected structure — good for stable
+                contracts. JsonNode is a generic tree — good for exploring, partial checks, dynamic structures and
+                building or modifying payloads for negative tests.
+            - q: How do you deserialise a JSON array into List<Book>?
+              a: '`mapper.readValue(json, new TypeReference<List<Book>>() {})` — the TypeReference preserves the generic type at run time.'
+            - q: How do you map a JSON field "first_name" to a Java field firstName?
+              a: >-
+                Annotate the field or record component with `@JsonProperty("first_name")`, or configure a naming
+                strategy such as SNAKE_CASE on the mapper for all fields.
+    topic_assessment:
+      blocks:
+        - type: qa
+          items:
+            - q: What does `@JsonInclude(JsonInclude.Include.NON_NULL)` do?
+              a: Leaves properties with null values out of the JSON that Jackson writes.
+            - q: What does `node.path("missing")` return, compared with `node.get("missing")`?
+              a: '`path` returns a MissingNode (isMissingNode() is true); `get` returns null.'
+            - q: Are Jackson 3 exceptions checked?
+              a: No. JacksonException extends RuntimeException in Jackson 3 (in Jackson 2, JsonProcessingException is a checked IOException).
+  intermediate:
+    internals:
+      blocks:
+        - type: heading
+          text: Defaults matter — and Jackson 3 changed some
+        - type: table
+          caption: Behaviour observed with Jackson 3.3.0 default settings
+          headers: [Situation, Result]
+          rows:
+            - ['JSON has a property the record does not know', 'Ignored — no error (FAIL_ON_UNKNOWN_PROPERTIES is off by default in 3.x; it was on in 2.x)']
+            - ['`null` for a primitive (`int`, `boolean`)', 'Fails with MismatchedInputException']
+            - ['Missing primitive property', 'Default value (0, false) — no error']
+            - ['Extra content after the JSON value', 'Fails with StreamReadException (trailing tokens)']
+            - ['`java.time` values', 'Written and read as ISO strings, built in']
+            - ['Wrong type, e.g. "abc" for an int', 'Fails with InvalidFormatException naming the type and value']
+        - type: paragraph
+          text: >-
+            For test code this is a choice. A **lenient** mapper (ignore unknown properties) keeps functional tests
+            stable when the API adds fields. A **strict** mapper (fail on unknown properties) turns your record into a
+            simple contract check: if the API starts returning a field nobody expected — perhaps an internal one that
+            should not leak — the test fails. Many frameworks keep one of each. For full contract validation, JSON
+            Schema is the better tool (see the schema validation lesson).
+        - type: heading
+          text: Comparing JSON
+        - type: list
+          items:
+            - '`JsonNode.equals` compares structurally: objects ignore key order, arrays are order-sensitive, and numbers compare by node type (10 and 10.0 are different).'
+            - 'Remove or replace **volatile fields** (generated IDs, timestamps, request IDs) before comparing with an expected file.'
+            - 'For large documents, a JSON comparison library (JSONAssert, JsonUnit) gives better diff messages and options such as "ignore array order".'
+    practical_implementation:
+      blocks:
+        - type: code
+          language: java
+          caption: src/main/java/com/example/json/Json.java
+          code: |
+            package com.example.json;
+
+            import java.io.IOException;
+            import java.io.InputStream;
+            import java.io.UncheckedIOException;
+            import tools.jackson.databind.DeserializationFeature;
+            import tools.jackson.databind.JsonNode;
+            import tools.jackson.databind.ObjectMapper;
+            import tools.jackson.databind.json.JsonMapper;
+            import tools.jackson.databind.node.ObjectNode;
+
+            /** Shared mappers and JSON helpers for a test framework. */
+            public final class Json {
+
+                /** Lenient: ignores unknown properties (Jackson 3 default). For functional tests. */
+                public static final ObjectMapper LENIENT = JsonMapper.builder().build();
+
+                /** Strict: any property the model does not declare is an error. For contract-style checks. */
+                public static final ObjectMapper STRICT = JsonMapper.builder()
+                    .enable(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES)
+                    .build();
+
+                private Json() {
+                }
+
+                public static JsonNode resource(String path) {
+                    try (InputStream in = Json.class.getResourceAsStream(path)) {
+                        if (in == null) {
+                            throw new IllegalArgumentException("JSON resource not found: " + path);
+                        }
+                        return LENIENT.readTree(in);
+                    } catch (IOException e) {
+                        throw new UncheckedIOException(e);
+                    }
+                }
+
+                /** A copy of the object without the given top-level fields, e.g. "id" and "createdAt". */
+                public static JsonNode without(JsonNode node, String... fields) {
+                    ObjectNode copy = ((ObjectNode) node).deepCopy();
+                    for (String field : fields) {
+                        copy.remove(field);
+                    }
+                    return copy;
+                }
+            }
+        - type: code
+          language: json
+          caption: src/test/resources/payloads/new-order.json
+          code: |
+            {
+              "customer": "alice",
+              "currency": "EUR",
+              "items": [
+                {"sku": "SKU-1", "quantity": 2},
+                {"sku": "SKU-9", "quantity": 1}
+              ]
+            }
+        - type: code
+          language: java
+          caption: src/test/java/com/example/json/JacksonIntermediateTest.java
+          code: |
+            package com.example.json;
+
+            import static org.junit.jupiter.api.Assertions.assertEquals;
+            import static org.junit.jupiter.api.Assertions.assertFalse;
+            import static org.junit.jupiter.api.Assertions.assertNotEquals;
+            import static org.junit.jupiter.api.Assertions.assertThrows;
+            import static org.junit.jupiter.api.Assertions.assertTrue;
+
+            import java.util.List;
+            import org.junit.jupiter.api.Test;
+            import org.junit.jupiter.params.ParameterizedTest;
+            import org.junit.jupiter.params.provider.ValueSource;
+            import tools.jackson.databind.JsonNode;
+            import tools.jackson.databind.exc.UnrecognizedPropertyException;
+            import tools.jackson.databind.node.ArrayNode;
+            import tools.jackson.databind.node.ObjectNode;
+
+            class JacksonIntermediateTest {
+
+                record OrderLine(String sku, int quantity) {}
+
+                record Order(String customer, String currency, List<OrderLine> items) {}
+
+                @Test
+                void lenientIgnoresUnknownFieldsStrictRejectsThem() {
+                    String response = "{\"customer\":\"alice\",\"currency\":\"EUR\",\"items\":[],\"internalScore\":0.93}";
+
+                    Order order = Json.LENIENT.readValue(response, Order.class);
+                    assertEquals("alice", order.customer());
+
+                    UnrecognizedPropertyException error = assertThrows(UnrecognizedPropertyException.class,
+                        () -> Json.STRICT.readValue(response, Order.class));
+                    assertEquals("internalScore", error.getPropertyName());
+                }
+
+                @Test
+                void compareIgnoringKeyOrderButNotArrayOrder() {
+                    JsonNode a = Json.LENIENT.readTree("{\"sku\":\"SKU-1\",\"quantity\":2}");
+                    JsonNode b = Json.LENIENT.readTree("{\"quantity\":2,\"sku\":\"SKU-1\"}");
+                    assertEquals(a, b);                                            // key order does not matter
+
+                    assertNotEquals(Json.LENIENT.readTree("[1,2]"), Json.LENIENT.readTree("[2,1]"));   // array order does
+                    assertNotEquals(Json.LENIENT.readTree("{\"price\":10}"), Json.LENIENT.readTree("{\"price\":10.0}"));
+                }
+
+                @Test
+                void ignoreVolatileFieldsBeforeComparing() {
+                    JsonNode actual = Json.LENIENT.readTree("""
+                        {"id": 9182, "createdAt": "2026-12-07T10:15:30Z", "customer": "alice", "status": "NEW"}
+                        """);
+                    JsonNode expected = Json.LENIENT.readTree("""
+                        {"customer": "alice", "status": "NEW"}
+                        """);
+
+                    assertEquals(expected, Json.without(actual, "id", "createdAt"));
+                    assertTrue(actual.get("id").isNumber());                      // still check the shape of what you removed
+                    assertTrue(actual.get("createdAt").asString().matches("\\d{4}-\\d{2}-\\d{2}T.*Z"));
+                }
+
+                @Test
+                void buildAPayloadWithObjectNode() {
+                    ObjectNode order = Json.LENIENT.createObjectNode();
+                    order.put("customer", "bob");
+                    order.put("currency", "USD");
+                    ArrayNode items = order.putArray("items");
+                    items.addObject().put("sku", "SKU-3").put("quantity", 1);
+
+                    assertEquals("{\"customer\":\"bob\",\"currency\":\"USD\",\"items\":[{\"sku\":\"SKU-3\",\"quantity\":1}]}",
+                        Json.LENIENT.writeValueAsString(order));
+                    Order typed = Json.STRICT.treeToValue(order, Order.class);
+                    assertEquals(new OrderLine("SKU-3", 1), typed.items().getFirst());
+                }
+
+                @ParameterizedTest(name = "payload without {0}")
+                @ValueSource(strings = {"customer", "currency", "items"})
+                void negativePayloadsFromATemplate(String field) {
+                    JsonNode template = Json.resource("/payloads/new-order.json");
+                    JsonNode broken = Json.without(template, field);
+
+                    assertFalse(broken.has(field));
+                    assertTrue(template.has(field));                              // the template is unchanged
+                    assertEquals(template.size() - 1, broken.size());
+                    // In a real test: POST the broken payload and expect 400 with an error naming the field.
+                }
+
+                @Test
+                void changeOneValueInsideANestedPayload() {
+                    ObjectNode payload = (ObjectNode) Json.resource("/payloads/new-order.json");
+                    ((ObjectNode) payload.at("/items/0")).put("quantity", -1);   // boundary/negative value
+                    assertEquals(-1, payload.at("/items/0/quantity").asInt());
+                    assertEquals(1, payload.at("/items/1/quantity").asInt());
+                }
+            }
+        - type: code
+          language: text
+          caption: mvn test (summary)
+          code: |
+            [INFO] Tests run: 6, Failures: 0, Errors: 0, Skipped: 0 -- in com.example.json.JacksonBasicsTest
+            [INFO] Tests run: 8, Failures: 0, Errors: 0, Skipped: 0 -- in com.example.json.JacksonIntermediateTest
+            [INFO] Tests run: 14, Failures: 0, Errors: 0, Skipped: 0
+            [INFO] BUILD SUCCESS
+        - type: list
+          items:
+            - 'Jackson 3 mappers are **immutable**: features are set on `JsonMapper.builder()` and cannot be changed later (Jackson 2 allowed `mapper.configure(...)` at any time).'
+            - '`UnrecognizedPropertyException.getPropertyName()` tells you exactly which field was unexpected — useful in failure messages.'
+            - '`deepCopy()` in `Json.without` keeps the template unchanged, so each negative test starts from the same valid payload.'
+            - '`treeToValue` converts a built tree into a record — a quick check that your payload matches the model.'
+    scenarios:
+      blocks:
+        - type: paragraph
+          text: >-
+            **A leak caught by a strict mapper.** A team mapped user responses with a strict mapper in one contract test.
+            After a release the test failed with `UnrecognizedPropertyException` for `passwordHash`: a serialisation
+            change in the service had exposed an internal field. Functional tests with the lenient mapper had all stayed
+            green.
+        - type: paragraph
+          text: >-
+            **Flaky equality on timestamps.** A test compared a created order with an expected JSON file and failed every
+            run because of `id` and `createdAt`. Removing those fields before comparing — and separately asserting their
+            format — made the test stable without losing coverage.
+        - type: paragraph
+          text: >-
+            **Twenty negative payload files.** A suite kept one JSON file per invalid request. When the API added a
+            required field, all twenty had to be edited. Generating negative cases from one valid template with
+            `ObjectNode.remove`/`put` reduced the maintenance to one file.
+        - type: paragraph
+          text: >-
+            **Jackson 2 and 3 in one project.** A framework upgraded its own helpers to Jackson 3 while REST Assured's
+            object mapping still used the Jackson 2 artifact (`com.fasterxml.jackson.core:jackson-databind`). Both can sit
+            on one classpath because the packages differ; the team kept the two mappers apart and converted between them
+            only via JSON strings.
+    common_mistakes:
+      blocks:
+        - type: list
+          items:
+            - '**Copying `mapper.configure(...)` from Jackson 2 examples** into Jackson 3 code — use the builder.'
+            - '**Assuming unknown properties fail** in Jackson 3. They are ignored unless you enable FAIL_ON_UNKNOWN_PROPERTIES.'
+            - '**Comparing whole responses including IDs and timestamps.** Remove or normalise volatile fields.'
+            - '**Expecting `10` to equal `10.0`** in JsonNode comparisons — decide whether the API contract specifies an integer.'
+            - '**Modifying a shared template node** in one test and breaking another. `deepCopy()` first.'
+    exercises_intermediate:
+      blocks:
+        - type: exercise
+          prompt: Write `Json.replaceAll(JsonNode node, String field, String value)` that returns a copy where every object field with that name — at any depth — has the new value (useful to mask IDs before comparing).
+          solution: |
+            ```java
+            public static JsonNode replaceAll(JsonNode node, String field, String value) {
+                JsonNode copy = node.deepCopy();
+                replaceInPlace(copy, field, value);
+                return copy;
+            }
+
+            private static void replaceInPlace(JsonNode node, String field, String value) {
+                if (node instanceof ObjectNode object) {
+                    if (object.has(field)) {
+                        object.put(field, value);
+                    }
+                    for (JsonNode child : object) {               // iterating an object visits its values
+                        replaceInPlace(child, field, value);
+                    }
+                } else if (node.isArray()) {
+                    for (JsonNode child : node) {
+                        replaceInPlace(child, field, value);
+                    }
+                }
+            }
+            ```
+            `replaceAll(actual, "id", "<id>")` lets one expected file contain `"id": "<id>"` everywhere.
+        - type: exercise
+          prompt: Write a test that fails with a clear message when a response contains a field that is not in the Order record, listing the field name.
+          solution: |
+            ```java
+            @Test
+            void responseMatchesTheOrderContract() {
+                String body = callApi();   // the response under test
+                try {
+                    Json.STRICT.readValue(body, Order.class);
+                } catch (UnrecognizedPropertyException e) {
+                    fail("unexpected field in order response: " + e.getPropertyName());
+                }
+            }
+            ```
+            `fail` comes from `org.junit.jupiter.api.Assertions`.
+        - type: exercise
+          prompt: A test compares [{"sku":"A"},{"sku":"B"}] with [{"sku":"B"},{"sku":"A"}] and fails, but the API does not guarantee order. Make the comparison order-insensitive without a library.
+          solution: |
+            ```java
+            List<JsonNode> expected = new ArrayList<>();
+            expectedArray.forEach(expected::add);
+            List<JsonNode> actual = new ArrayList<>();
+            actualArray.forEach(actual::add);
+
+            Comparator<JsonNode> bySku = Comparator.comparing(n -> n.get("sku").asString());
+            expected.sort(bySku);
+            actual.sort(bySku);
+            assertEquals(expected, actual);
+            ```
+            Sort both sides by a stable key, then compare. Do this only where the contract really leaves order open.
+    interview_questions:
+      blocks:
+        - type: qa
+          items:
+            - q: How do you compare two JSON responses in Java when key order may differ?
+              a: >-
+                Parse both into JsonNode trees and compare with equals — object key order is ignored, array order is not.
+                Remove or mask volatile fields first, or use a library like JSONAssert or JsonUnit for richer options and
+                diff output.
+            - q: When would you configure FAIL_ON_UNKNOWN_PROPERTIES?
+              a: >-
+                Enable it for contract-style checks where any new or leaked field should fail the test. Keep it disabled
+                for ordinary functional tests so additive, backward-compatible API changes do not break them.
+            - q: What changed between Jackson 2 and Jackson 3 that matters in tests?
+              a: >-
+                New group and package names (`tools.jackson`), immutable mappers configured through builders, unchecked
+                exceptions, built-in java.time support with ISO dates, some renamed methods (`asString()` instead of
+                `asText()`), and changed defaults such as unknown properties being ignored. Annotations stay in
+                `com.fasterxml.jackson.annotation`.
+            - q: How do you create negative test payloads efficiently?
+              a: >-
+                Keep one valid template, deep-copy it per test as an ObjectNode, and remove fields, set wrong types or
+                boundary values with `remove`/`put`, often in a parameterized test.

@@ -1,0 +1,467 @@
+slug: unit-testing
+title: Unit Testing
+summary: Write fast, isolated tests for single functions and classes with pytest and Node's built-in test runner — structure, fixtures, assertions and good habits.
+baseDifficulty: beginner
+estMinutes: 45
+technologies: [software-testing, python, javascript, typescript]
+provenance:
+  authorKind: ai
+  model: claude-opus-5-5
+  promptVersion: batch3-1
+prerequisites:
+  - { slug: software-testing-fundamentals, strength: recommended }
+  - { slug: functions, strength: required }
+objectives:
+  beginner:
+    - Structure a test with Arrange, Act, Assert.
+    - Write and run tests with pytest and with node:test.
+    - Check return values and expected exceptions.
+    - Use a fixture or beforeEach hook to give every test a fresh object.
+  intermediate:
+    - Clean up resources with fixtures and after hooks.
+    - Compare floating-point results safely.
+    - Apply the FIRST principles and the red-green-refactor cycle.
+    - Read code coverage without treating it as a goal in itself.
+references:
+  - url: https://docs.pytest.org/en/stable/getting-started.html
+    title: Get Started
+    publisher: pytest documentation
+    isOfficial: true
+  - url: https://nodejs.org/api/test.html
+    title: Test runner
+    publisher: Node.js documentation
+    isOfficial: true
+  - url: https://docs.pytest.org/en/stable/how-to/fixtures.html
+    title: How to use fixtures
+    publisher: pytest documentation
+    isOfficial: true
+
+levels:
+  beginner:
+    what_is:
+      blocks:
+        - type: paragraph
+          text: >-
+            A **unit test** is a small piece of code that calls one unit — a function, method or class — with known inputs
+            and checks that it produces the expected result. Unit tests do not touch real databases, networks or files, so
+            they run in milliseconds and give the same result every time.
+        - type: paragraph
+          text: >-
+            A **test runner** finds your tests, runs them and reports which passed and which failed. This lesson uses
+            **pytest** for Python and Node's built-in **node:test** runner for JavaScript and TypeScript. JUnit (Java),
+            Jest and Vitest (JavaScript) work the same way, with different syntax.
+    why_exists:
+      blocks:
+        - type: list
+          items:
+            - '**Fast feedback:** you learn within seconds that a change broke something, while the change is still fresh in your mind.'
+            - '**Safe refactoring:** you can restructure code and prove it still behaves the same.'
+            - '**Living documentation:** a test named `test_zero_quantity_is_rejected` tells the next developer exactly how the code should behave.'
+            - '**Precise diagnosis:** when a unit test fails, the defect is in that unit — no hunting through the whole system.'
+    analogy:
+      blocks:
+        - type: paragraph
+          text: >-
+            A unit test is like checking each ingredient before you cook: is the milk fresh, is the oven at 180 °C? If the
+            cake comes out wrong despite every check passing, you know the problem is in how things were combined — which
+            is what integration tests are for.
+    simple_explanation:
+      blocks:
+        - type: steps
+          items:
+            - title: Arrange
+              text: Create the object and data the test needs.
+            - title: Act
+              text: Call the one function or method you are testing.
+            - title: Assert
+              text: Check the result. If the check fails, the runner marks the test as failed and shows expected versus actual.
+        - type: paragraph
+          text: >-
+            Each test should check **one behaviour** and have a name that says what that behaviour is. Tests must not
+            depend on each other: every test starts from a fresh state, so they can run in any order.
+    practical_implementation:
+      blocks:
+        - type: paragraph
+          text: >-
+            The unit under test is a shopping cart that stores prices in cents (whole numbers avoid floating-point
+            rounding). The class is in the same file as its tests here so the example runs on its own; in a real project
+            the class lives in its own module and the test file imports it.
+        - type: code_variants
+          caption: Testing a shopping cart
+          variants:
+            python: |
+              import pytest
+
+
+              class Cart:
+                  def __init__(self):
+                      self._items = {}
+
+                  def add(self, name, price_cents, quantity=1):
+                      if quantity < 1:
+                          raise ValueError("quantity must be at least 1")
+                      _, current = self._items.get(name, (price_cents, 0))
+                      self._items[name] = (price_cents, current + quantity)
+
+                  def quantity_of(self, name):
+                      return self._items.get(name, (0, 0))[1]
+
+                  def total_cents(self):
+                      return sum(price * qty for price, qty in self._items.values())
+
+
+              @pytest.fixture
+              def cart():
+                  return Cart()  # every test that asks for `cart` gets a new, empty one
+
+
+              def test_new_cart_is_empty(cart):
+                  assert cart.total_cents() == 0
+
+
+              def test_total_multiplies_price_by_quantity(cart):
+                  # Arrange
+                  cart.add("pen", 150, quantity=4)
+                  # Act
+                  total = cart.total_cents()
+                  # Assert
+                  assert total == 600
+
+
+              def test_adding_same_item_twice_increases_quantity(cart):
+                  cart.add("pen", 150)
+                  cart.add("pen", 150)
+                  assert cart.quantity_of("pen") == 2
+
+
+              def test_zero_quantity_is_rejected(cart):
+                  with pytest.raises(ValueError, match="at least 1"):
+                      cart.add("pen", 150, quantity=0)
+            javascript: |
+              import { describe, it, beforeEach } from 'node:test';
+              import assert from 'node:assert/strict';
+
+              class Cart {
+                #items = new Map();
+
+                add(name, priceCents, quantity = 1) {
+                  if (quantity < 1) throw new RangeError('quantity must be at least 1');
+                  const current = this.#items.get(name)?.quantity ?? 0;
+                  this.#items.set(name, { priceCents, quantity: current + quantity });
+                }
+
+                quantityOf(name) {
+                  return this.#items.get(name)?.quantity ?? 0;
+                }
+
+                totalCents() {
+                  let total = 0;
+                  for (const { priceCents, quantity } of this.#items.values()) total += priceCents * quantity;
+                  return total;
+                }
+              }
+
+              describe('Cart', () => {
+                let cart;
+
+                beforeEach(() => {
+                  cart = new Cart(); // a new, empty cart before every test
+                });
+
+                it('starts empty', () => {
+                  assert.equal(cart.totalCents(), 0);
+                });
+
+                it('multiplies price by quantity', () => {
+                  // Arrange
+                  cart.add('pen', 150, 4);
+                  // Act
+                  const total = cart.totalCents();
+                  // Assert
+                  assert.equal(total, 600);
+                });
+
+                it('increases the quantity when the same item is added twice', () => {
+                  cart.add('pen', 150);
+                  cart.add('pen', 150);
+                  assert.equal(cart.quantityOf('pen'), 2);
+                });
+
+                it('rejects a quantity of zero', () => {
+                  assert.throws(() => cart.add('pen', 150, 0), { name: 'RangeError', message: /at least 1/ });
+                });
+              });
+            typescript: |
+              import { describe, it, beforeEach } from 'node:test';
+              import assert from 'node:assert/strict';
+
+              class Cart {
+                #items = new Map<string, { priceCents: number; quantity: number }>();
+
+                add(name: string, priceCents: number, quantity = 1): void {
+                  if (quantity < 1) throw new RangeError('quantity must be at least 1');
+                  const current = this.#items.get(name)?.quantity ?? 0;
+                  this.#items.set(name, { priceCents, quantity: current + quantity });
+                }
+
+                quantityOf(name: string): number {
+                  return this.#items.get(name)?.quantity ?? 0;
+                }
+
+                totalCents(): number {
+                  let total = 0;
+                  for (const { priceCents, quantity } of this.#items.values()) total += priceCents * quantity;
+                  return total;
+                }
+              }
+
+              describe('Cart', () => {
+                let cart: Cart;
+
+                beforeEach(() => {
+                  cart = new Cart(); // a new, empty cart before every test
+                });
+
+                it('starts empty', () => {
+                  assert.equal(cart.totalCents(), 0);
+                });
+
+                it('multiplies price by quantity', () => {
+                  // Arrange
+                  cart.add('pen', 150, 4);
+                  // Act
+                  const total = cart.totalCents();
+                  // Assert
+                  assert.equal(total, 600);
+                });
+
+                it('increases the quantity when the same item is added twice', () => {
+                  cart.add('pen', 150);
+                  cart.add('pen', 150);
+                  assert.equal(cart.quantityOf('pen'), 2);
+                });
+
+                it('rejects a quantity of zero', () => {
+                  assert.throws(() => cart.add('pen', 150, 0), { name: 'RangeError', message: /at least 1/ });
+                });
+              });
+        - type: heading
+          text: Running the tests
+        - type: code
+          language: bash
+          caption: Install pytest once, then run the tests
+          code: |
+            pip install pytest
+            pytest                     # finds test_*.py files and runs every test_ function
+            pytest -v                  # one line per test
+            pytest -k quantity         # only tests whose name contains "quantity"
+        - type: code
+          language: bash
+          caption: Node's test runner is built in (Node 18 and later)
+          code: |
+            node --test                # finds files such as *.test.js and runs them
+            node --test cart.test.js   # one file
+            node --test cart.test.ts   # TypeScript, using Node's built-in type stripping (Node 22.18 and later)
+        - type: callout
+          tone: note
+          text: >-
+            pytest uses Python's plain `assert` statement and rewrites it to show both values when it fails, for example
+            `assert 450 == 600`. In Node, `assert.equal` from `node:assert/strict` compares with `===` and prints the
+            expected and actual values.
+    common_mistakes:
+      blocks:
+        - type: list
+          items:
+            - '**Testing several behaviours in one test.** When it fails you do not know which behaviour broke, and later checks never run.'
+            - '**Tests that depend on each other** — test B passes only if test A ran first. Give every test its own fresh state.'
+            - '**Asserting nothing.** A test that calls the code but never checks the result passes even when the code is wrong.'
+            - '**Testing private details** instead of behaviour. Test what the unit promises (the total), not how it stores items, so refactoring does not break the tests.'
+            - '**Not checking error cases.** Use `pytest.raises` or `assert.throws` to prove invalid input is rejected.'
+    exercises_beginner:
+      blocks:
+        - type: exercise
+          prompt: 'Write a test that `cart.quantity_of("apple")` (or `quantityOf`) returns 0 for an item that was never added.'
+          solution: 'Python: def test_unknown_item_has_quantity_zero(cart): assert cart.quantity_of("apple") == 0. JavaScript: it(''returns 0 for an unknown item'', () => assert.equal(cart.quantityOf(''apple''), 0)).'
+        - type: exercise
+          prompt: Add a `remove(name)` method that raises an error if the item is not in the cart. Write two tests for it.
+          solution: 'One test adds an item, removes it, and asserts quantity_of is 0 and the total drops. A second test asserts that removing an item that is not in the cart raises the error (pytest.raises(KeyError) or assert.throws).'
+    interview_questions:
+      blocks:
+        - type: qa
+          items:
+            - q: What makes a good unit test?
+              a: >-
+                It is fast, isolated from other tests and from external systems, repeatable, checks one behaviour, has a
+                descriptive name, and fails with a message that makes the cause obvious. It tests behaviour through the
+                public interface, not implementation details.
+            - q: What is a test fixture?
+              a: >-
+                The fixed state a test runs against — objects, data or files — together with the code that sets it up and
+                tears it down. In pytest a fixture is a function decorated with `@pytest.fixture` that tests request by
+                parameter name; in node:test, Jest or JUnit you use hooks such as `beforeEach` and `afterEach`.
+    topic_assessment:
+      blocks:
+        - type: qa
+          items:
+            - q: What do the three A's in Arrange-Act-Assert stand for?
+              a: Arrange the objects and data, Act by calling the code under test, Assert that the result is what you expect.
+            - q: How does pytest find tests?
+              a: By default it collects files named `test_*.py` or `*_test.py`, and in them functions whose names start with `test`.
+  intermediate:
+    internals:
+      blocks:
+        - type: heading
+          text: FIRST principles
+        - type: list
+          items:
+            - '**Fast** — milliseconds each, so the whole suite runs on every save.'
+            - '**Isolated** — no shared state between tests, and no real network, database or clock.'
+            - '**Repeatable** — the same result every run, on every machine.'
+            - '**Self-validating** — the test passes or fails by itself; nobody reads output to decide.'
+            - '**Timely** — written with (or before) the code, not months later.'
+        - type: heading
+          text: Red, green, refactor
+        - type: paragraph
+          text: >-
+            In **test-driven development** (TDD) you write a failing test first (red), write the simplest code that makes
+            it pass (green), then improve the code while the tests stay green (refactor). The failing test proves the test
+            can actually detect the missing behaviour.
+        - type: heading
+          text: Code coverage
+        - type: paragraph
+          text: >-
+            Coverage tools report which lines or branches ran during the tests (`pytest --cov` with the pytest-cov plugin;
+            `node --test --experimental-test-coverage`). Low coverage shows untested code. High coverage does **not** prove
+            the tests are good — a test can run a line without checking its result.
+    practical_implementation:
+      blocks:
+        - type: paragraph
+          text: >-
+            Tests that need a resource — here, a file — must clean it up. pytest's built-in `tmp_path` fixture gives each
+            test its own temporary directory. In node:test, `before` and `after` hooks create and remove one. The example
+            also shows how to compare floating-point results.
+        - type: code_variants
+          caption: Temporary files, clean-up and floating-point comparison
+          variants:
+            python: |
+              import json
+
+              import pytest
+
+
+              def save_report(path, scores):
+                  if not scores:
+                      raise ValueError("no scores")
+                  average = sum(scores) / len(scores)
+                  path.write_text(json.dumps({"count": len(scores), "average": average}))
+
+
+              def test_report_is_written(tmp_path):
+                  report = tmp_path / "report.json"
+                  save_report(report, [0.1, 0.2, 0.3])
+                  data = json.loads(report.read_text())
+                  assert data["count"] == 3
+                  assert data["average"] == pytest.approx(0.2)  # really 0.20000000000000004
+
+
+              def test_empty_scores_are_rejected(tmp_path):
+                  with pytest.raises(ValueError):
+                      save_report(tmp_path / "report.json", [])
+            javascript: |
+              import { test, before, after } from 'node:test';
+              import assert from 'node:assert/strict';
+              import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+              import { tmpdir } from 'node:os';
+              import { join } from 'node:path';
+
+              async function saveReport(path, scores) {
+                if (scores.length === 0) throw new RangeError('no scores');
+                const average = scores.reduce((sum, s) => sum + s, 0) / scores.length;
+                await writeFile(path, JSON.stringify({ count: scores.length, average }));
+              }
+
+              let dir;
+              before(async () => {
+                dir = await mkdtemp(join(tmpdir(), 'report-test-'));
+              });
+              after(async () => {
+                await rm(dir, { recursive: true, force: true });
+              });
+
+              test('writes the report', async () => {
+                const file = join(dir, 'report.json');
+                await saveReport(file, [0.1, 0.2, 0.3]);
+                const data = JSON.parse(await readFile(file, 'utf8'));
+                assert.equal(data.count, 3);
+                assert.ok(Math.abs(data.average - 0.2) < 1e-9, `average was ${data.average}`);
+              });
+
+              test('rejects an empty list', async () => {
+                await assert.rejects(saveReport(join(dir, 'empty.json'), []), RangeError);
+              });
+            typescript: |
+              import { test, before, after } from 'node:test';
+              import assert from 'node:assert/strict';
+              import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+              import { tmpdir } from 'node:os';
+              import { join } from 'node:path';
+
+              async function saveReport(path: string, scores: number[]): Promise<void> {
+                if (scores.length === 0) throw new RangeError('no scores');
+                const average = scores.reduce((sum, s) => sum + s, 0) / scores.length;
+                await writeFile(path, JSON.stringify({ count: scores.length, average }));
+              }
+
+              let dir: string;
+              before(async () => {
+                dir = await mkdtemp(join(tmpdir(), 'report-test-'));
+              });
+              after(async () => {
+                await rm(dir, { recursive: true, force: true });
+              });
+
+              test('writes the report', async () => {
+                const file = join(dir, 'report.json');
+                await saveReport(file, [0.1, 0.2, 0.3]);
+                const data = JSON.parse(await readFile(file, 'utf8')) as { count: number; average: number };
+                assert.equal(data.count, 3);
+                assert.ok(Math.abs(data.average - 0.2) < 1e-9, `average was ${data.average}`);
+              });
+
+              test('rejects an empty list', async () => {
+                await assert.rejects(saveReport(join(dir, 'empty.json'), []), RangeError);
+              });
+        - type: callout
+          tone: warning
+          text: >-
+            Never compare floating-point results with `==`: `(0.1 + 0.2 + 0.3) / 3` is `0.20000000000000004`. Use
+            `pytest.approx` in Python, or check that the difference is smaller than a tolerance.
+    common_mistakes:
+      blocks:
+        - type: list
+          items:
+            - '**Chasing 100% coverage.** It encourages tests that run code without checking it. Aim for meaningful assertions on important behaviour.'
+            - '**Leaving files, data or servers behind** after a test. Use fixtures and after hooks so clean-up runs even when the test fails.'
+            - '**Depending on the current time or random numbers** without controlling them — the test becomes flaky. Pass the clock or seed in as a parameter.'
+    exercises_intermediate:
+      blocks:
+        - type: exercise
+          prompt: 'Write a pytest fixture that creates a database connection before each test and closes it afterwards, even if the test fails.'
+          solution: 'Use yield: @pytest.fixture def db(): conn = connect(); yield conn; conn.close(). The code after yield is the teardown and runs whether the test passed or failed. For an in-memory test database, use sqlite3.connect(":memory:").'
+        - type: exercise
+          prompt: 'Use TDD to add a 10% discount code "SAVE10" to the cart. What is your first test?'
+          solution: 'A failing test such as: add an item costing 1000 cents, apply "SAVE10", assert total_cents() == 900. Run it and see it fail (red), implement apply_code (green), then refactor. Next tests: an unknown code is rejected, and the code cannot be applied twice.'
+    interview_questions:
+      blocks:
+        - type: qa
+          items:
+            - q: Is 100% code coverage a good goal?
+              a: >-
+                Not by itself. Coverage shows what code ran, not whether its results were checked. It is useful for finding
+                untested areas; teams usually set a sensible floor and focus review on the quality of assertions and the
+                important paths and error cases.
+            - q: What is the difference between a fixture's setup and teardown, and how does pytest express them?
+              a: >-
+                Setup prepares the state before a test; teardown releases it afterwards. In pytest, code before `yield` in
+                a fixture is setup and code after `yield` is teardown, which runs even if the test fails. A fixture's scope
+                (function, class, module, session) controls how often it is created.

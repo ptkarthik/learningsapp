@@ -1,0 +1,727 @@
+slug: postman-and-newman
+title: API Testing with Postman and Newman
+summary: Build Postman collections with variables, environments and test scripts, chain requests, drive them with data files, and run them from the command line and CI with Newman.
+baseDifficulty: beginner
+estMinutes: 50
+technologies: [api-testing]
+techVersionNote: Postman app v11 and v12 (the Scripts tab with Pre-request and Post-response), Newman 6.
+provenance:
+  authorKind: ai
+  model: claude-opus-5-5
+  promptVersion: batch5-1
+prerequisites:
+  - { slug: api-testing-fundamentals, strength: required }
+objectives:
+  beginner:
+    - Create requests and organise them in a Postman collection.
+    - Use variables and environments instead of hard-coded URLs and tokens.
+    - Write test scripts with pm.test and pm.expect.
+  intermediate:
+    - Chain requests by saving values from one response for the next request.
+    - Run data-driven tests from a JSON or CSV file.
+    - Run collections with Newman in a CI pipeline and publish JUnit results.
+references:
+  - url: https://learning.postman.com/docs/tests-and-scripts/write-scripts/test-scripts/
+    title: Write test scripts in Postman
+    publisher: Postman Docs
+    isOfficial: true
+  - url: https://learning.postman.com/docs/use/send-requests/variables/variables/
+    title: Store and reuse values using variables
+    publisher: Postman Docs
+    isOfficial: true
+  - url: https://github.com/postmanlabs/newman
+    title: Newman — command-line collection runner for Postman
+    publisher: Postman (GitHub)
+    isOfficial: true
+  - url: https://www.chaijs.com/api/bdd/
+    title: Chai BDD assertion API
+    publisher: Chai
+    isOfficial: true
+
+levels:
+  beginner:
+    what_is:
+      blocks:
+        - type: paragraph
+          text: >-
+            **Postman** is a desktop and web application for sending HTTP requests and testing APIs. You build requests in
+            a form — method, URL, headers, body — and see the response instantly. Requests are saved in **collections**,
+            and each request can have **scripts** in JavaScript that check the response automatically.
+        - type: paragraph
+          text: >-
+            **Newman** is Postman's open-source command-line runner. It runs an exported collection without the app, so
+            the same tests can run in a CI pipeline on every change.
+    why_exists:
+      blocks:
+        - type: paragraph
+          text: >-
+            Postman lowers the barrier to API testing: testers can explore an API, save working requests, and add checks
+            without setting up a programming project. Collections are easy to share with developers, and Newman lets them
+            grow from manual exploration into an automated regression suite.
+    analogy:
+      blocks:
+        - type: paragraph
+          text: >-
+            A collection is like a recipe book for talking to an API: each request is a recipe, variables are the
+            ingredients you change for each kitchen (local, test, staging), and test scripts are the taste checks after
+            each step. Newman is a cook who follows the whole book automatically, every night.
+    simple_explanation:
+      blocks:
+        - type: table
+          caption: Postman building blocks
+          headers: [Concept, What it is]
+          rows:
+            - [Request, 'Method, URL, headers, body, authorization, plus scripts']
+            - [Collection, 'A folder of requests (with sub-folders) that can be run in order and exported as JSON']
+            - [Variable, 'A named value used as `{{name}}` in URLs, headers and bodies']
+            - [Environment, 'A set of variables for one target system, such as Local, Test or Staging']
+            - [Pre-request script, 'JavaScript that runs before the request is sent']
+            - [Post-response script, 'JavaScript that runs after the response arrives — where tests usually go (called the Tests tab before Postman v11)']
+        - type: heading
+          text: Variable scopes
+        - type: paragraph
+          text: >-
+            Postman has global, collection, environment, data and local variables. When the same name exists in several
+            scopes, the narrowest scope wins: local, then data, then environment, then collection, then global. Put
+            values that differ per system (like `baseUrl`) in environments, and values shared by a collection in
+            collection variables.
+        - type: callout
+          tone: warning
+          text: >-
+            Keep real passwords and tokens out of collections you share or commit. Postman Vault stores sensitive values
+            separately from collections and environments; in CI, pass secrets in with `--env-var` from the CI system's
+            secret store.
+    practical_implementation:
+      blocks:
+        - type: steps
+          items:
+            - title: Start the practice API
+              text: 'Run `node practice-api.mjs` (see API Testing Fundamentals).'
+            - title: Create a collection
+              text: 'In Postman, create a collection named *Practice API - books*. On its *Variables* tab add `baseUrl` = `http://localhost:3333`.'
+            - title: Add a request
+              text: 'Add a request *Log in as alice*: `POST {{baseUrl}}/auth/login`, Body → raw → JSON: `{"username": "alice", "password": "alice-pass"}`.'
+            - title: Add tests
+              text: 'Open the request''s *Scripts* tab, choose *Post-response*, and paste the script below. Click *Send*; the results appear in the response''s *Test Results* tab.'
+        - type: code
+          language: javascript
+          caption: 'Post-response script of "Log in as alice"'
+          code: |
+            pm.test('status is 200', () => {
+              pm.response.to.have.status(200);
+            });
+            const body = pm.response.json();
+            pm.test('returns a bearer token', () => {
+              pm.expect(body.token).to.be.a('string').and.not.empty;
+              pm.expect(body.tokenType).to.eql('Bearer');
+            });
+            pm.collectionVariables.set('token', body.token);
+        - type: list
+          items:
+            - '`pm.response.to.have.status(200)` checks the status code.'
+            - '`pm.expect(...)` uses the Chai assertion library: `.to.eql`, `.to.be.a(''string'')`, `.to.include`, `.to.match`, `.to.be.below` and more.'
+            - '`pm.collectionVariables.set(''token'', …)` saves the token so later requests can use `{{token}}`.'
+        - type: paragraph
+          text: >-
+            On the collection's *Authorization* tab choose *Bearer Token* with the value `{{token}}`. Every request
+            inherits it, so you never paste tokens by hand. Requests that must not send a token, such as the login, set
+            their own authorization to *No Auth*.
+        - type: code
+          language: javascript
+          caption: 'Post-response script of "Create a book" (POST {{baseUrl}}/books)'
+          code: |
+            pm.test('status is 201 Created', () => {
+              pm.response.to.have.status(201);
+            });
+            pm.test('Location header points to the new book', () => {
+              pm.expect(pm.response.headers.get('Location')).to.match(/^\/books\/\d+$/);
+            });
+            const book = pm.response.json();
+            pm.test('body contains the data that was sent', () => {
+              pm.expect(book.title).to.eql('Testing in Postman');
+              pm.expect(book.year).to.eql(2024);
+              pm.expect(book.available).to.eql(true);
+            });
+            pm.collectionVariables.set('bookId', book.id);
+        - type: code
+          language: javascript
+          caption: 'Post-response script of "Get the created book" (GET {{baseUrl}}/books/{{bookId}})'
+          code: |
+            const schema = {
+              type: 'object',
+              required: ['id', 'title', 'author', 'year', 'available'],
+              properties: {
+                id: { type: 'integer' },
+                title: { type: 'string' },
+                author: { type: 'string' },
+                year: { type: 'integer' },
+                available: { type: 'boolean' }
+              },
+              additionalProperties: false
+            };
+            pm.test('status is 200', () => {
+              pm.response.to.have.status(200);
+            });
+            pm.test('body matches the book schema', () => {
+              pm.response.to.have.jsonSchema(schema);
+            });
+            pm.test('it is the book we created', () => {
+              pm.expect(pm.response.json().id).to.eql(Number(pm.collectionVariables.get('bookId')));
+            });
+            pm.test('response time is below 500 ms', () => {
+              pm.expect(pm.response.responseTime).to.be.below(500);
+            });
+        - type: paragraph
+          text: >-
+            Run the whole collection with the *Run* button (the Collection Runner). Requests run in order, so the
+            token and book id saved by earlier requests are available to later ones.
+    common_mistakes:
+      blocks:
+        - type: list
+          items:
+            - '**Hard-coding URLs and tokens** in every request. Use `{{baseUrl}}` and a saved `{{token}}`.'
+            - '**Requests without any tests** — then the runner shows everything green even when responses are wrong.'
+            - '**Sharing collections containing real secrets** in their variable values.'
+            - '**Forgetting the `Content-Type: application/json` header** on JSON bodies. Choosing Body → raw → JSON in the app adds it for you.'
+    exercises_beginner:
+      blocks:
+        - type: exercise
+          prompt: 'Add a request *Get an unknown book* (`GET {{baseUrl}}/books/9999`) and write a test that checks the status and the exact error body.'
+          solution: |
+            ```javascript
+            pm.test('unknown id returns 404 with an error message', () => {
+              pm.response.to.have.status(404);
+              pm.expect(pm.response.json()).to.eql({ error: 'Book not found' });
+            });
+            ```
+        - type: exercise
+          prompt: 'Your collection must run against Local (`http://localhost:3333`) and Test (`https://test-api.example.com`). How do you set this up?'
+          solution: 'Create two environments, *Local* and *Test*, each with a `baseUrl` variable; use `{{baseUrl}}` in every request URL; choose the environment in the top-right selector (or with `-e` in Newman). If `baseUrl` is also a collection variable, the environment value wins because the environment scope is narrower.'
+    interview_questions:
+      blocks:
+        - type: qa
+          items:
+            - q: How do you pass a value from one Postman request to the next?
+              a: >-
+                Read it from the response in a post-response script and store it in a variable, for example
+                `pm.collectionVariables.set('token', pm.response.json().token)`, then use `{{token}}` in the following
+                requests' URL, headers, body or authorization.
+            - q: What is the difference between an environment and a collection variable?
+              a: >-
+                Collection variables belong to the collection and are the same wherever it runs. Environment variables
+                belong to a selected environment, so the same collection can target different systems by switching
+                environment. When names clash, the environment value wins because its scope is narrower.
+    topic_assessment:
+      blocks:
+        - type: qa
+          items:
+            - q: Which Postman object do you use to check the status code in a test script?
+              a: '`pm.response`, for example `pm.response.to.have.status(201)`.'
+            - q: Which assertion library does `pm.expect` use?
+              a: Chai (its BDD `expect` style).
+  intermediate:
+    internals:
+      blocks:
+        - type: heading
+          text: The collection file
+        - type: paragraph
+          text: >-
+            Exporting a collection (*… → Export → Collection v2.1*) produces a JSON file. Scripts are stored as arrays of
+            lines in `event` entries: `prerequest` for pre-request scripts and `test` for post-response scripts. This is
+            the file Newman runs and the file you commit to version control.
+        - type: code
+          language: json
+          caption: books.postman_collection.json (the complete collection from this lesson)
+          code: |
+            {
+              "info": {
+                "name": "Practice API - books",
+                "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+              },
+              "auth": {
+                "type": "bearer",
+                "bearer": [
+                  {
+                    "key": "token",
+                    "value": "{{token}}",
+                    "type": "string"
+                  }
+                ]
+              },
+              "item": [
+                {
+                  "name": "Reset data",
+                  "event": [
+                    {
+                      "listen": "test",
+                      "script": {
+                        "type": "text/javascript",
+                        "exec": [
+                          "pm.test('data reset', () => {",
+                          "  pm.response.to.have.status(204);",
+                          "});"
+                        ]
+                      }
+                    }
+                  ],
+                  "request": {
+                    "method": "POST",
+                    "header": [],
+                    "url": "{{baseUrl}}/reset",
+                    "auth": {
+                      "type": "noauth"
+                    }
+                  }
+                },
+                {
+                  "name": "Log in as alice",
+                  "event": [
+                    {
+                      "listen": "test",
+                      "script": {
+                        "type": "text/javascript",
+                        "exec": [
+                          "pm.test('status is 200', () => {",
+                          "  pm.response.to.have.status(200);",
+                          "});",
+                          "const body = pm.response.json();",
+                          "pm.test('returns a bearer token', () => {",
+                          "  pm.expect(body.token).to.be.a('string').and.not.empty;",
+                          "  pm.expect(body.tokenType).to.eql('Bearer');",
+                          "});",
+                          "pm.collectionVariables.set('token', body.token);"
+                        ]
+                      }
+                    }
+                  ],
+                  "request": {
+                    "method": "POST",
+                    "header": [
+                      {
+                        "key": "Content-Type",
+                        "value": "application/json"
+                      }
+                    ],
+                    "url": "{{baseUrl}}/auth/login",
+                    "body": {
+                      "mode": "raw",
+                      "raw": "{\"username\": \"alice\", \"password\": \"alice-pass\"}"
+                    },
+                    "auth": {
+                      "type": "noauth"
+                    }
+                  }
+                },
+                {
+                  "name": "Create a book",
+                  "event": [
+                    {
+                      "listen": "test",
+                      "script": {
+                        "type": "text/javascript",
+                        "exec": [
+                          "pm.test('status is 201 Created', () => {",
+                          "  pm.response.to.have.status(201);",
+                          "});",
+                          "pm.test('Location header points to the new book', () => {",
+                          "  pm.expect(pm.response.headers.get('Location')).to.match(/^\\/books\\/\\d+$/);",
+                          "});",
+                          "const book = pm.response.json();",
+                          "pm.test('body contains the data that was sent', () => {",
+                          "  pm.expect(book.title).to.eql('Testing in Postman');",
+                          "  pm.expect(book.year).to.eql(2024);",
+                          "  pm.expect(book.available).to.eql(true);",
+                          "});",
+                          "pm.collectionVariables.set('bookId', book.id);"
+                        ]
+                      }
+                    }
+                  ],
+                  "request": {
+                    "method": "POST",
+                    "header": [
+                      {
+                        "key": "Content-Type",
+                        "value": "application/json"
+                      }
+                    ],
+                    "url": "{{baseUrl}}/books",
+                    "body": {
+                      "mode": "raw",
+                      "raw": "{\"title\": \"Testing in Postman\", \"author\": \"Alice\", \"year\": 2024}"
+                    }
+                  }
+                },
+                {
+                  "name": "Get the created book",
+                  "event": [
+                    {
+                      "listen": "test",
+                      "script": {
+                        "type": "text/javascript",
+                        "exec": [
+                          "const schema = {",
+                          "  type: 'object',",
+                          "  required: ['id', 'title', 'author', 'year', 'available'],",
+                          "  properties: {",
+                          "    id: { type: 'integer' },",
+                          "    title: { type: 'string' },",
+                          "    author: { type: 'string' },",
+                          "    year: { type: 'integer' },",
+                          "    available: { type: 'boolean' }",
+                          "  },",
+                          "  additionalProperties: false",
+                          "};",
+                          "pm.test('status is 200', () => {",
+                          "  pm.response.to.have.status(200);",
+                          "});",
+                          "pm.test('body matches the book schema', () => {",
+                          "  pm.response.to.have.jsonSchema(schema);",
+                          "});",
+                          "pm.test('it is the book we created', () => {",
+                          "  pm.expect(pm.response.json().id).to.eql(Number(pm.collectionVariables.get('bookId')));",
+                          "});",
+                          "pm.test('response time is below 500 ms', () => {",
+                          "  pm.expect(pm.response.responseTime).to.be.below(500);",
+                          "});"
+                        ]
+                      }
+                    }
+                  ],
+                  "request": {
+                    "method": "GET",
+                    "header": [],
+                    "url": "{{baseUrl}}/books/{{bookId}}"
+                  }
+                },
+                {
+                  "name": "Delete as alice is forbidden",
+                  "event": [
+                    {
+                      "listen": "test",
+                      "script": {
+                        "type": "text/javascript",
+                        "exec": [
+                          "pm.test('a normal user cannot delete: 403', () => {",
+                          "  pm.response.to.have.status(403);",
+                          "  pm.expect(pm.response.json().error).to.include('admin');",
+                          "});"
+                        ]
+                      }
+                    }
+                  ],
+                  "request": {
+                    "method": "DELETE",
+                    "header": [],
+                    "url": "{{baseUrl}}/books/{{bookId}}"
+                  }
+                },
+                {
+                  "name": "Get an unknown book",
+                  "event": [
+                    {
+                      "listen": "test",
+                      "script": {
+                        "type": "text/javascript",
+                        "exec": [
+                          "pm.test('unknown id returns 404 with an error message', () => {",
+                          "  pm.response.to.have.status(404);",
+                          "  pm.expect(pm.response.json()).to.eql({ error: 'Book not found' });",
+                          "});"
+                        ]
+                      }
+                    }
+                  ],
+                  "request": {
+                    "method": "GET",
+                    "header": [],
+                    "url": "{{baseUrl}}/books/9999"
+                  }
+                }
+              ],
+              "variable": [
+                {
+                  "key": "baseUrl",
+                  "value": "http://localhost:3333"
+                },
+                {
+                  "key": "token",
+                  "value": ""
+                },
+                {
+                  "key": "bookId",
+                  "value": ""
+                }
+              ]
+            }
+        - type: heading
+          text: Running it with Newman
+        - type: code
+          language: bash
+          caption: Newman needs Node.js
+          code: |
+            npm install -g newman
+
+            # run the collection (uses its baseUrl collection variable)
+            newman run books.postman_collection.json
+
+            # run against another system, with JUnit XML results for CI
+            newman run books.postman_collection.json \
+              -e local.postman_environment.json \
+              --env-var "baseUrl=http://localhost:3333" \
+              --reporters cli,junit --reporter-junit-export results/newman.xml
+        - type: paragraph
+          text: >-
+            Newman prints each request and assertion, then a summary table, and exits with a non-zero code when any
+            assertion fails — which is what makes a CI job fail. The practice collection reports 6 requests and 12
+            assertions, all passing.
+    practical_implementation:
+      blocks:
+        - type: heading
+          text: Data-driven tests
+        - type: paragraph
+          text: >-
+            Running one request many times with different data is ideal for validation testing. Newman's `-d` option
+            (and the Collection Runner's data file) runs the collection once per row of a JSON or CSV file; each row's
+            fields are available as `{{name}}` and through `pm.iterationData.get('name')`.
+        - type: code
+          language: json
+          caption: invalid-books.json
+          code: |
+            [
+              {
+                "case": "empty title",
+                "body": "{\"title\": \"\", \"author\": \"A\", \"year\": 2000}",
+                "expected": 400
+              },
+              {
+                "case": "missing author",
+                "body": "{\"title\": \"T\", \"year\": 2000}",
+                "expected": 400
+              },
+              {
+                "case": "year below 1450",
+                "body": "{\"title\": \"T\", \"author\": \"A\", \"year\": 1449}",
+                "expected": 400
+              },
+              {
+                "case": "year as a string",
+                "body": "{\"title\": \"T\", \"author\": \"A\", \"year\": \"2000\"}",
+                "expected": 400
+              },
+              {
+                "case": "available not boolean",
+                "body": "{\"title\": \"T\", \"author\": \"A\", \"year\": 2000, \"available\": \"yes\"}",
+                "expected": 400
+              },
+              {
+                "case": "unknown field",
+                "body": "{\"title\": \"T\", \"author\": \"A\", \"year\": 2000, \"isbn\": \"123\"}",
+                "expected": 400
+              },
+              {
+                "case": "year exactly 1450",
+                "body": "{\"title\": \"T\", \"author\": \"A\", \"year\": 1450}",
+                "expected": 201
+              }
+            ]
+        - type: paragraph
+          text: >-
+            The collection has one request, `POST {{baseUrl}}/books`, whose raw JSON body is just `{{body}}`. A
+            collection-level pre-request script logs in once with `pm.sendRequest`, so every iteration is authorised.
+        - type: code
+          language: javascript
+          caption: Collection pre-request script
+          code: |
+            // Collection pre-request script: log in once and reuse the token.
+            if (!pm.collectionVariables.get('token')) {
+              pm.sendRequest({
+                url: pm.collectionVariables.get('baseUrl') + '/auth/login',
+                method: 'POST',
+                header: { 'Content-Type': 'application/json' },
+                body: {
+                  mode: 'raw',
+                  raw: JSON.stringify({ username: 'alice', password: 'alice-pass' })
+                }
+              }, (err, res) => {
+                pm.collectionVariables.set('token', res.json().token);
+              });
+            }
+        - type: code
+          language: javascript
+          caption: Post-response script of "Create book with test data"
+          code: |
+            const expected = Number(pm.iterationData.get('expected'));
+            pm.test(`${pm.iterationData.get('case')}: status ${expected}`, () => {
+              pm.response.to.have.status(expected);
+            });
+            if (expected === 400) {
+              pm.test('explains what is wrong', () => {
+                pm.expect(pm.response.json().details).to.be.an('array').that.is.not.empty;
+              });
+            }
+        - type: code
+          language: json
+          caption: validation.postman_collection.json
+          code: |
+            {
+              "info": {
+                "name": "Practice API - book validation",
+                "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+              },
+              "auth": {
+                "type": "bearer",
+                "bearer": [
+                  {
+                    "key": "token",
+                    "value": "{{token}}",
+                    "type": "string"
+                  }
+                ]
+              },
+              "event": [
+                {
+                  "listen": "prerequest",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "// Collection pre-request script: log in once and reuse the token.",
+                      "if (!pm.collectionVariables.get('token')) {",
+                      "  pm.sendRequest({",
+                      "    url: pm.collectionVariables.get('baseUrl') + '/auth/login',",
+                      "    method: 'POST',",
+                      "    header: { 'Content-Type': 'application/json' },",
+                      "    body: {",
+                      "      mode: 'raw',",
+                      "      raw: JSON.stringify({ username: 'alice', password: 'alice-pass' })",
+                      "    }",
+                      "  }, (err, res) => {",
+                      "    pm.collectionVariables.set('token', res.json().token);",
+                      "  });",
+                      "}"
+                    ]
+                  }
+                }
+              ],
+              "item": [
+                {
+                  "name": "Create book with test data",
+                  "event": [
+                    {
+                      "listen": "test",
+                      "script": {
+                        "type": "text/javascript",
+                        "exec": [
+                          "const expected = Number(pm.iterationData.get('expected'));",
+                          "pm.test(`${pm.iterationData.get('case')}: status ${expected}`, () => {",
+                          "  pm.response.to.have.status(expected);",
+                          "});",
+                          "if (expected === 400) {",
+                          "  pm.test('explains what is wrong', () => {",
+                          "    pm.expect(pm.response.json().details).to.be.an('array').that.is.not.empty;",
+                          "  });",
+                          "}"
+                        ]
+                      }
+                    }
+                  ],
+                  "request": {
+                    "method": "POST",
+                    "header": [
+                      {
+                        "key": "Content-Type",
+                        "value": "application/json"
+                      }
+                    ],
+                    "url": "{{baseUrl}}/books",
+                    "body": {
+                      "mode": "raw",
+                      "raw": "{{body}}"
+                    }
+                  }
+                }
+              ],
+              "variable": [
+                {
+                  "key": "baseUrl",
+                  "value": "http://localhost:3333"
+                },
+                {
+                  "key": "token",
+                  "value": ""
+                }
+              ]
+            }
+        - type: code
+          language: bash
+          code: |
+            newman run validation.postman_collection.json -d invalid-books.json
+            # 7 iterations, 13 assertions: 6 rows expect 400 (2 assertions each), 1 row expects 201
+        - type: heading
+          text: Newman in CI
+        - type: code
+          language: yaml
+          caption: .github/workflows/api-tests.yml (GitHub Actions)
+          code: |
+            name: API tests
+            on: [push, pull_request]
+            jobs:
+              newman:
+                runs-on: ubuntu-latest
+                steps:
+                  - uses: actions/checkout@v7
+                  - uses: actions/setup-node@v7
+                    with:
+                      node-version: 24
+                  - run: |
+                      node practice-api.mjs &
+                      sleep 2
+                  - run: npx --yes newman run books.postman_collection.json --reporters cli,junit --reporter-junit-export results/newman.xml
+                  - uses: actions/upload-artifact@v7
+                    if: always()
+                    with:
+                      name: newman-results
+                      path: results/
+        - type: callout
+          tone: note
+          text: >-
+            Postman also offers its own **Postman CLI** (`postman collection run`), which can run collections stored in
+            your Postman workspace and report results back to it. Newman runs exported files and needs no Postman
+            account — convenient for CI and for this course.
+    scenarios:
+      blocks:
+        - type: paragraph
+          text: >-
+            A QA team keeps its collections in the same Git repository as the API. Every pull request starts the API in
+            CI and runs Newman with the *CI* environment; secrets such as the admin password come from the CI system's
+            secret store through `--env-var`. JUnit results appear on the pull request, and a failing assertion blocks the
+            merge — the collection that started as manual exploration is now a regression gate.
+    common_mistakes:
+      blocks:
+        - type: list
+          items:
+            - '**Collections that only pass in one order with leftover data.** Reset or create the data the collection needs at the start.'
+            - '**Editing in the app but forgetting to export** — the committed file and the app drift apart. Export after every change, or use Postman''s Git integration.'
+            - '**Huge single scripts.** Put shared checks in the collection-level script; keep request scripts focused.'
+    exercises_intermediate:
+      blocks:
+        - type: exercise
+          prompt: 'Add a row to invalid-books.json that tests the upper boundary of the title length (201 characters). What expected status do you give it, and what is the matching valid row?'
+          solution: 'A row with a 201-character title expects `400`; a row with exactly 200 characters expects `201`. Because each row''s body is a JSON string, generate the long titles with a script rather than typing them.'
+        - type: exercise
+          prompt: 'Your Newman job passes even though one request returned 500. What could be the cause?'
+          solution: 'That request has no test checking its status, or its tests do not run (for example, a script error before the assertions). Newman fails only when an assertion fails or a request errors at the network level. Add a status assertion to every request — a collection-level post-response check such as `pm.test(''no server error'', () => pm.expect(pm.response.code).to.be.below(500));` catches this everywhere.'
+    interview_questions:
+      blocks:
+        - type: qa
+          items:
+            - q: How do you run Postman tests in a CI pipeline?
+              a: >-
+                Export the collection and environment (or keep them in the repository), install Newman with npm, and run
+                `newman run collection.json -e env.json` in the pipeline, passing secrets with `--env-var` from the CI
+                secret store. Use the JUnit reporter to publish results; Newman's non-zero exit code on failure fails the
+                job.
+            - q: How do you do data-driven testing in Postman?
+              a: >-
+                Provide a CSV or JSON data file to the Collection Runner or to Newman with `-d`. The collection runs once
+                per row; values are used as `{{column}}` in requests and read in scripts with `pm.iterationData.get()`.

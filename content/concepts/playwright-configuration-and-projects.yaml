@@ -1,0 +1,372 @@
+slug: playwright-configuration-and-projects
+title: Playwright Configuration, Projects and Custom Fixtures
+summary: Set up a real Playwright suite — playwright.config.ts, base URL and web server, projects for Chromium, Firefox, WebKit and mobile, tags, steps, timeouts, and option and worker-scoped fixtures.
+baseDifficulty: intermediate
+estMinutes: 50
+technologies: [playwright]
+techVersionNote: Playwright 1.65 (TypeScript), tested with Chromium, Firefox and WebKit.
+provenance:
+  authorKind: ai
+  model: claude-opus-5-5
+  promptVersion: batch7-1
+prerequisites:
+  - { slug: playwright-page-object-model, strength: required }
+objectives:
+  beginner:
+    - Read and write a playwright.config.ts with a base URL, reporters and a web server.
+    - Run the same tests on Chromium, Firefox, WebKit and a mobile device with projects.
+    - Tag tests, group them into steps and choose what to run from the command line.
+  intermediate:
+    - Understand the different timeouts and when to change them.
+    - Write option fixtures that tests and projects can override, and worker-scoped fixtures.
+    - Control parallelism and serial mode.
+references:
+  - url: https://playwright.dev/docs/test-configuration
+    title: Test configuration
+    publisher: Playwright
+    isOfficial: true
+  - url: https://playwright.dev/docs/test-projects
+    title: Projects
+    publisher: Playwright
+    isOfficial: true
+  - url: https://playwright.dev/docs/test-fixtures
+    title: Fixtures
+    publisher: Playwright
+    isOfficial: true
+  - url: https://playwright.dev/docs/test-timeouts
+    title: Timeouts
+    publisher: Playwright
+    isOfficial: true
+  - url: https://playwright.dev/docs/test-cli
+    title: Command line
+    publisher: Playwright
+    isOfficial: true
+
+levels:
+  beginner:
+    what_is:
+      blocks:
+        - type: paragraph
+          text: >-
+            `playwright.config.ts` is the control room of a Playwright suite. It says where the tests are, which
+            browsers and devices to run them on (**projects**), the application's base URL, how to start the
+            application (**webServer**), timeouts, retries, reporters and what to record when something fails. Tests
+            stay short because all of this lives in one place.
+    why_exists:
+      blocks:
+        - type: paragraph
+          text: >-
+            Without a config, each test file would repeat URLs, browser choices and settings, and running "the smoke
+            tests on WebKit" would mean editing code. With projects and tags, one command picks the browsers and the
+            tests, and CI can use different settings (retries, workers) from your laptop without changing a test.
+    analogy:
+      blocks:
+        - type: paragraph
+          text: >-
+            A theatre production. The tests are the script; the config is the stage manager's sheet: which theatre
+            (base URL), which casts perform tonight (projects), when the doors open (webServer), and what happens if an
+            actor misses a line (retries, traces).
+    simple_explanation:
+      blocks:
+        - type: paragraph
+          text: >-
+            This lesson uses the practice website from the Selenium Introduction lesson: save `practice-web.mjs` next to
+            the config. Playwright starts it automatically through `webServer`, or reuses it if it is already running.
+        - type: code
+          language: typescript
+          caption: playwright.config.ts
+          code: |
+            import { defineConfig, devices } from '@playwright/test';
+
+            export default defineConfig({
+              testDir: './tests',
+              fullyParallel: true, // run tests in a file in parallel too, not only files
+              forbidOnly: !!process.env.CI, // fail the CI run if someone left test.only in the code
+              retries: process.env.CI ? 2 : 0,
+              workers: process.env.CI ? 1 : undefined, // 1 on CI is the documented recommendation; locally half the CPU cores
+              reporter: [['list'], ['html', { open: 'never' }]],
+              use: {
+                baseURL: process.env.BASE_URL ?? 'http://localhost:3334',
+                testIdAttribute: 'data-testid', // what getByTestId() looks for (this is the default)
+                trace: 'on-first-retry',
+                screenshot: 'only-on-failure',
+              },
+              projects: [
+                { name: 'chromium', use: { ...devices['Desktop Chrome'] } },
+                { name: 'firefox', use: { ...devices['Desktop Firefox'] } },
+                { name: 'webkit', use: { ...devices['Desktop Safari'] } },
+                { name: 'mobile-chrome', use: { ...devices['Pixel 7'] } },
+              ],
+              webServer: {
+                command: 'node practice-web.mjs',
+                url: 'http://localhost:3334',
+                reuseExistingServer: !process.env.CI,
+              },
+            });
+        - type: table
+          headers: [Setting, Meaning]
+          rows:
+            - ['`baseURL`', '`page.goto(''/shop'')` opens `http://localhost:3334/shop`; change one value to test another environment']
+            - ['`projects`', 'Every test runs once per project. `devices[...]` sets the browser, viewport, user agent and touch support']
+            - ['`webServer`', 'Starts the app before the tests and waits until the URL answers; stops it afterwards']
+            - ['`retries`', 'Re-run a failed test; a test that passes on retry is reported as **flaky**']
+            - ['`trace: ''on-first-retry''`', 'Record a trace only when a test is retried, so passing runs stay fast']
+    practical_implementation:
+      blocks:
+        - type: code
+          language: typescript
+          caption: tests/shop.spec.ts
+          code: |
+            import { test, expect } from '@playwright/test';
+
+            test.describe('shop', () => {
+              test.beforeEach(async ({ page }) => {
+                await page.goto('/shop');
+              });
+
+              test('lists three products', { tag: '@smoke' }, async ({ page }) => {
+                await expect(page.getByTestId('product')).toHaveCount(3);
+              });
+
+              test('adds a product to the cart', { tag: ['@smoke', '@cart'] }, async ({ page }) => {
+                const mug = page.getByTestId('product').filter({ hasText: 'Testing Mug' });
+
+                await mug.getByRole('button', { name: 'Add to cart' }).click();
+
+                await expect(mug.getByRole('button', { name: 'Added' })).toBeDisabled();
+                await expect(page.locator('#cart-count')).toHaveText('1');
+              });
+
+              test('shows the cart total', { tag: '@cart' }, async ({ page }) => {
+                await test.step('add the mug and the stickers', async () => {
+                  for (const name of ['Testing Mug', 'Automation Sticker Pack']) {
+                    await page.getByTestId('product').filter({ hasText: name }).getByRole('button').click();
+                  }
+                  await expect(page.locator('#cart-count')).toHaveText('2');
+                });
+
+                await test.step('check the cart', async () => {
+                  await page.getByRole('link', { name: /Cart/ }).click();
+                  await expect(page.locator('.cart-item')).toHaveText(['Testing Mug', 'Automation Sticker Pack']);
+                  await expect(page.locator('#total')).toHaveText('£17.49');
+                });
+              });
+            });
+        - type: code
+          language: typescript
+          caption: tests/hover.spec.ts
+          code: |
+            import { test, expect } from '@playwright/test';
+
+            test('profile link appears when hovering the menu', async ({ page, isMobile, browserName }) => {
+              test.skip(isMobile, 'Touch screens have no hover');
+              await page.goto('/hover');
+              const profile = page.getByRole('link', { name: 'Profile' });
+              await expect(profile).toBeHidden();
+
+              await page.getByText('Account').hover();
+
+              await expect(profile).toBeVisible();
+              test.info().annotations.push({ type: 'browser', description: browserName });
+            });
+        - type: table
+          headers: [Command, Runs]
+          rows:
+            - ['`npx playwright test`', 'Every test in every project: with the two files above, 4 tests × 4 projects = 16 runs (the hover test is skipped on mobile)']
+            - ['`npx playwright test --project=webkit`', 'Only the WebKit project']
+            - ['`npx playwright test --grep @smoke`', 'Tests tagged @smoke; `--grep-invert @cart` excludes a tag']
+            - ['`npx playwright test tests/shop.spec.ts:12`', 'The test that starts on line 12 of that file']
+            - ['`npx playwright test --list`', 'Lists the tests without running them']
+            - ['`npx playwright test --last-failed`', 'Only the tests that failed in the previous run']
+            - ['`npx playwright test --headed --workers=1`', 'With visible browsers, one at a time']
+            - ['`npx playwright show-report`', 'Opens the HTML report']
+        - type: list
+          items:
+            - '`test.step` names parts of a long test; the steps appear in the report and in traces.'
+            - 'Fixtures such as `isMobile` and `browserName` tell a test which project it is running in.'
+            - '`test.skip(condition, reason)` inside a test skips it for that run only and records the reason.'
+    common_mistakes:
+      blocks:
+        - type: list
+          items:
+            - '**Full URLs in every test** instead of `baseURL` — moving to staging means editing every file.'
+            - '**Leaving `test.only` in the code** — `forbidOnly` in CI catches it.'
+            - '**Skipping a whole browser** because one test fails there, instead of skipping (with a reason) only that test.'
+            - '**Turning retries on locally** — flaky tests then pass quietly on your machine and you never see them.'
+    exercises_beginner:
+      blocks:
+        - type: exercise
+          prompt: 'Write the command that runs only the @smoke tests on Firefox, and say how many test runs it makes with this lesson''s files.'
+          solution: '`npx playwright test --project=firefox --grep @smoke` — 2 runs: "lists three products" and "adds a product to the cart".'
+        - type: exercise
+          prompt: 'Add a project called "mobile-safari" that uses an iPhone 15.'
+          solution: '`{ name: ''mobile-safari'', use: { ...devices[''iPhone 15''] } }` in `projects`. It runs in WebKit with a 393×659 viewport and touch enabled.'
+    interview_questions:
+      blocks:
+        - type: qa
+          items:
+            - q: What are projects in Playwright?
+              a: >-
+                Named groups of settings in the config. Each test runs once per project, so projects are used for
+                cross-browser runs (Chromium, Firefox, WebKit), device emulation (mobile viewports), different
+                environments, or setup steps that other projects depend on. Run one with `--project=<name>`.
+            - q: What does the webServer option do?
+              a: >-
+                It starts the application before the tests (with the given command), waits until the URL or port
+                responds, and shuts it down after the run. `reuseExistingServer` lets a server that is already running
+                locally be used instead.
+    topic_assessment:
+      blocks:
+        - type: qa
+          items:
+            - q: How do you tag a test in Playwright?
+              a: 'Pass details as the second argument: `test(''title'', { tag: ''@smoke'' }, async ({ page }) => {...})`; filter with `--grep @smoke`.'
+            - q: Which setting makes `page.goto('/cart')` work?
+              a: '`use.baseURL` in the config (or `test.use({ baseURL })`).'
+  intermediate:
+    internals:
+      blocks:
+        - type: heading
+          text: Timeouts
+        - type: table
+          headers: [Timeout, Default, Set with]
+          rows:
+            - ['Test timeout (whole test including its fixtures and hooks)', '30 seconds', '`timeout` in the config, `test.setTimeout()`, or `test.slow()` (×3)']
+            - ['Expect timeout (web-first assertions such as toHaveText)', '5 seconds', '`expect: { timeout }` or `expect(locator).toHaveText(text, { timeout })`']
+            - ['Action timeout (click, fill …)', 'none — limited by the test timeout', '`use: { actionTimeout }` or `{ timeout }` on the action']
+            - ['Navigation timeout (goto, waitForURL …)', 'none — limited by the test timeout', '`use: { navigationTimeout }`']
+            - ['Global timeout (whole run)', 'none', '`globalTimeout` — useful in CI to stop a stuck run']
+        - type: heading
+          text: Option fixtures and worker fixtures
+        - type: paragraph
+          text: >-
+            Fixtures are created on demand for each test that names them. An **option fixture** has a default value
+            that `test.use()` or a project's `use` can override — handy for "which user", "which locale" or "which
+            feature flag". A **worker-scoped fixture** is created once per worker process and shared by all tests that
+            worker runs — useful for expensive things like a database connection or a test account.
+        - type: code
+          language: typescript
+          caption: tests/fixtures.ts
+          code: |
+            import { test as base, expect, type Page } from '@playwright/test';
+
+            export type User = { name: string; password: string };
+            export type UserOptions = { user: User };
+
+            export const test = base.extend<UserOptions & { securePage: Page }, { workerLabel: string }>({
+              // Option fixture: default value, overridable with test.use({ user }) or a project's use: { user }.
+              user: [{ name: 'alice', password: 'alice-pass' }, { option: true }],
+
+              // Test fixture: logs in as the chosen user before the test, nothing to clean up afterwards.
+              securePage: async ({ page, user }, use) => {
+                await page.goto('/login');
+                await page.getByLabel('Username').fill(user.name);
+                await page.getByLabel('Password').fill(user.password);
+                await page.getByRole('button', { name: 'Log in' }).click();
+                await expect(page).toHaveURL(/\/secure$/);
+                await use(page);
+              },
+
+              // Worker fixture: created once per worker process.
+              workerLabel: [
+                async ({}, use, workerInfo) => {
+                  await use(`worker ${workerInfo.workerIndex}`);
+                },
+                { scope: 'worker' },
+              ],
+            });
+
+            export { expect };
+        - type: code
+          language: typescript
+          caption: tests/secure.spec.ts
+          code: |
+            import { test, expect } from './fixtures';
+
+            test('alice is welcomed', async ({ securePage, workerLabel }) => {
+              await expect(securePage.getByRole('status')).toHaveText('Welcome, alice!');
+              test.info().annotations.push({ type: 'worker', description: workerLabel });
+            });
+
+            test.describe('as bob', () => {
+              test.use({ user: { name: 'bob', password: 'bob-pass' } });
+
+              test('bob is welcomed', async ({ securePage }) => {
+                await expect(securePage.getByRole('status')).toHaveText('Welcome, bob!');
+              });
+            });
+
+            test.describe('logging out', () => {
+              test.describe.configure({ mode: 'serial' }); // run these in order, in one worker; stop after a failure
+
+              test('the log-out button is shown', async ({ securePage }) => {
+                await expect(securePage.getByRole('button', { name: 'Log out' })).toBeVisible();
+              });
+
+              test('logging out returns to the login page', async ({ securePage }) => {
+                await securePage.getByRole('button', { name: 'Log out' }).click();
+                await expect(securePage.getByRole('status')).toHaveText('You have logged out');
+              });
+            });
+        - type: list
+          items:
+            - 'Tests import `test` and `expect` from `./fixtures` instead of `@playwright/test`.'
+            - 'Fixture order is worked out from the parameters: `securePage` needs `page` and `user`, so Playwright creates those first.'
+            - 'The first argument of a fixture must use object destructuring — `{}` when it needs no other fixtures.'
+            - 'An option fixture can also be set for a whole project, e.g. `{ name: ''as-bob'', use: { user: { name: ''bob'', password: ''bob-pass'' } } }`; type the config with `defineConfig<UserOptions>(...)`.'
+    practical_implementation:
+      blocks:
+        - type: heading
+          text: Parallelism
+        - type: table
+          headers: [Setting, Effect]
+          rows:
+            - ['Default', 'Files run in parallel in separate worker processes; tests inside one file run in order']
+            - ['`fullyParallel: true`', 'Tests inside a file also run in parallel']
+            - ['`test.describe.configure({ mode: ''parallel'' })`', 'Parallel for one describe block or file']
+            - ['`test.describe.configure({ mode: ''serial'' })`', 'In order, and the rest are skipped after a failure — use rarely; independent tests are better']
+            - ['`workers: 4` / `--workers=4`', 'Number of worker processes']
+        - type: callout
+          tone: tip
+          text: >-
+            Every test gets a fresh browser **context** (like a new incognito window), so cookies and localStorage do
+            not leak between tests even when they share a worker. That is why the cart tests here start empty.
+    scenarios:
+      blocks:
+        - type: paragraph
+          text: >-
+            A team ran its 600 Playwright tests only on Chromium. A customer reported that checkout failed on Safari
+            for iPhone. The team added a `mobile-safari` project but, to keep CI time down, ran it only for tests
+            tagged `@checkout` (`--project=mobile-safari --grep @checkout`). The bug — a date input that WebKit
+            rendered differently — was reproduced the same day, and similar regressions were caught before release
+            from then on.
+    common_mistakes:
+      blocks:
+        - type: list
+          items:
+            - '**Raising the test timeout to hide slowness** instead of finding which step is slow (the trace shows it).'
+            - '**Using serial mode to share state between tests** — when the first test fails, the rest are skipped and the report hides the real coverage.'
+            - '**Worker fixtures that keep per-test data**, so tests in the same worker affect each other.'
+            - '**Forgetting `await use(...)`** in a fixture — the test never gets the value.'
+    exercises_intermediate:
+      blocks:
+        - type: exercise
+          prompt: 'Add a project "as-bob" that runs tests/secure.spec.ts as bob in Chromium. What happens to the "alice is welcomed" test in that project?'
+          solution: '`{ name: ''as-bob'', testMatch: /secure\.spec\.ts/, use: { ...devices[''Desktop Chrome''], user: { name: ''bob'', password: ''bob-pass'' } } }` (with `defineConfig<UserOptions>`). "alice is welcomed" fails there, because it hard-codes alice — make it check `Welcome, ${user.name}!` using the `user` fixture instead.'
+        - type: exercise
+          prompt: 'A test sometimes needs 50 seconds because it uploads a large file. How do you allow that without changing other tests?'
+          solution: 'Call `test.slow()` at the start of that test (triples its timeout to 90 seconds) or `test.setTimeout(60_000)`. Do not raise the global timeout.'
+    interview_questions:
+      blocks:
+        - type: qa
+          items:
+            - q: What is the difference between test-scoped and worker-scoped fixtures?
+              a: >-
+                Test-scoped fixtures (the default) are set up and torn down for each test that uses them. Worker-scoped
+                fixtures are set up once per worker process and shared by all its tests, so they suit expensive,
+                read-only resources. Worker fixtures cannot depend on test fixtures such as `page`.
+            - q: How do retries and flaky tests work in Playwright?
+              a: >-
+                With `retries: n`, a failed test is run again up to n times. If a retry passes, the test is marked
+                "flaky" in the report rather than passed. Combined with `trace: 'on-first-retry'`, the first retry
+                records a trace that shows what went wrong.

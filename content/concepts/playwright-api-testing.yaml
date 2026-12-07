@@ -1,0 +1,427 @@
+slug: playwright-api-testing
+title: API Testing with Playwright
+summary: Use Playwright's built-in APIRequestContext to test REST APIs — the request fixture, baseURL, JSON bodies and assertions, authenticated contexts with custom fixtures, data-driven tests and polling.
+baseDifficulty: intermediate
+estMinutes: 45
+technologies: [api-testing, playwright]
+techVersionNote: Playwright 1.5x (tested with @playwright/test 1.65).
+provenance:
+  authorKind: ai
+  model: claude-opus-5-5
+  promptVersion: batch5-1
+prerequisites:
+  - { slug: api-testing-fundamentals, strength: required }
+  - { slug: playwright-introduction, strength: required }
+objectives:
+  beginner:
+    - Send API requests with the request fixture and a baseURL.
+    - Assert on status, headers and JSON bodies with Playwright's expect.
+    - Send JSON bodies and headers, and chain requests.
+  intermediate:
+    - Create authenticated API request contexts with a custom fixture.
+    - Generate data-driven API tests.
+    - Configure an API project and combine API calls with UI tests.
+references:
+  - url: https://playwright.dev/docs/api-testing
+    title: API testing
+    publisher: Playwright
+    isOfficial: true
+  - url: https://playwright.dev/docs/api/class-apirequestcontext
+    title: APIRequestContext
+    publisher: Playwright
+    isOfficial: true
+  - url: https://playwright.dev/docs/api/class-apiresponseassertions
+    title: APIResponseAssertions
+    publisher: Playwright
+    isOfficial: true
+  - url: https://playwright.dev/docs/test-fixtures
+    title: Fixtures
+    publisher: Playwright
+    isOfficial: true
+
+levels:
+  beginner:
+    what_is:
+      blocks:
+        - type: paragraph
+          text: >-
+            Playwright is best known for browser automation, but it also includes a full HTTP client: the
+            **APIRequestContext**. Every test can receive it as the `request` fixture and use `request.get()`,
+            `request.post()`, `request.put()`, `request.delete()` and more. API tests run without starting a browser, so
+            they are fast — and they use the same runner, reports, configuration and `expect` as your UI tests.
+    why_exists:
+      blocks:
+        - type: list
+          items:
+            - '**One tool for UI and API tests** — one language, one runner, one report, one CI job.'
+            - '**Faster UI tests:** create test data through the API instead of clicking through forms, then check the result in the browser.'
+            - '**Backend checks after UI actions:** do something in the UI, then confirm through the API that the server stored it.'
+    analogy:
+      blocks:
+        - type: paragraph
+          text: >-
+            A theatre crew member who can both perform on stage (the browser) and work backstage (the API). Setting up the
+            stage backstage is much faster than carrying every prop on in front of the audience.
+    simple_explanation:
+      blocks:
+        - type: table
+          caption: APIRequestContext and APIResponse essentials
+          headers: [Code, What it does]
+          rows:
+            - ['`request.get(''/books'', { params: { limit: 2 } })`', 'GET with a query string; relative URLs use the configured `baseURL`']
+            - ['`request.post(''/books'', { data: { … } })`', 'Sends an object as JSON and sets `Content-Type: application/json`']
+            - ['`request.post(url, { headers: { Authorization: … } })`', 'Adds headers to one request']
+            - ['`response.status()` / `response.ok()`', 'The status code / true for 200–299']
+            - ['`await response.json()`', 'Parses the JSON body']
+            - ['`response.headers()[''location'']`', 'Response headers, with lower-case names']
+            - ['`await expect(response).toBeOK()`', 'Assertion that the status is 2xx; on failure it prints the response, which helps debugging']
+        - type: callout
+          tone: note
+          text: >-
+            By default, API requests do **not** throw on 4xx or 5xx responses — negative tests can simply assert on
+            `response.status()`. Pass `failOnStatusCode: true` to a request when any error status should fail the test
+            immediately.
+    practical_implementation:
+      blocks:
+        - type: paragraph
+          text: >-
+            Start the practice API, save this file as `tests/books.api.spec.ts` in a Playwright project and run
+            `npx playwright test books.api`. `test.use({ baseURL })` sets the base URL for the tests in this file; in a
+            larger project you put it in `playwright.config.ts` instead.
+        - type: code
+          language: typescript
+          caption: tests/books.api.spec.ts
+          code: |
+            import { test, expect } from '@playwright/test';
+
+            test.use({ baseURL: 'http://localhost:3333' });
+
+            test.beforeEach(async ({ request }) => {
+              const reset = await request.post('/reset');
+              expect(reset.status()).toBe(204);
+            });
+
+            test('lists the starting books', async ({ request }) => {
+              const response = await request.get('/books');
+
+              await expect(response).toBeOK();
+              expect(response.headers()['content-type']).toContain('application/json');
+              const body = await response.json();
+              expect(body.total).toBe(3);
+              expect(body.items.map((book: { title: string }) => book.title)).toEqual([
+                'Clean Code',
+                'The Pragmatic Programmer',
+                'Refactoring',
+              ]);
+            });
+
+            test('filters with query parameters', async ({ request }) => {
+              const response = await request.get('/books', { params: { author: 'fowler', limit: 5 } });
+
+              await expect(response).toBeOK();
+              expect(await response.json()).toMatchObject({
+                total: 1,
+                limit: 5,
+                items: [{ title: 'Refactoring', available: false }],
+              });
+            });
+
+            test('returns 404 for an unknown book', async ({ request }) => {
+              const response = await request.get('/books/9999');
+
+              expect(response.status()).toBe(404);
+              expect(await response.json()).toEqual({ error: 'Book not found' });
+            });
+
+            test('creates a book as a logged-in user', async ({ request }) => {
+              const login = await request.post('/auth/login', {
+                data: { username: 'alice', password: 'alice-pass' },
+              });
+              await expect(login).toBeOK();
+              const { token } = await login.json();
+
+              const created = await request.post('/books', {
+                headers: { Authorization: `Bearer ${token}` },
+                data: { title: 'Playwright in Practice', author: 'Alice', year: 2025 },
+              });
+
+              expect(created.status()).toBe(201);
+              const book = await created.json();
+              expect(book).toEqual({
+                id: expect.any(Number),
+                title: 'Playwright in Practice',
+                author: 'Alice',
+                year: 2025,
+                available: true,
+              });
+              const location = created.headers()['location'];
+              expect(location).toBe(`/books/${book.id}`);
+
+              const stored = await request.get(location);
+              expect(await stored.json()).toEqual(book);
+            });
+        - type: list
+          items:
+            - '`toMatchObject` checks only the properties you list, so extra fields such as `author` do not break the test.'
+            - '`expect.any(Number)` accepts whatever id the server assigned.'
+            - 'The final GET proves the book was stored, not only returned.'
+    common_mistakes:
+      blocks:
+        - type: list
+          items:
+            - '**Forgetting `await`** on requests, `response.json()` or `expect(response).toBeOK()` — the test may finish before the check runs.'
+            - '**Reading headers with capital letters:** `response.headers()` uses lower-case names, so use `[''location'']`, not `[''Location'']`.'
+            - '**Passing a JSON string in `data` without a content type.** Pass an object and Playwright serialises it and sets the header for you.'
+            - '**Expecting 4xx responses to throw.** They do not unless you set `failOnStatusCode: true`.'
+    exercises_beginner:
+      blocks:
+        - type: exercise
+          prompt: 'Write a test that checks `GET /books?limit=1&offset=2` returns only "Refactoring" and reports `total` 3.'
+          solution: |
+            ```typescript
+            test('paginates', async ({ request }) => {
+              const response = await request.get('/books', { params: { limit: 1, offset: 2 } });
+
+              await expect(response).toBeOK();
+              const body = await response.json();
+              expect(body.total).toBe(3);
+              expect(body.items.map((b: { title: string }) => b.title)).toEqual(['Refactoring']);
+            });
+            ```
+        - type: exercise
+          prompt: 'Write a test proving that `POST /books` without a token returns 401 and a `WWW-Authenticate: Bearer` header.'
+          solution: |
+            ```typescript
+            test('requires a token to create books', async ({ request }) => {
+              const response = await request.post('/books', { data: { title: 'T', author: 'A', year: 2000 } });
+
+              expect(response.status()).toBe(401);
+              expect(response.headers()['www-authenticate']).toBe('Bearer');
+            });
+            ```
+    interview_questions:
+      blocks:
+        - type: qa
+          items:
+            - q: How do you test APIs with Playwright?
+              a: >-
+                With the APIRequestContext — the built-in `request` fixture or a context created with
+                `request.newContext()`. You send requests with get, post, put, patch and delete, then assert on
+                `status()`, `headers()` and `json()` using Playwright's `expect`, including `toBeOK()`. API tests do not
+                launch a browser and share the runner, configuration and reports with UI tests.
+            - q: Why would a UI test call the API?
+              a: >-
+                To set up or clean up test data quickly and reliably (for example, create an order through the API
+                before testing its page), or to verify the back-end state after a UI action. It keeps UI tests focused on
+                what only the UI can show.
+    topic_assessment:
+      blocks:
+        - type: qa
+          items:
+            - q: What does `await expect(response).toBeOK()` check?
+              a: That the response status is in the 200–299 range.
+            - q: What happens to the request body when you pass an object as `data`?
+              a: Playwright serialises it to JSON and sets `Content-Type` to `application/json` unless you set it yourself.
+  intermediate:
+    internals:
+      blocks:
+        - type: heading
+          text: Authenticated contexts with a custom fixture
+        - type: paragraph
+          text: >-
+            Passing the token in every request's headers gets repetitive. A new **APIRequestContext** can carry
+            `extraHTTPHeaders` that are sent with every request. Wrapping its creation in a custom fixture (with
+            `test.extend`) gives every test a clean way to act as any user, and the fixture disposes the contexts after the
+            test.
+        - type: code
+          language: typescript
+          caption: tests/book-rules.api.spec.ts
+          code: |
+            import { test as base, expect, type APIRequestContext } from '@playwright/test';
+
+            const BASE_URL = 'http://localhost:3333';
+
+            type ApiFixtures = {
+              /** Returns an API context logged in as the user (practice passwords are "<name>-pass"). */
+              asUser: (username: string) => Promise<APIRequestContext>;
+            };
+
+            const test = base.extend<ApiFixtures>({
+              asUser: async ({ playwright }, use) => {
+                const contexts: APIRequestContext[] = [];
+                await use(async (username) => {
+                  const anonymous = await playwright.request.newContext({ baseURL: BASE_URL });
+                  const login = await anonymous.post('/auth/login', {
+                    data: { username, password: `${username}-pass` },
+                  });
+                  expect(login.status()).toBe(200);
+                  const { token } = await login.json();
+                  await anonymous.dispose();
+
+                  const context = await playwright.request.newContext({
+                    baseURL: BASE_URL,
+                    extraHTTPHeaders: { Authorization: `Bearer ${token}` },
+                  });
+                  contexts.push(context);
+                  return context;
+                });
+                for (const context of contexts) await context.dispose();
+              },
+            });
+
+            test.use({ baseURL: BASE_URL });
+
+            test.beforeEach(async ({ request }) => {
+              expect((await request.post('/reset')).status()).toBe(204);
+            });
+
+            const invalidBooks = [
+              { name: 'empty title', body: { title: '', author: 'A', year: 2000 } },
+              { name: 'title of 201 characters', body: { title: 'x'.repeat(201), author: 'A', year: 2000 } },
+              { name: 'year 1449', body: { title: 'T', author: 'A', year: 1449 } },
+              { name: 'year as a string', body: { title: 'T', author: 'A', year: '2000' } },
+              { name: 'unknown field', body: { title: 'T', author: 'A', year: 2000, isbn: '1' } },
+            ];
+
+            for (const { name, body } of invalidBooks) {
+              test(`rejects a book with ${name}`, async ({ asUser, request }) => {
+                const alice = await asUser('alice');
+
+                const response = await alice.post('/books', { data: body });
+
+                expect(response.status()).toBe(400);
+                expect(await response.json()).toMatchObject({ error: 'Validation failed' });
+                expect((await (await request.get('/books')).json()).total).toBe(3);
+              });
+            }
+
+            test('a user cannot change another user\'s book', async ({ asUser, request }) => {
+              const alice = await asUser('alice');
+              const bob = await asUser('bob');
+              const created = await alice.post('/books', { data: { title: 'Mine', author: 'Alice', year: 2024 } });
+              const { id } = await created.json();
+
+              const attempt = await bob.put(`/books/${id}`, { data: { title: 'Hacked', author: 'Bob', year: 2024 } });
+
+              expect(attempt.status()).toBe(403);
+              expect((await (await request.get(`/books/${id}`)).json()).title).toBe('Mine');
+            });
+
+            test('only admins can delete books', async ({ asUser, request }) => {
+              expect((await (await asUser('alice')).delete('/books/1')).status()).toBe(403);
+              expect((await (await asUser('admin')).delete('/books/1')).status()).toBe(204);
+              expect((await request.get('/books/1')).status()).toBe(404);
+            });
+
+            test('waits for an eventually consistent result with expect.poll', async ({ asUser, request }) => {
+              const admin = await asUser('admin');
+              await admin.delete('/books/3');
+
+              // Useful when a back end processes changes asynchronously (queues, search indexes).
+              await expect
+                .poll(
+                  async () => {
+                    const response = await request.get('/books', { params: { author: 'fowler' } });
+                    return (await response.json()).total;
+                  },
+                  { timeout: 5_000 },
+                )
+                .toBe(0);
+            });
+        - type: list
+          items:
+            - '`playwright.request.newContext()` creates an independent HTTP client; `extraHTTPHeaders` are sent with each of its requests.'
+            - 'The fixture returns a function, so a single test can act as several users; everything it created is disposed afterwards.'
+            - 'The `for` loop generates one named test per data row — each is reported separately, like a parameterized test.'
+            - '`expect.poll` re-runs the function until its value matches or the timeout expires: the right tool when an API updates data asynchronously, instead of a fixed wait.'
+    practical_implementation:
+      blocks:
+        - type: heading
+          text: Configuring an API project
+        - type: code
+          language: typescript
+          caption: playwright.config.ts
+          code: |
+            import { defineConfig, devices } from '@playwright/test';
+
+            export default defineConfig({
+              testDir: './tests',
+              reporter: [['list'], ['junit', { outputFile: 'results/junit.xml' }]],
+              projects: [
+                {
+                  name: 'api',
+                  testMatch: /.*\.api\.spec\.ts/,
+                  use: {
+                    baseURL: process.env.API_BASE_URL ?? 'http://localhost:3333',
+                    extraHTTPHeaders: { Accept: 'application/json' },
+                  },
+                },
+                {
+                  name: 'chromium',
+                  testIgnore: /.*\.api\.spec\.ts/,
+                  use: { ...devices['Desktop Chrome'] },
+                },
+              ],
+            });
+        - type: paragraph
+          text: >-
+            `npx playwright test --project=api` runs only the API tests — no browser is launched. The `baseURL` and
+            `extraHTTPHeaders` in `use` apply to the `request` fixture of every test in the project, so the spec files no
+            longer need `test.use`.
+        - type: heading
+          text: API and UI together
+        - type: list
+          items:
+            - '**Arrange through the API, act and assert in the UI:** create a customer and an order with `request.post`, then open the order page and check what the user sees.'
+            - '**Act in the UI, assert through the API:** submit a form in the browser, then `request.get` the resource to check what the server stored.'
+            - '`page.request` (and `context.request`) is an APIRequestContext that **shares cookies with the browser context**, so after logging in through the UI, API calls are authenticated as the same user — and the reverse.'
+    scenarios:
+      blocks:
+        - type: paragraph
+          text: >-
+            A checkout UI suite took 40 minutes because every test created its customer, address and basket by clicking
+            through six pages. The team moved that setup into an API fixture: each test now creates its data with three
+            API calls and opens the checkout page directly. The suite runs in 9 minutes, and failures point at the checkout
+            itself instead of at the set-up screens.
+    common_mistakes:
+      blocks:
+        - type: list
+          items:
+            - '**Not disposing contexts** created with `newContext()` — they hold resources until disposed. A fixture with clean-up after `use` solves this.'
+            - '**Fixed `waitForTimeout` sleeps for asynchronous back ends.** Use `expect.poll` or `expect(...).toPass()` with a timeout.'
+            - '**Putting secrets in the config file.** Read tokens and passwords from environment variables.'
+    exercises_intermediate:
+      blocks:
+        - type: exercise
+          prompt: 'Add data rows to `invalidBooks` for the boundary cases that must be accepted (title of 200 characters, year 1450) and write a test loop that expects 201 for them.'
+          solution: |
+            ```typescript
+            const validBoundaries = [
+              { name: 'title of 200 characters', body: { title: 'x'.repeat(200), author: 'A', year: 2000 } },
+              { name: 'year 1450', body: { title: 'T', author: 'A', year: 1450 } },
+            ];
+
+            for (const { name, body } of validBoundaries) {
+              test(`accepts a book with ${name}`, async ({ asUser }) => {
+                const response = await (await asUser('alice')).post('/books', { data: body });
+                expect(response.status()).toBe(201);
+              });
+            }
+            ```
+        - type: exercise
+          prompt: 'Why is `expect.poll` better than `await page.waitForTimeout(3000)` before checking an asynchronously processed result?'
+          solution: 'A fixed sleep always waits the full time (slow) and still fails if processing takes longer (flaky). `expect.poll` checks repeatedly and continues as soon as the value is correct, failing only after the timeout.'
+    interview_questions:
+      blocks:
+        - type: qa
+          items:
+            - q: How do you handle authentication for Playwright API tests?
+              a: >-
+                Log in once through the API and create an APIRequestContext with the token in `extraHTTPHeaders` (or with
+                a saved `storageState` for cookie-based sessions), usually inside a custom fixture or global setup so
+                tests receive an already-authenticated context and contexts are disposed afterwards.
+            - q: What is the difference between the `request` fixture and `page.request`?
+              a: >-
+                Both are APIRequestContexts. The `request` fixture is independent of any browser. `page.request` belongs
+                to the page's browser context and shares its cookie storage, so API calls and UI actions see the same
+                logged-in session.

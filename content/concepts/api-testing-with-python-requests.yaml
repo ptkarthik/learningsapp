@@ -1,0 +1,530 @@
+slug: api-testing-with-python-requests
+title: API Testing with pytest and requests
+summary: Write maintainable API tests in Python — requests sessions, pytest fixtures for setup and authentication, parametrized negative tests, an API client layer and CI-ready reports.
+baseDifficulty: intermediate
+estMinutes: 50
+technologies: [api-testing, python]
+techVersionNote: pytest 8 or later and requests 2.32 or later (tested with pytest 9.0 and requests 2.32).
+provenance:
+  authorKind: ai
+  model: claude-opus-5-5
+  promptVersion: batch5-1
+prerequisites:
+  - { slug: api-testing-fundamentals, strength: required }
+  - { slug: unit-testing, strength: recommended }
+objectives:
+  beginner:
+    - Send GET, POST, PUT and DELETE requests with requests and check status, headers and JSON.
+    - Use pytest fixtures to reset data and log in before tests.
+    - Always set a timeout on requests.
+  intermediate:
+    - Write parametrized negative tests for validation rules.
+    - Test authorization rules for different users.
+    - Organise tests with an API client class and conftest.py, and produce JUnit reports.
+references:
+  - url: https://requests.readthedocs.io/en/latest/user/quickstart/
+    title: requests — Quickstart
+    publisher: Requests documentation
+    isOfficial: true
+  - url: https://requests.readthedocs.io/en/latest/user/advanced/
+    title: requests — Advanced usage (sessions, timeouts)
+    publisher: Requests documentation
+    isOfficial: true
+  - url: https://docs.pytest.org/en/stable/how-to/fixtures.html
+    title: How to use fixtures
+    publisher: pytest documentation
+    isOfficial: true
+  - url: https://docs.pytest.org/en/stable/how-to/parametrize.html
+    title: How to parametrize fixtures and test functions
+    publisher: pytest documentation
+    isOfficial: true
+
+levels:
+  beginner:
+    what_is:
+      blocks:
+        - type: paragraph
+          text: >-
+            **requests** is the most popular Python library for sending HTTP requests. **pytest** is Python's most
+            popular test runner. Together they make a light, readable API test framework: requests sends the calls,
+            plain `assert` statements check the responses, and pytest fixtures handle setup such as logging in.
+    why_exists:
+      blocks:
+        - type: paragraph
+          text: >-
+            Tools like Postman are great for exploring, but code scales better: tests live next to the application in
+            version control, reuse helpers and fixtures, use any Python library (for example for databases or schema
+            validation), and run anywhere Python runs. Many SDET roles expect API tests written in a programming
+            language.
+    analogy:
+      blocks:
+        - type: paragraph
+          text: >-
+            If Postman is filling in an order form by hand, requests is writing the order on a typed letter you can copy,
+            change slightly and send a hundred times — and pytest is the clerk who opens every reply and ticks or crosses
+            each check.
+    simple_explanation:
+      blocks:
+        - type: table
+          caption: requests essentials
+          headers: [Code, What it does]
+          rows:
+            - ['`requests.get(url, params={"limit": 2}, timeout=5)`', 'GET with query string `?limit=2`']
+            - ['`requests.post(url, json={...}, timeout=5)`', 'Sends a JSON body and sets `Content-Type: application/json`']
+            - ['`response.status_code`', 'The status code as an int']
+            - ['`response.json()`', 'Parses the body as JSON into dicts and lists']
+            - ['`response.headers["Location"]`', 'Header lookup (names are case-insensitive)']
+            - ['`response.elapsed`', 'Time between sending the request and receiving the response headers']
+            - ['`requests.Session()`', 'Reuses connections and keeps headers (such as Authorization) across requests']
+        - type: callout
+          tone: warning
+          text: >-
+            requests has **no default timeout** — without `timeout=`, a request to a server that never answers can wait
+            forever. Set a timeout on every call.
+    practical_implementation:
+      blocks:
+        - type: paragraph
+          text: >-
+            Install the libraries with `pip install pytest requests`, start the practice API, save the file below as
+            `test_books_api.py` and run `pytest -v`.
+        - type: code
+          language: python
+          caption: test_books_api.py
+          code: |
+            import pytest
+            import requests
+
+            BASE_URL = "http://localhost:3333"
+            TIMEOUT = 5  # seconds
+
+
+            @pytest.fixture(autouse=True)
+            def reset_data():
+                """Start every test from the same three books (a practice-API feature)."""
+                requests.post(f"{BASE_URL}/reset", timeout=TIMEOUT).raise_for_status()
+
+
+            @pytest.fixture
+            def alice():
+                """A session logged in as alice."""
+                with requests.Session() as session:
+                    response = session.post(
+                        f"{BASE_URL}/auth/login",
+                        json={"username": "alice", "password": "alice-pass"},
+                        timeout=TIMEOUT,
+                    )
+                    assert response.status_code == 200, response.text
+                    session.headers["Authorization"] = f"Bearer {response.json()['token']}"
+                    yield session
+
+
+            def test_list_books():
+                response = requests.get(f"{BASE_URL}/books", timeout=TIMEOUT)
+
+                assert response.status_code == 200
+                assert response.headers["Content-Type"].startswith("application/json")
+                body = response.json()
+                assert body["total"] == 3
+                assert [book["title"] for book in body["items"]] == [
+                    "Clean Code",
+                    "The Pragmatic Programmer",
+                    "Refactoring",
+                ]
+
+
+            def test_filter_by_author_is_case_insensitive():
+                response = requests.get(f"{BASE_URL}/books", params={"author": "FOWLER"}, timeout=TIMEOUT)
+
+                assert response.status_code == 200
+                assert [book["title"] for book in response.json()["items"]] == ["Refactoring"]
+
+
+            def test_unknown_book_returns_404():
+                response = requests.get(f"{BASE_URL}/books/9999", timeout=TIMEOUT)
+
+                assert response.status_code == 404
+                assert response.json() == {"error": "Book not found"}
+
+
+            def test_create_book(alice):
+                new_book = {"title": "Python Testing with pytest", "author": "Brian Okken", "year": 2022}
+
+                response = alice.post(f"{BASE_URL}/books", json=new_book, timeout=TIMEOUT)
+
+                assert response.status_code == 201, response.text
+                created = response.json()
+                assert created == {**new_book, "id": created["id"], "available": True}
+                assert response.headers["Location"] == f"/books/{created['id']}"
+
+                # The book is really stored: read it back through the Location header.
+                stored = requests.get(BASE_URL + response.headers["Location"], timeout=TIMEOUT)
+                assert stored.json() == created
+
+
+            def test_update_own_book(alice):
+                created = alice.post(
+                    f"{BASE_URL}/books", json={"title": "Draft", "author": "Alice", "year": 2024}, timeout=TIMEOUT
+                ).json()
+                changed = {"title": "Final", "author": "Alice", "year": 2025, "available": False}
+
+                response = alice.put(f"{BASE_URL}/books/{created['id']}", json=changed, timeout=TIMEOUT)
+
+                assert response.status_code == 200
+                assert response.json() == {"id": created["id"], **changed}
+
+
+            def test_creating_a_book_needs_a_token():
+                response = requests.post(
+                    f"{BASE_URL}/books", json={"title": "T", "author": "A", "year": 2000}, timeout=TIMEOUT
+                )
+
+                assert response.status_code == 401
+                assert response.headers["WWW-Authenticate"] == "Bearer"
+        - type: list
+          items:
+            - '`autouse=True` makes `reset_data` run before every test without being requested, so tests never depend on each other.'
+            - 'The `alice` fixture logs in and yields a session whose `Authorization` header is sent with every request; the `with` block closes it after the test.'
+            - '`assert response.status_code == 201, response.text` prints the response body when the assertion fails — the fastest clue to why.'
+            - '`test_create_book` checks the status, the whole body, the `Location` header **and** that the data was stored.'
+        - type: code
+          language: text
+          caption: pytest -v
+          code: |
+            test_books_api.py::test_list_books PASSED
+            test_books_api.py::test_filter_by_author_is_case_insensitive PASSED
+            test_books_api.py::test_unknown_book_returns_404 PASSED
+            test_books_api.py::test_create_book PASSED
+            test_books_api.py::test_update_own_book PASSED
+            test_books_api.py::test_creating_a_book_needs_a_token PASSED
+    common_mistakes:
+      blocks:
+        - type: list
+          items:
+            - '**No timeout** — see the warning above.'
+            - '**Using `data=` instead of `json=`** for JSON bodies. `data=` with a dict sends form fields (`application/x-www-form-urlencoded`).'
+            - '**Calling `response.json()` before checking the status.** An error page may not be JSON, and the parse error hides the real problem.'
+            - '**Asserting `response.ok`** (any status below 400) when the test should check for one exact status such as `201`.'
+    exercises_beginner:
+      blocks:
+        - type: exercise
+          prompt: 'Write a test that checks `GET /books?limit=2&offset=1` returns two books, starting with "The Pragmatic Programmer", and that `total` is still 3.'
+          solution: |
+            ```python
+            def test_pagination():
+                response = requests.get(f"{BASE_URL}/books", params={"limit": 2, "offset": 1}, timeout=TIMEOUT)
+
+                assert response.status_code == 200
+                body = response.json()
+                assert [b["title"] for b in body["items"]] == ["The Pragmatic Programmer", "Refactoring"]
+                assert (body["total"], body["limit"], body["offset"]) == (3, 2, 1)
+            ```
+        - type: exercise
+          prompt: 'Why does `test_create_book` also send a GET request after the POST?'
+          solution: 'A `201` and a correct-looking body only show what the server answered. Reading the book back proves it was really stored, and that the `Location` header points to the right resource.'
+    interview_questions:
+      blocks:
+        - type: qa
+          items:
+            - q: How do you handle authentication in a pytest API suite?
+              a: >-
+                A fixture logs in once (per test, module or session, depending on scope), reads the token and sets the
+                `Authorization` header on a `requests.Session`. Tests that need a logged-in user request the fixture;
+                tests for unauthenticated behaviour use a plain request without it.
+            - q: Why use requests.Session in tests?
+              a: >-
+                It reuses TCP connections (faster), and keeps headers, cookies and authentication across requests, so a
+                fixture can set them once.
+    topic_assessment:
+      blocks:
+        - type: qa
+          items:
+            - q: Which requests argument sends a Python dict as a JSON body?
+              a: '`json=` — for example `requests.post(url, json={"title": "T"})`.'
+            - q: What does `autouse=True` do on a pytest fixture?
+              a: It makes the fixture run for every test in its scope without the tests naming it as an argument.
+  intermediate:
+    internals:
+      blocks:
+        - type: heading
+          text: Parametrized negative tests and authorization checks
+        - type: paragraph
+          text: >-
+            Validation rules are a perfect fit for `@pytest.mark.parametrize`: one test function, one row per invalid
+            input, each reported separately. Authorization rules need several users, so the fixtures build a logged-in
+            session for any user name.
+        - type: code
+          language: python
+          caption: test_book_rules.py
+          code: |
+            from datetime import date
+
+            import pytest
+            import requests
+
+            BASE_URL = "http://localhost:3333"
+            TIMEOUT = 5
+            PASSWORDS = {"alice": "alice-pass", "bob": "bob-pass", "admin": "admin-pass"}
+            VALID = {"title": "T", "author": "A", "year": 2000}
+
+
+            @pytest.fixture(autouse=True)
+            def reset_data():
+                requests.post(f"{BASE_URL}/reset", timeout=TIMEOUT).raise_for_status()
+
+
+            @pytest.fixture
+            def login():
+                """Factory fixture: login("bob") returns a session logged in as bob."""
+                sessions = []
+
+                def _login(username):
+                    session = requests.Session()
+                    sessions.append(session)
+                    response = session.post(
+                        f"{BASE_URL}/auth/login",
+                        json={"username": username, "password": PASSWORDS[username]},
+                        timeout=TIMEOUT,
+                    )
+                    assert response.status_code == 200, response.text
+                    session.headers["Authorization"] = f"Bearer {response.json()['token']}"
+                    return session
+
+                yield _login
+                for session in sessions:
+                    session.close()
+
+
+            @pytest.mark.parametrize(
+                "changes, message",
+                [
+                    ({"title": ""}, "title must be a string of 1 to 200 characters"),
+                    ({"title": "x" * 201}, "title must be a string of 1 to 200 characters"),
+                    ({"author": None}, "author must be a string of 1 to 100 characters"),
+                    ({"year": 1449}, "year must be an integer"),
+                    ({"year": date.today().year + 1}, "year must be an integer"),
+                    ({"year": "2000"}, "year must be an integer"),
+                    ({"year": 1999.5}, "year must be an integer"),
+                    ({"available": "yes"}, "available must be a boolean"),
+                    ({"isbn": "978-0"}, "unknown field: isbn"),
+                ],
+                ids=["empty title", "title 201 chars", "null author", "year 1449", "next year",
+                     "year as string", "year 1999.5", "available as string", "unknown field"],
+            )
+            def test_invalid_book_is_rejected(login, changes, message):
+                alice = login("alice")
+
+                response = alice.post(f"{BASE_URL}/books", json={**VALID, **changes}, timeout=TIMEOUT)
+
+                assert response.status_code == 400
+                body = response.json()
+                assert body["error"] == "Validation failed"
+                assert any(detail.startswith(message) for detail in body["details"]), body["details"]
+                # Nothing was stored.
+                assert requests.get(f"{BASE_URL}/books", timeout=TIMEOUT).json()["total"] == 3
+
+
+            @pytest.mark.parametrize(
+                "changes",
+                [{"title": "x"}, {"title": "x" * 200}, {"year": 1450}, {"year": date.today().year}],
+                ids=["title 1 char", "title 200 chars", "year 1450", "current year"],
+            )
+            def test_boundary_values_are_accepted(login, changes):
+                response = login("alice").post(f"{BASE_URL}/books", json={**VALID, **changes}, timeout=TIMEOUT)
+
+                assert response.status_code == 201, response.text
+
+
+            def test_non_json_body_is_rejected(login):
+                response = login("alice").post(
+                    f"{BASE_URL}/books", data="title=T", headers={"Content-Type": "text/plain"}, timeout=TIMEOUT
+                )
+
+                assert response.status_code == 415
+
+
+            def test_users_cannot_change_other_users_books(login):
+                alice, bob = login("alice"), login("bob")
+                book = alice.post(f"{BASE_URL}/books", json=VALID, timeout=TIMEOUT).json()
+
+                response = bob.put(f"{BASE_URL}/books/{book['id']}", json={**VALID, "title": "Hacked"}, timeout=TIMEOUT)
+
+                assert response.status_code == 403
+                assert requests.get(f"{BASE_URL}/books/{book['id']}", timeout=TIMEOUT).json()["title"] == "T"
+
+
+            @pytest.mark.parametrize("username, expected", [("alice", 403), ("admin", 204)])
+            def test_only_admins_can_delete(login, username, expected):
+                response = login(username).delete(f"{BASE_URL}/books/1", timeout=TIMEOUT)
+
+                assert response.status_code == expected
+                still_there = requests.get(f"{BASE_URL}/books/1", timeout=TIMEOUT).status_code == 200
+                assert still_there == (expected == 403)
+
+
+            def test_delete_is_idempotent(login):
+                admin = login("admin")
+
+                first = admin.delete(f"{BASE_URL}/books/3", timeout=TIMEOUT)
+                second = admin.delete(f"{BASE_URL}/books/3", timeout=TIMEOUT)
+
+                assert (first.status_code, second.status_code) == (204, 404)
+                assert requests.get(f"{BASE_URL}/books/3", timeout=TIMEOUT).status_code == 404
+        - type: list
+          items:
+            - 'The `ids` give each case a readable name in the report, for example `test_invalid_book_is_rejected[year 1449]`.'
+            - 'Every negative test also checks that **nothing changed** on the server.'
+            - '`login` is a *factory fixture*: it returns a function, so one test can log in as several users, and it closes every session afterwards.'
+    practical_implementation:
+      blocks:
+        - type: heading
+          text: An API client layer and conftest.py
+        - type: paragraph
+          text: >-
+            As a suite grows, URLs and request details get repeated in hundreds of tests. An **API client** class — the
+            API equivalent of a page object — keeps them in one place, so tests read like the behaviour they check and an
+            endpoint change is fixed once.
+        - type: code
+          language: python
+          caption: test_with_client.py (in a real project, split into books_client.py, conftest.py and test files)
+          code: |
+            import os
+
+            import pytest
+            import requests
+
+
+            class BooksClient:
+                """Knows the practice API's URLs and payloads; tests only express intent."""
+
+                def __init__(self, base_url, timeout=5):
+                    self.base_url = base_url
+                    self.timeout = timeout
+                    self.session = requests.Session()
+
+                def _request(self, method, path, **kwargs):
+                    return self.session.request(method, self.base_url + path, timeout=self.timeout, **kwargs)
+
+                def login(self, username, password):
+                    response = self._request("POST", "/auth/login", json={"username": username, "password": password})
+                    response.raise_for_status()
+                    self.session.headers["Authorization"] = f"Bearer {response.json()['token']}"
+                    return self
+
+                def reset(self):
+                    self._request("POST", "/reset").raise_for_status()
+
+                def list_books(self, **params):
+                    return self._request("GET", "/books", params=params)
+
+                def get_book(self, book_id):
+                    return self._request("GET", f"/books/{book_id}")
+
+                def create_book(self, title, author, year, **extra):
+                    return self._request("POST", "/books", json={"title": title, "author": author, "year": year, **extra})
+
+                def close(self):
+                    self.session.close()
+
+
+            # --- conftest.py ---
+            @pytest.fixture
+            def client():
+                books = BooksClient(os.environ.get("API_BASE_URL", "http://localhost:3333"))
+                books.reset()
+                yield books
+                books.close()
+
+
+            # --- test_books.py ---
+            def test_created_book_can_be_found_by_author(client):
+                client.login("alice", "alice-pass")
+
+                created = client.create_book("Domain-Driven Design", "Eric Evans", 2003)
+                found = client.list_books(author="evans")
+
+                assert created.status_code == 201
+                assert found.json()["items"] == [created.json()]
+
+
+            def test_response_time_is_acceptable(client):
+                response = client.get_book(1)
+
+                assert response.status_code == 200
+                assert response.elapsed.total_seconds() < 0.5
+        - type: callout
+          tone: note
+          text: >-
+            Everything is in one file here so the example runs on its own. In a project, move the client to
+            `books_client.py` and the fixture to `conftest.py`, which pytest loads automatically for every test in its
+            folder. The base URL comes from the `API_BASE_URL` environment variable, so the same tests run against any
+            environment. (A command-line option such as `--base-url` is another choice; its `pytest_addoption` hook only
+            works in `conftest.py` or a plugin, not in a test file.)
+        - type: code
+          language: bash
+          caption: Running the suite for CI
+          code: |
+            API_BASE_URL=http://localhost:3333 pytest -v --junitxml=results/api-tests.xml
+            # Windows PowerShell:  $env:API_BASE_URL = "http://localhost:3333"; pytest -v --junitxml=results/api-tests.xml
+            # parallel runs need the pytest-xdist plugin and tests that do not share data:
+            # pip install pytest-xdist  then  pytest -n 4
+    scenarios:
+      blocks:
+        - type: paragraph
+          text: >-
+            A suite that reset shared data before every test worked well — until it was run in parallel with
+            `pytest -n 4`, when one worker's reset wiped another worker's books mid-test. The team switched to tests that
+            create their own uniquely named data and never reset globally, and kept the reset only for a single-worker
+            smoke run. Data isolation is the price of parallel API tests.
+    common_mistakes:
+      blocks:
+        - type: list
+          items:
+            - '**Tests that call `requests` directly everywhere** — an endpoint rename then touches hundreds of files.'
+            - '**Logging in for every request** when the token is valid for an hour. Use a fixture with a wider scope (`scope="session"`) for read-only users, if tests do not change that user''s state.'
+            - '**Time limits that are too tight for CI machines**, making tests flaky. Keep functional tests'' time checks generous; measure performance separately.'
+    exercises_intermediate:
+      blocks:
+        - type: exercise
+          prompt: 'Add a parametrized test for invalid `limit` values on `GET /books` (0, 51, -1, "abc", 2.5) and valid boundaries (1, 50).'
+          solution: |
+            ```python
+            @pytest.mark.parametrize("limit, expected", [
+                (0, 400), (51, 400), (-1, 400), ("abc", 400), (2.5, 400), (1, 200), (50, 200),
+            ])
+            def test_limit_validation(limit, expected):
+                response = requests.get(f"{BASE_URL}/books", params={"limit": limit}, timeout=TIMEOUT)
+                assert response.status_code == expected
+            ```
+        - type: exercise
+          prompt: 'Add a `BooksClient` method `update_book` and a test proving that an admin can update a book owned by alice.'
+          solution: |
+            ```python
+            def update_book(self, book_id, **fields):
+                return self._request("PUT", f"/books/{book_id}", json=fields)
+
+            def test_admin_can_update_any_book(client):
+                alice = BooksClient(client.base_url).login("alice", "alice-pass")
+                book = alice.create_book("Mine", "Alice", 2024).json()
+                client.login("admin", "admin-pass")
+
+                response = client.update_book(book["id"], title="Edited", author="Alice", year=2024)
+
+                assert response.status_code == 200
+                assert response.json()["title"] == "Edited"
+                alice.close()
+            ```
+    interview_questions:
+      blocks:
+        - type: qa
+          items:
+            - q: How would you structure a Python API test framework?
+              a: >-
+                An API client layer that wraps endpoints (one class per resource or service), configuration (base URL,
+                credentials) from environment variables or command-line options, fixtures in conftest.py for clients,
+                authentication and test data, tests that express behaviour with plain asserts, schema validation for
+                responses, parametrization for data-driven cases, and JUnit or HTML reports in CI.
+            - q: How do you test that a user cannot modify another user's data?
+              a: >-
+                Create the resource as user A, then attempt to read, update or delete it as user B and assert `403` (or
+                `404` if the API hides existence), and verify the resource is unchanged. This tests for broken object
+                level authorization, the top risk in the OWASP API Security Top 10.

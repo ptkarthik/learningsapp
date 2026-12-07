@@ -1,0 +1,776 @@
+slug: java-exceptions
+title: Java Exceptions for Testers
+summary: Handle and test errors properly — the exception hierarchy, checked versus unchecked exceptions, try/catch/finally, try-with-resources, custom exceptions, exception chaining, retries, and how JUnit reports and asserts exceptions.
+baseDifficulty: beginner
+estMinutes: 55
+technologies: [java]
+techVersionNote: Run on JDK 21.0.3 with Maven 3.9.9 and JUnit 6.1.3 (release 21).
+provenance:
+  authorKind: ai
+  model: claude-opus-5-5
+  promptVersion: java-core-1
+prerequisites:
+  - { slug: java-inheritance-interfaces-polymorphism, strength: required }
+objectives:
+  beginner:
+    - Read the exception hierarchy and tell checked from unchecked exceptions.
+    - Catch exceptions with try/catch/finally and multi-catch, and close resources with try-with-resources.
+    - Write a custom exception that carries useful details such as an HTTP status.
+    - Assert expected exceptions with assertThrows and understand failures versus errors in test reports.
+  intermediate:
+    - Chain exceptions with a cause and read "Caused by" sections in stack traces.
+    - Avoid swallowed exceptions, over-broad catches and finally-block traps.
+    - Build a small retry helper that retries only temporary failures.
+    - Use assertAll, assertThrowsExactly and assertTimeout to write clear checks.
+references:
+  - url: https://dev.java/learn/exceptions/
+    title: Exceptions
+    publisher: Oracle (dev.java)
+    isOfficial: true
+  - url: https://docs.oracle.com/javase/tutorial/essential/exceptions/index.html
+    title: The Java Tutorials — Exceptions
+    publisher: Oracle
+    isOfficial: true
+  - url: https://docs.oracle.com/javase/tutorial/essential/exceptions/tryResourceClose.html
+    title: The try-with-resources Statement
+    publisher: Oracle
+    isOfficial: true
+  - url: https://docs.oracle.com/en/java/javase/21/docs/api/java.base/java/lang/Throwable.html
+    title: java.lang.Throwable (Java 21 API)
+    publisher: Oracle
+    isOfficial: true
+  - url: https://docs.junit.org/current/user-guide/#writing-tests-assertions
+    title: JUnit User Guide — Assertions
+    publisher: JUnit
+    isOfficial: true
+
+levels:
+  beginner:
+    what_is:
+      blocks:
+        - type: paragraph
+          text: >-
+            An **exception** is an object that signals that something went wrong — a file is missing, a number cannot be
+            parsed, an element was not found. When code **throws** an exception, Java stops the normal flow and looks up
+            the call stack for a matching `catch` block. If nothing catches it, the thread ends and the exception's
+            **stack trace** is printed. In a test, an uncaught exception makes the test fail with an error.
+        - type: code
+          language: text
+          caption: The exception hierarchy (simplified)
+          code: |
+            Throwable
+            ├── Error                         serious JVM problems: OutOfMemoryError, StackOverflowError — do not catch
+            └── Exception                     checked: the compiler forces you to handle or declare them
+                ├── IOException               e.g. FileNotFoundException, NoSuchFileException
+                ├── InterruptedException
+                └── RuntimeException          unchecked: programming errors and invalid input
+                    ├── NullPointerException
+                    ├── IllegalArgumentException  →  NumberFormatException
+                    ├── IllegalStateException
+                    ├── IndexOutOfBoundsException
+                    └── UnsupportedOperationException
+            (JUnit's AssertionFailedError is an Error subclass: AssertionError)
+    why_exists:
+      blocks:
+        - type: paragraph
+          text: >-
+            Exceptions separate the normal path from error handling and carry details — a message, the place it
+            happened, and the original cause. Testers meet them every day: Selenium throws `NoSuchElementException` and
+            `TimeoutException`, file reading throws `IOException`, and the product under test should throw
+            `IllegalArgumentException` for bad input. Knowing how to read, catch, throw and assert exceptions is the
+            difference between a test that explains a failure and one that hides it.
+    analogy:
+      blocks:
+        - type: paragraph
+          text: >-
+            An exception is like a fire alarm. Whoever detects the problem pulls the alarm (`throw`); work stops on that
+            floor and the alarm goes up the building until someone responsible handles it (`catch`). Whatever happens,
+            the doors are closed on the way out (`finally` / try-with-resources). Disconnecting the alarm because it is
+            noisy (an empty `catch`) does not put out the fire.
+    simple_explanation:
+      blocks:
+        - type: table
+          headers: ['', Checked exceptions, Unchecked exceptions]
+          rows:
+            - ['Superclass', '`Exception` (but not `RuntimeException`)', '`RuntimeException`']
+            - ['Compiler', 'Must be caught or declared with `throws`', 'No requirement']
+            - ['Typical meaning', 'Something outside your control: files, network, interruption', 'A bug or invalid input: null, wrong argument, wrong state']
+            - ['Examples', '`IOException`, `InterruptedException`', '`NullPointerException`, `IllegalArgumentException`, Selenium''s `WebDriverException`']
+        - type: code
+          language: java
+          caption: The syntax
+          code: |
+            try {
+                int port = Integer.parseInt(text);           // may throw NumberFormatException
+                connect(port);                               // may throw IOException
+            } catch (NumberFormatException e) {             // most specific first
+                System.out.println("not a number: " + text);
+            } catch (IOException | IllegalStateException e) { // multi-catch: several types, one block
+                System.out.println("could not connect: " + e.getMessage());
+            } finally {
+                System.out.println("always runs");            // with or without an exception
+            }
+
+            try (BufferedReader reader = Files.newBufferedReader(path)) {   // try-with-resources
+                return reader.readLine();
+            }                                                 // reader.close() is called automatically
+
+            throw new IllegalArgumentException("quantity must be positive: " + quantity);
+        - type: list
+          items:
+            - '`throw` raises an exception; `throws` in a method signature declares that the method may throw a checked exception.'
+            - '`e.getMessage()` returns the message; `e.getCause()` the underlying exception; `e.printStackTrace()` prints the whole trace.'
+            - 'In tests, `assertThrows(Type.class, () -> code())` passes only when the code throws that type (or a subtype) and returns the exception for further checks.'
+    practical_implementation:
+      blocks:
+        - type: code
+          language: xml
+          caption: pom.xml
+          code: |
+            <?xml version="1.0" encoding="UTF-8"?>
+            <project xmlns="http://maven.apache.org/POM/4.0.0"
+                     xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+                     xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
+              <modelVersion>4.0.0</modelVersion>
+              <groupId>com.example</groupId>
+              <artifactId>java-exceptions</artifactId>
+              <version>1.0-SNAPSHOT</version>
+
+              <properties>
+                <maven.compiler.release>21</maven.compiler.release>
+                <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
+              </properties>
+
+              <dependencies>
+                <dependency>
+                  <groupId>org.junit.jupiter</groupId>
+                  <artifactId>junit-jupiter</artifactId>
+                  <version>6.1.3</version>
+                  <scope>test</scope>
+                </dependency>
+              </dependencies>
+
+              <build>
+                <plugins>
+                  <plugin>
+                    <groupId>org.apache.maven.plugins</groupId>
+                    <artifactId>maven-compiler-plugin</artifactId>
+                    <version>3.16.0</version>
+                  </plugin>
+                  <plugin>
+                    <groupId>org.apache.maven.plugins</groupId>
+                    <artifactId>maven-surefire-plugin</artifactId>
+                    <version>3.6.1</version>
+                  </plugin>
+                </plugins>
+              </build>
+            </project>
+        - type: code
+          language: java
+          caption: src/main/java/com/example/errors/ApiException.java
+          code: |
+            package com.example.errors;
+
+            /** Unchecked custom exception that carries the HTTP status of a failed call. */
+            public class ApiException extends RuntimeException {
+
+                private final int status;
+
+                public ApiException(int status, String message) {
+                    super("HTTP " + status + ": " + message);
+                    this.status = status;
+                }
+
+                public ApiException(int status, String message, Throwable cause) {
+                    super("HTTP " + status + ": " + message, cause);   // keep the original exception
+                    this.status = status;
+                }
+
+                public int status() {
+                    return status;
+                }
+
+                public boolean isTemporary() {
+                    return status == 429 || status == 503;
+                }
+            }
+        - type: code
+          language: java
+          caption: src/main/java/com/example/errors/TestConfig.java
+          code: |
+            package com.example.errors;
+
+            import java.io.IOException;
+            import java.nio.file.Files;
+            import java.nio.file.Path;
+
+            public class TestConfig {
+
+                /** Unchecked: an invalid value is a mistake in the configuration. */
+                public static int parsePort(String value) {
+                    try {
+                        int port = Integer.parseInt(value.trim());
+                        if (port < 1 || port > 65_535) {
+                            throw new IllegalArgumentException("port out of range: " + port);
+                        }
+                        return port;
+                    } catch (NumberFormatException e) {
+                        throw new IllegalArgumentException("port is not a number: '" + value + "'", e);
+                    }
+                }
+
+                /** Checked: the caller must decide what to do when the file cannot be read. */
+                public static String firstLine(Path file) throws IOException {
+                    try (var lines = Files.lines(file)) {          // closed automatically
+                        return lines.findFirst().orElse("");
+                    }
+                }
+
+                /** Returns a default instead of failing — only when that is really acceptable. */
+                public static int portOrDefault(String value, int defaultPort) {
+                    try {
+                        return parsePort(value);
+                    } catch (IllegalArgumentException e) {
+                        return defaultPort;
+                    }
+                }
+            }
+        - type: code
+          language: java
+          caption: src/main/java/com/example/errors/FakeConnection.java
+          code: |
+            package com.example.errors;
+
+            import java.util.List;
+
+            /** A resource that must be closed — like a database connection or a WebDriver session. */
+            public class FakeConnection implements AutoCloseable {
+
+                private final List<String> log;
+
+                public FakeConnection(List<String> log) {
+                    this.log = log;
+                    log.add("open");
+                }
+
+                public String query(String sql) {
+                    if (sql.isBlank()) {
+                        throw new IllegalArgumentException("empty query");
+                    }
+                    log.add("query " + sql);
+                    return "1 row";
+                }
+
+                @Override
+                public void close() {
+                    log.add("close");
+                }
+            }
+        - type: code
+          language: java
+          caption: src/test/java/com/example/errors/ExceptionBasicsTest.java
+          code: |
+            package com.example.errors;
+
+            import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
+            import static org.junit.jupiter.api.Assertions.assertEquals;
+            import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+            import static org.junit.jupiter.api.Assertions.assertThrows;
+            import static org.junit.jupiter.api.Assertions.assertTrue;
+
+            import java.io.IOException;
+            import java.nio.file.NoSuchFileException;
+            import java.nio.file.Path;
+            import java.util.ArrayList;
+            import java.util.List;
+            import org.junit.jupiter.api.Test;
+            import org.junit.jupiter.api.io.TempDir;
+
+            class ExceptionBasicsTest {
+
+                @Test
+                void invalidInputThrowsWithAHelpfulMessage() {
+                    IllegalArgumentException error =
+                        assertThrows(IllegalArgumentException.class, () -> TestConfig.parsePort("80a"));
+                    assertEquals("port is not a number: '80a'", error.getMessage());
+                    assertInstanceOf(NumberFormatException.class, error.getCause());   // original kept as cause
+
+                    assertThrows(IllegalArgumentException.class, () -> TestConfig.parsePort("70000"));
+                    assertEquals(8080, assertDoesNotThrow(() -> TestConfig.parsePort(" 8080 ")));
+                }
+
+                @Test
+                void catchingToUseADefault() {
+                    assertEquals(3000, TestConfig.portOrDefault("oops", 3000));
+                }
+
+                @Test
+                void checkedExceptionsMustBeHandledOrDeclared(@TempDir Path dir) throws IOException {
+                    Path missing = dir.resolve("missing.properties");
+                    assertThrows(NoSuchFileException.class, () -> TestConfig.firstLine(missing));
+
+                    Path config = dir.resolve("env.txt");
+                    java.nio.file.Files.writeString(config, "env=staging\nport=8080\n");
+                    assertEquals("env=staging", TestConfig.firstLine(config));
+                }
+
+                @Test
+                void finallyAlwaysRuns() {
+                    List<String> steps = new ArrayList<>();
+                    try {
+                        steps.add("try");
+                        Integer.parseInt("x");
+                        steps.add("not reached");
+                    } catch (NumberFormatException e) {
+                        steps.add("catch");
+                    } finally {
+                        steps.add("finally");
+                    }
+                    assertEquals(List.of("try", "catch", "finally"), steps);
+                }
+
+                @Test
+                void tryWithResourcesClosesEvenWhenAnExceptionIsThrown() {
+                    List<String> log = new ArrayList<>();
+                    assertThrows(IllegalArgumentException.class, () -> {
+                        try (FakeConnection connection = new FakeConnection(log)) {
+                            connection.query("   ");
+                        }
+                    });
+                    assertEquals(List.of("open", "close"), log);
+                }
+
+                @Test
+                void customExceptionCarriesDetails() {
+                    ApiException error = assertThrows(ApiException.class, () -> {
+                        throw new ApiException(503, "Service Unavailable");
+                    });
+                    assertEquals(503, error.status());
+                    assertTrue(error.isTemporary());
+                    assertEquals("HTTP 503: Service Unavailable", error.getMessage());
+                }
+            }
+        - type: code
+          language: text
+          caption: mvn test (summary)
+          code: |
+            [INFO] Tests run: 6, Failures: 0, Errors: 0, Skipped: 0 -- in com.example.errors.ExceptionBasicsTest
+            [INFO] BUILD SUCCESS
+        - type: list
+          items:
+            - '`throws IOException` on the test method is the simplest way to handle checked exceptions in tests: if one happens, the test fails and shows it.'
+            - '`@TempDir` gives the test a fresh temporary folder that JUnit deletes afterwards.'
+            - '`new IllegalArgumentException(message, e)` keeps the original `NumberFormatException` as the **cause**, so nothing is lost.'
+            - 'Surefire counts a test that fails an assertion as a **failure**, and a test that throws any other exception as an **error** — an error often means the test itself (or the environment) is broken.'
+    common_mistakes:
+      blocks:
+        - type: list
+          items:
+            - '**Empty catch blocks** (`catch (Exception e) {}`). The problem disappears from the logs and shows up later somewhere else.'
+            - '**Catching `Exception` or `Throwable` everywhere.** You also catch bugs (NullPointerException) and even assertion failures you did not mean to handle.'
+            - '**try/catch around an assertion** in a test. If the catch swallows `AssertionError`, the test passes although the check failed.'
+            - '**Testing for exceptions with try/catch and no `fail()`.** If no exception is thrown, the test passes. Use `assertThrows`.'
+            - '**Losing the cause:** `throw new RuntimeException("failed")` inside a catch without passing `e`.'
+            - '**Forgetting to close resources** (files, connections, drivers). Use try-with-resources or a JUnit `@AfterEach`.'
+            - '**Messages without values.** "Invalid input" helps nobody; "port out of range: 70000" does.'
+    exercises_beginner:
+      blocks:
+        - type: exercise
+          prompt: 'Write `parseQuantity(String text)` that returns a positive int, throws IllegalArgumentException("quantity must be positive: 0") for zero or negative numbers, and wraps NumberFormatException with the message "quantity is not a number: ''abc''". Then write the tests.'
+          solution: |
+            ```java
+            public static int parseQuantity(String text) {
+                int quantity;
+                try {
+                    quantity = Integer.parseInt(text);
+                } catch (NumberFormatException e) {
+                    throw new IllegalArgumentException("quantity is not a number: '" + text + "'", e);
+                }
+                if (quantity <= 0) {
+                    throw new IllegalArgumentException("quantity must be positive: " + quantity);
+                }
+                return quantity;
+            }
+
+            @Test
+            void quantityRules() {
+                assertEquals(3, parseQuantity("3"));
+                assertEquals("quantity must be positive: 0",
+                    assertThrows(IllegalArgumentException.class, () -> parseQuantity("0")).getMessage());
+                assertEquals("quantity is not a number: 'abc'",
+                    assertThrows(IllegalArgumentException.class, () -> parseQuantity("abc")).getMessage());
+            }
+            ```
+        - type: exercise
+          prompt: What is wrong with this test, and how do you fix it?
+          hint: What happens when withdraw does not throw?
+          solution: |
+            ```java
+            @Test
+            void overdraftIsRejected() {
+                try {
+                    account.withdraw(1000);
+                } catch (IllegalStateException e) {
+                    assertEquals("insufficient funds", e.getMessage());
+                }
+            }
+            ```
+            If `withdraw` does not throw, the catch block never runs and the test passes — the bug goes unnoticed. Use:
+            ```java
+            IllegalStateException e = assertThrows(IllegalStateException.class, () -> account.withdraw(1000));
+            assertEquals("insufficient funds", e.getMessage());
+            ```
+        - type: exercise
+          prompt: Is each of these checked or unchecked? NumberFormatException, FileNotFoundException, NullPointerException, InterruptedException, Selenium's NoSuchElementException.
+          solution: >-
+            Unchecked, checked, unchecked, checked, unchecked. NumberFormatException extends IllegalArgumentException
+            (a RuntimeException); FileNotFoundException extends IOException; Selenium's exceptions extend
+            WebDriverException, which is a RuntimeException.
+    interview_questions:
+      blocks:
+        - type: qa
+          items:
+            - q: What is the difference between checked and unchecked exceptions?
+              a: >-
+                Checked exceptions extend Exception but not RuntimeException; the compiler forces callers to catch or
+                declare them — they represent recoverable conditions outside the program's control (IO, interruption).
+                Unchecked exceptions extend RuntimeException; they usually represent programming errors or invalid input
+                and need no declaration.
+            - q: What is the difference between throw and throws?
+              a: '`throw` is a statement that raises an exception object; `throws` is part of a method signature listing checked exceptions the method may propagate.'
+            - q: Does finally always run?
+              a: >-
+                It runs whether the try block completes normally, returns or throws. It does not run if the JVM exits
+                (`System.exit`), the thread is killed, or the machine crashes.
+            - q: What is try-with-resources?
+              a: >-
+                A try statement that declares resources implementing AutoCloseable; they are closed automatically in
+                reverse order when the block ends, even after an exception. It replaces finally blocks with manual close
+                calls.
+            - q: What is the difference between a failure and an error in a JUnit/Surefire report?
+              a: >-
+                A failure is an assertion that did not hold (AssertionError) — the product behaved differently than
+                expected. An error is any other exception escaping the test — often a broken test, missing data or an
+                environment problem.
+    topic_assessment:
+      blocks:
+        - type: qa
+          items:
+            - q: In which order must catch blocks for IOException and FileNotFoundException appear?
+              a: FileNotFoundException first. A catch for the parent type first would make the subtype's block unreachable, which does not compile.
+            - q: What does assertThrows return?
+              a: The thrown exception, so you can check its message, cause or custom fields.
+            - q: Which interface must a class implement to be used in try-with-resources?
+              a: '`AutoCloseable` (or its subinterface `Closeable`).'
+  intermediate:
+    internals:
+      blocks:
+        - type: heading
+          text: Stack traces and causes
+        - type: paragraph
+          text: >-
+            A stack trace lists the method calls that were active when the exception was created, newest first. Each
+            line shows class, method, file and line number. When an exception is wrapped, the trace continues with
+            **"Caused by:"** and the original exception — usually the most useful part. Read the first line for *what*
+            happened, find the first line in **your** code for *where*, and read the last "Caused by" for *why*.
+        - type: code
+          language: text
+          caption: A wrapped exception as printed by printStackTrace (JDK 21; the test frames are shortened)
+          code: |
+            java.lang.IllegalArgumentException: port is not a number: '80a'
+                at com.example.errors.TestConfig.parsePort(TestConfig.java:18)
+                at com.example.errors.ExceptionBasicsTest.lambda$invalidInputThrowsWithAHelpfulMessage$0(ExceptionBasicsTest.java:22)
+                ...
+            Caused by: java.lang.NumberFormatException: For input string: "80a"
+                at java.base/java.lang.NumberFormatException.forInputString(NumberFormatException.java:67)
+                at java.base/java.lang.Integer.parseInt(Integer.java:662)
+                at java.base/java.lang.Integer.parseInt(Integer.java:778)
+                at com.example.errors.TestConfig.parsePort(TestConfig.java:12)
+                ... 1 more
+        - type: heading
+          text: Suppressed exceptions
+        - type: paragraph
+          text: >-
+            If the body of a try-with-resources throws and then `close()` throws too, the body's exception is the one
+            you see, and the close exception is attached to it as **suppressed** (`getSuppressed()`). With a hand-written
+            `finally { resource.close(); }`, the close exception would replace — and hide — the original one.
+        - type: heading
+          text: Designing exceptions in a framework
+        - type: list
+          items:
+            - 'Throw **unchecked** exceptions from framework code (page objects, API clients) — tests then stay free of `throws` clauses and try/catch noise. Wrap checked exceptions with a cause (`UncheckedIOException` is ready-made for `IOException`).'
+            - 'Put **context** in the message: the URL, the locator, the status, the response body (shortened). A failure report should explain itself without a debugger.'
+            - '**Retry only temporary problems** (HTTP 429/503, connection resets), a limited number of times, and keep the last exception. Retrying assertion failures hides real bugs.'
+            - '`InterruptedException` means someone asked the thread to stop: restore the flag with `Thread.currentThread().interrupt()` if you cannot rethrow it.'
+    practical_implementation:
+      blocks:
+        - type: code
+          language: java
+          caption: src/main/java/com/example/errors/Retry.java
+          code: |
+            package com.example.errors;
+
+            import java.util.function.Predicate;
+            import java.util.function.Supplier;
+
+            /** Retries an action while it fails with a temporary problem. */
+            public class Retry {
+
+                public static <T> T withRetries(int maxAttempts, Predicate<RuntimeException> isTemporary, Supplier<T> action) {
+                    RuntimeException last = null;
+                    for (int attempt = 1; attempt <= maxAttempts; attempt++) {
+                        try {
+                            return action.get();
+                        } catch (RuntimeException e) {
+                            if (!isTemporary.test(e)) {
+                                throw e;                    // permanent problem: fail immediately
+                            }
+                            last = e;
+                        }
+                    }
+                    throw new IllegalStateException("still failing after " + maxAttempts + " attempts", last);
+                }
+            }
+        - type: code
+          language: java
+          caption: src/main/java/com/example/errors/BrokenConnection.java
+          code: |
+            package com.example.errors;
+
+            /** A resource whose close() fails, to show suppressed exceptions. */
+            public class BrokenConnection implements AutoCloseable {
+
+                public void send() {
+                    throw new IllegalStateException("send failed");
+                }
+
+                @Override
+                public void close() {
+                    throw new IllegalStateException("close failed");
+                }
+            }
+        - type: code
+          language: java
+          caption: src/test/java/com/example/errors/ExceptionIntermediateTest.java
+          code: |
+            package com.example.errors;
+
+            import static org.junit.jupiter.api.Assertions.assertAll;
+            import static org.junit.jupiter.api.Assertions.assertEquals;
+            import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+            import static org.junit.jupiter.api.Assertions.assertThrows;
+            import static org.junit.jupiter.api.Assertions.assertThrowsExactly;
+            import static org.junit.jupiter.api.Assertions.assertTimeout;
+
+            import java.io.IOException;
+            import java.io.UncheckedIOException;
+            import java.time.Duration;
+            import java.util.concurrent.atomic.AtomicInteger;
+            import org.junit.jupiter.api.Test;
+
+            class ExceptionIntermediateTest {
+
+                @Test
+                void retriesTemporaryFailuresThenSucceeds() {
+                    AtomicInteger calls = new AtomicInteger();
+                    String body = Retry.withRetries(3, e -> e instanceof ApiException api && api.isTemporary(), () -> {
+                        if (calls.incrementAndGet() < 3) {
+                            throw new ApiException(503, "Service Unavailable");
+                        }
+                        return "{\"status\":\"ok\"}";
+                    });
+                    assertEquals("{\"status\":\"ok\"}", body);
+                    assertEquals(3, calls.get());
+                }
+
+                @Test
+                void doesNotRetryPermanentFailures() {
+                    AtomicInteger calls = new AtomicInteger();
+                    ApiException error = assertThrows(ApiException.class, () ->
+                        Retry.withRetries(3, e -> e instanceof ApiException api && api.isTemporary(), () -> {
+                            calls.incrementAndGet();
+                            throw new ApiException(404, "Not Found");
+                        }));
+                    assertEquals(404, error.status());
+                    assertEquals(1, calls.get());
+                }
+
+                @Test
+                void givesUpAndKeepsTheLastCause() {
+                    IllegalStateException error = assertThrows(IllegalStateException.class, () ->
+                        Retry.withRetries(2, e -> true, () -> {
+                            throw new ApiException(429, "Too Many Requests");
+                        }));
+                    assertEquals("still failing after 2 attempts", error.getMessage());
+                    assertEquals("HTTP 429: Too Many Requests", error.getCause().getMessage());
+                }
+
+                @Test
+                void closeFailureIsSuppressedNotLost() {
+                    IllegalStateException error = assertThrows(IllegalStateException.class, () -> {
+                        try (BrokenConnection connection = new BrokenConnection()) {
+                            connection.send();
+                        }
+                    });
+                    assertEquals("send failed", error.getMessage());
+                    assertEquals(1, error.getSuppressed().length);
+                    assertEquals("close failed", error.getSuppressed()[0].getMessage());
+                }
+
+                @Test
+                void wrapCheckedExceptionsWithACause() {
+                    UncheckedIOException error = assertThrows(UncheckedIOException.class, () -> {
+                        try {
+                            throw new IOException("disk full");
+                        } catch (IOException e) {
+                            throw new UncheckedIOException("could not save screenshot", e);
+                        }
+                    });
+                    assertInstanceOf(IOException.class, error.getCause());
+                }
+
+                @Test
+                void exactTypeVersusSubtype() {
+                    // assertThrows accepts subtypes: NumberFormatException IS an IllegalArgumentException
+                    assertThrows(IllegalArgumentException.class, () -> Integer.parseInt("x"));
+                    // assertThrowsExactly does not
+                    assertThrowsExactly(NumberFormatException.class, () -> Integer.parseInt("x"));
+                }
+
+                @Test
+                void assertAllReportsEveryFailedCheck() {
+                    ApiException error = new ApiException(503, "Service Unavailable");
+                    // All three run even if one fails; the report lists every failure, not just the first.
+                    assertAll("api error",
+                        () -> assertEquals(503, error.status()),
+                        () -> assertEquals("HTTP 503: Service Unavailable", error.getMessage()),
+                        () -> assertEquals(true, error.isTemporary()));
+                }
+
+                @Test
+                void assertTimeoutFailsSlowCode() {
+                    int port = assertTimeout(Duration.ofMillis(500), () -> TestConfig.parsePort("8080"));
+                    assertEquals(8080, port);
+                }
+            }
+        - type: code
+          language: text
+          caption: mvn test (summary)
+          code: |
+            [INFO] Tests run: 6, Failures: 0, Errors: 0, Skipped: 0 -- in com.example.errors.ExceptionBasicsTest
+            [INFO] Tests run: 8, Failures: 0, Errors: 0, Skipped: 0 -- in com.example.errors.ExceptionIntermediateTest
+            [INFO] Tests run: 14, Failures: 0, Errors: 0, Skipped: 0
+            [INFO] BUILD SUCCESS
+        - type: list
+          items:
+            - '`Retry.withRetries` takes the action as a `Supplier<T>` and the retry rule as a `Predicate` — lambdas are covered in their own lesson; read `() -> { ... }` as "the code to run".'
+            - '`AtomicInteger` is used as a counter because a lambda cannot change a normal local `int` variable.'
+            - '`e instanceof ApiException api && api.isTemporary()` checks the type and uses it in one expression.'
+            - '`assertTimeout` runs the code in the same thread and fails if it took longer; `assertTimeoutPreemptively` aborts it, but runs it in another thread (which breaks ThreadLocal-based setups such as some WebDriver managers).'
+    scenarios:
+      blocks:
+        - type: paragraph
+          text: >-
+            **The green suite that tested nothing.** A helper method wrapped every Selenium step in
+            `try { ... } catch (Exception e) { log.warn(...); }` "to make tests more stable". Steps that failed were
+            logged and skipped, and the final assertion happened to pass on the wrong page. Removing the catch made 14
+            tests fail — correctly. Flakiness was then fixed at its cause with proper waits.
+        - type: paragraph
+          text: >-
+            **The hidden root cause.** A data-setup step reported only "Test data creation failed". The code was
+            `catch (SQLException e) { throw new RuntimeException("Test data creation failed"); }` — without the cause.
+            Adding `e` as the cause showed "duplicate key value violates unique constraint", which pointed straight to
+            non-unique test data in parallel runs.
+        - type: paragraph
+          text: >-
+            **Retries that masked a bug.** A framework retried every failed API call three times. A real defect — the
+            service returning 500 for one specific payload — was retried, logged as "flaky", and ignored for weeks.
+            Restricting retries to 429/503 with a maximum of two attempts made the 500 visible on the first run.
+    common_mistakes:
+      blocks:
+        - type: list
+          items:
+            - '**`return` inside `finally`.** It discards any exception thrown in try or catch. Never return or throw from finally.'
+            - '**Catching `InterruptedException` and doing nothing.** Restore the interrupt flag or rethrow, otherwise shutdown and timeouts break.'
+            - '**Using exceptions for normal control flow**, such as catching NoSuchElementException to check that an element is absent in a tight loop. Use a query that returns an empty list instead.'
+            - '**Logging and rethrowing at every level**, which prints the same stack trace five times. Log once, where the exception is handled.'
+            - '**Retrying forever or without a delay.** Limit attempts, add backoff, and record each failure.'
+    exercises_intermediate:
+      blocks:
+        - type: exercise
+          prompt: Extend Retry.withRetries with a delay between attempts (in milliseconds). How must InterruptedException from Thread.sleep be handled inside the helper?
+          solution: |
+            ```java
+            public static <T> T withRetries(int maxAttempts, long delayMs,
+                                            Predicate<RuntimeException> isTemporary, Supplier<T> action) {
+                RuntimeException last = null;
+                for (int attempt = 1; attempt <= maxAttempts; attempt++) {
+                    try {
+                        return action.get();
+                    } catch (RuntimeException e) {
+                        if (!isTemporary.test(e)) {
+                            throw e;
+                        }
+                        last = e;
+                    }
+                    if (attempt < maxAttempts) {
+                        try {
+                            Thread.sleep(delayMs);
+                        } catch (InterruptedException e) {
+                            Thread.currentThread().interrupt();          // keep the interrupt visible
+                            throw new IllegalStateException("interrupted while waiting to retry", e);
+                        }
+                    }
+                }
+                throw new IllegalStateException("still failing after " + maxAttempts + " attempts", last);
+            }
+            ```
+            `Thread.sleep` throws a checked `InterruptedException`; the helper restores the interrupt flag and stops
+            retrying instead of swallowing it.
+        - type: exercise
+          prompt: Write a custom checked exception `TestDataException` with a constructor (message, cause). When would you choose checked over unchecked for it?
+          solution: |
+            ```java
+            public class TestDataException extends Exception {
+                public TestDataException(String message, Throwable cause) {
+                    super(message, cause);
+                }
+            }
+            ```
+            Choose checked only if callers can realistically recover — for example, a loader that falls back to a
+            second data source. In most test frameworks nobody can recover from broken test data, so an unchecked
+            exception (extend `RuntimeException`) keeps tests simpler.
+        - type: exercise
+          prompt: 'Predict the result: a method has try { return "try"; } finally { return "finally"; }. What is returned, and why is it a bad idea?'
+          solution: >-
+            "finally" — the return in finally replaces the return value of the try block. Worse, if the try block threw
+            an exception, the return in finally would silently discard it. Code analysis tools flag returns in finally
+            for this reason.
+    interview_questions:
+      blocks:
+        - type: qa
+          items:
+            - q: What is exception chaining and why does it matter?
+              a: >-
+                Wrapping a low-level exception as the cause of a higher-level one (`new X(message, cause)`). The stack
+                trace then shows both: the high-level context ("could not create test user") and the root cause
+                ("duplicate key"). Without chaining, the root cause is lost.
+            - q: What are suppressed exceptions?
+              a: >-
+                Exceptions thrown while closing resources in try-with-resources after the body already threw. They are
+                attached to the primary exception via `addSuppressed` and available from `getSuppressed()`, so neither is
+                lost.
+            - q: Should a test framework retry failed tests?
+              a: >-
+                Only as a last resort and visibly. Retries hide flakiness and real intermittent bugs. Prefer fixing the
+                cause (waits, data isolation). If retries are used — for example Surefire's `rerunFailingTestsCount` —
+                report flaky tests separately and track them.
+            - q: Why does Selenium use unchecked exceptions?
+              a: >-
+                Most WebDriver problems (element not found, stale element, timeout) cannot be meaningfully recovered by
+                the immediate caller, and checked exceptions would force every page method and test to declare or catch
+                them, adding noise without value.
+            - q: How do you assert several things about an exception and see all failures at once?
+              a: >-
+                Capture it with `assertThrows`, then use `assertAll` with several executables (message, cause, custom
+                fields). `assertAll` runs every check and reports all failures together.

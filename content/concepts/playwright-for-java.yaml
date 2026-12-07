@@ -1,0 +1,625 @@
+slug: playwright-for-java
+title: Playwright for Java
+summary: Automate browsers with Playwright's Java API — Maven setup and browser installation, user-facing locators, auto-waiting assertions, JUnit fixtures by hand and with @UsePlaywright, network mocking, tracing and parallel runs — against the practice web shop.
+baseDifficulty: intermediate
+estMinutes: 60
+technologies: [playwright, java, junit, maven]
+techVersionNote: Playwright for Java 1.65.2 (bundled Chromium), JUnit 6.1.3, Maven Surefire 3.6.1, Java 21 (compiled for Java 17); practice web shop on port 3413.
+provenance:
+  authorKind: ai
+  model: claude-opus-5-5
+  promptVersion: java-fw-1
+prerequisites:
+  - { slug: playwright-introduction, strength: recommended }
+  - { slug: playwright-locators, strength: recommended }
+  - { slug: junit-advanced, strength: required }
+  - { slug: maven-for-testers, strength: required }
+objectives:
+  beginner:
+    - Set up Playwright for Java with Maven and understand how browsers are installed.
+    - Find elements with role, label, text and test-id locators and act on them.
+    - Check results with auto-waiting assertions from PlaywrightAssertions.
+  intermediate:
+    - Manage Playwright, Browser, BrowserContext and Page with JUnit fixtures, by hand and with @UsePlaywright.
+    - Mock network responses with page.route to test loading and error states.
+    - Record traces, open them in the Trace Viewer, and run test classes in parallel safely.
+references:
+  - url: https://playwright.dev/java/docs/intro
+    title: Playwright for Java — Installation
+    publisher: Playwright
+    isOfficial: true
+  - url: https://playwright.dev/java/docs/locators
+    title: Playwright for Java — Locators
+    publisher: Playwright
+    isOfficial: true
+  - url: https://playwright.dev/java/docs/test-assertions
+    title: Playwright for Java — Assertions
+    publisher: Playwright
+    isOfficial: true
+  - url: https://playwright.dev/java/docs/junit
+    title: Playwright for Java — JUnit (fixtures)
+    publisher: Playwright
+    isOfficial: true
+  - url: https://playwright.dev/java/docs/trace-viewer
+    title: Playwright for Java — Trace Viewer
+    publisher: Playwright
+    isOfficial: true
+
+levels:
+  beginner:
+    what_is:
+      blocks:
+        - type: paragraph
+          text: >-
+            **Playwright** is Microsoft's browser automation library. Most people meet it in TypeScript with its own
+            test runner, but it has official bindings for Java, Python and .NET. **Playwright for Java** gives you the
+            same engine — Chromium, Firefox and WebKit, auto-waiting, network control, tracing — from Java code, and you
+            run it with JUnit or TestNG through Maven like any other Java test.
+        - type: table
+          caption: Playwright for Java compared with Selenium and with Playwright TypeScript
+          headers: [Topic, Selenium (Java), Playwright (Java), Playwright (TypeScript)]
+          rows:
+            - ['Browsers', 'Real installed browsers via drivers', 'Its own patched builds (or installed Chrome/Edge via channel)', Same as Java]
+            - ['Waiting', 'Explicit waits you write', 'Actions and assertions wait automatically', Same]
+            - ['Test runner', 'JUnit / TestNG', 'JUnit / TestNG (plus JUnit fixtures from Playwright)', '@playwright/test (fixtures, projects, reporter)']
+            - ['Network mocking', 'Limited (BiDi)', '`page.route`', '`page.route`']
+            - ['Trace viewer', 'No', 'Yes (`tracing()` API, or the JUnit `Options.Trace` setting)', 'Yes (config option)']
+    why_exists:
+      blocks:
+        - type: paragraph
+          text: >-
+            Many companies have Java teams and Java test infrastructure (Maven, JUnit, Allure, Jenkins) but want
+            Playwright's reliability and speed. Playwright for Java lets them adopt it without a second language or tool
+            chain. For you as an SDET it means your Java skills transfer directly, and job descriptions that say
+            "Playwright" increasingly accept Java.
+    analogy:
+      blocks:
+        - type: paragraph
+          text: >-
+            Playwright for Java is the same car with a different steering wheel. The engine (the Node.js driver that
+            talks to the browsers) is identical in every language; the Java library sends your commands to it. That is
+            why the concepts — locators, auto-waiting, contexts — are the same as in the TypeScript lessons.
+    simple_explanation:
+      blocks:
+        - type: heading
+          text: The four objects
+        - type: table
+          headers: [Object, Is, Lifetime in tests]
+          rows:
+            - ['`Playwright`', 'The connection to the Playwright driver process', 'One per thread; close it at the end']
+            - ['`Browser`', 'A launched browser (Chromium, Firefox or WebKit)', 'One per test class (expensive to start)']
+            - ['`BrowserContext`', 'An isolated, incognito-like profile: its own cookies, storage, permissions', 'One per test (cheap — this is the isolation)']
+            - ['`Page`', 'A tab in a context', 'One per test, usually']
+        - type: callout
+          tone: warning
+          text: >-
+            Playwright for Java objects are **not thread-safe**. Never share a `Playwright`, `Browser` or `Page` between
+            threads; in parallel runs each thread needs its own `Playwright` instance.
+        - type: heading
+          text: Installing browsers
+        - type: paragraph
+          text: >-
+            The Maven dependency contains the Playwright driver. Browsers are separate downloads: on the first
+            `Playwright.create()` the library downloads its Chromium, Firefox and WebKit builds into a cache folder
+            (`%USERPROFILE%\AppData\Local\ms-playwright` on Windows, `~/.cache/ms-playwright` on Linux). In CI install
+            them explicitly, with operating-system dependencies, before the tests:
+        - type: code
+          language: bash
+          code: |
+            mvn exec:java -e -D exec.mainClass=com.microsoft.playwright.CLI -D exec.args="install --with-deps chromium"
+        - type: paragraph
+          text: >-
+            Alternatively use an installed Chrome or Edge with `setChannel("chrome")` / `setChannel("msedge")`; then
+            Playwright does not need its own Chromium.
+        - type: heading
+          text: Locators and assertions
+        - type: table
+          headers: [Locator, Finds]
+          rows:
+            - ['`page.getByRole(AriaRole.BUTTON, new Page.GetByRoleOptions().setName("Log in"))`', 'An element by its accessible role and name — the first choice']
+            - ['`page.getByLabel("Username")`', 'A form field by its label text']
+            - ['`page.getByText("Welcome")`', 'An element by visible text']
+            - ['`page.getByTestId("product")`', 'By `data-testid` (the attribute is configurable)']
+            - ['`page.locator("#cart-count")`', CSS or XPath — when nothing user-facing exists]
+            - ['`locator.filter(new Locator.FilterOptions().setHasText("Mug"))`', Narrow a list to matching items]
+        - type: paragraph
+          text: >-
+            Assertions come from `com.microsoft.playwright.assertions.PlaywrightAssertions.assertThat`. They **retry**
+            until the condition holds or the timeout (5 seconds by default) expires, so they handle pages that update
+            asynchronously: `assertThat(locator).hasText("1")`, `isVisible()`, `hasCount(3)`, `assertThat(page).hasURL(…)`.
+    practical_implementation:
+      blocks:
+        - type: paragraph
+          text: >-
+            Start the practice shop with `PORT=3413 node practice-web.mjs` (the file is in the Selenium introduction
+            lesson). The first test class manages Playwright objects by hand with JUnit lifecycle methods, so you can
+            see each step.
+        - type: code
+          language: xml
+          caption: pom.xml
+          code: |
+            <?xml version="1.0" encoding="UTF-8"?>
+            <project xmlns="http://maven.apache.org/POM/4.0.0"
+                     xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+                     xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
+              <modelVersion>4.0.0</modelVersion>
+              <groupId>com.example</groupId>
+              <artifactId>playwright-java-tests</artifactId>
+              <version>1.0-SNAPSHOT</version>
+
+              <properties>
+                <maven.compiler.release>17</maven.compiler.release>
+                <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
+              </properties>
+
+              <dependencyManagement>
+                <dependencies>
+                  <dependency>
+                    <groupId>org.junit</groupId>
+                    <artifactId>junit-bom</artifactId>
+                    <version>6.1.3</version>
+                    <type>pom</type>
+                    <scope>import</scope>
+                  </dependency>
+                </dependencies>
+              </dependencyManagement>
+
+              <dependencies>
+                <dependency>
+                  <groupId>com.microsoft.playwright</groupId>
+                  <artifactId>playwright</artifactId>
+                  <version>1.65.2</version>
+                  <scope>test</scope>
+                </dependency>
+                <dependency>
+                  <groupId>org.junit.jupiter</groupId>
+                  <artifactId>junit-jupiter</artifactId>
+                  <scope>test</scope>
+                </dependency>
+              </dependencies>
+
+              <build>
+                <plugins>
+                  <plugin>
+                    <groupId>org.apache.maven.plugins</groupId>
+                    <artifactId>maven-surefire-plugin</artifactId>
+                    <version>3.6.1</version>
+                  </plugin>
+                </plugins>
+              </build>
+            </project>
+        - type: code
+          language: java
+          caption: src/test/java/com/example/pw/LoginTest.java
+          code: |
+            package com.example.pw;
+
+            import static com.microsoft.playwright.assertions.PlaywrightAssertions.assertThat;
+
+            import com.microsoft.playwright.Browser;
+            import com.microsoft.playwright.BrowserContext;
+            import com.microsoft.playwright.BrowserType;
+            import com.microsoft.playwright.Page;
+            import com.microsoft.playwright.Playwright;
+            import com.microsoft.playwright.Tracing;
+            import com.microsoft.playwright.options.AriaRole;
+            import java.nio.file.Path;
+            import java.util.regex.Pattern;
+            import org.junit.jupiter.api.AfterAll;
+            import org.junit.jupiter.api.AfterEach;
+            import org.junit.jupiter.api.BeforeAll;
+            import org.junit.jupiter.api.BeforeEach;
+            import org.junit.jupiter.api.Test;
+            import org.junit.jupiter.api.TestInfo;
+
+            class LoginTest {
+
+                static final String BASE_URL = System.getProperty("base.url", "http://localhost:3413");
+                static final boolean HEADLESS = Boolean.parseBoolean(System.getProperty("headless", "true"));
+
+                static Playwright playwright;   // one per class (and so per thread)
+                static Browser browser;
+
+                BrowserContext context;         // one per test: fresh cookies and storage
+                Page page;
+
+                @BeforeAll
+                static void launchBrowser() {
+                    playwright = Playwright.create();
+                    browser = playwright.chromium().launch(new BrowserType.LaunchOptions().setHeadless(HEADLESS));
+                }
+
+                @AfterAll
+                static void closeBrowser() {
+                    playwright.close();   // closes the browser too
+                }
+
+                @BeforeEach
+                void newContext() {
+                    context = browser.newContext(new Browser.NewContextOptions().setBaseURL(BASE_URL));
+                    context.tracing().start(new Tracing.StartOptions()
+                            .setScreenshots(true).setSnapshots(true).setSources(true));
+                    page = context.newPage();
+                }
+
+                @AfterEach
+                void closeContext(TestInfo info) {
+                    String name = info.getTestMethod().orElseThrow().getName();
+                    context.tracing().stop(new Tracing.StopOptions().setPath(Path.of("target", "traces", name + ".zip")));
+                    context.close();
+                }
+
+                @Test
+                void validUserIsWelcomed() {
+                    page.navigate("/login");   // relative to the baseURL of the context
+                    page.getByLabel("Username").fill("alice");
+                    page.getByLabel("Password").fill("alice-pass");
+                    page.getByRole(AriaRole.BUTTON, new Page.GetByRoleOptions().setName("Log in")).click();
+
+                    assertThat(page).hasURL(Pattern.compile(".*/secure$"));
+                    assertThat(page.getByRole(AriaRole.STATUS)).hasText("Welcome, alice!");
+                }
+
+                @Test
+                void wrongPasswordShowsAnAlert() {
+                    page.navigate("/login");
+                    page.getByLabel("Username").fill("alice");
+                    page.getByLabel("Password").fill("wrong");
+                    page.getByRole(AriaRole.BUTTON, new Page.GetByRoleOptions().setName("Log in")).click();
+
+                    assertThat(page.getByRole(AriaRole.ALERT)).hasText("Invalid username or password");
+                }
+            }
+        - type: list
+          items:
+            - 'No waits anywhere: `click()` waits for the button to be visible, enabled and stable, and `hasText` retries until the page shows the text.'
+            - 'The flash messages use `role="status"` and `role="alert"`, so the tests find them the way assistive technology does.'
+            - 'Each test gets a new `BrowserContext`, so alice''s session cookie never leaks into the next test, while the expensive `Browser` is reused.'
+            - 'Each test writes a trace to `target/traces/<test>.zip` (intermediate level).'
+    common_mistakes:
+      blocks:
+        - type: list
+          items:
+            - '**Using JUnit''s `assertEquals(…, locator.textContent())`.** It reads the text once, without waiting; use `assertThat(locator).hasText(…)`.'
+            - '**Creating a new `Browser` per test.** Slow; create a new `BrowserContext` instead — that is what isolates tests.'
+            - '**Forgetting `playwright.close()`.** Driver and browser processes keep running after the tests.'
+            - '**Sharing Playwright objects between threads.** They are not thread-safe.'
+            - '**Expecting browsers to be in the jar.** They are downloaded separately; install them in CI with the CLI.'
+    exercises_beginner:
+      blocks:
+        - type: exercise
+          prompt: Write a test that logs in as bob and then clicks "Log out", checking the "You have logged out" status message.
+          solution: |
+            ```java
+            @Test
+            void userCanLogOut() {
+                page.navigate("/login");
+                page.getByLabel("Username").fill("bob");
+                page.getByLabel("Password").fill("bob-pass");
+                page.getByRole(AriaRole.BUTTON, new Page.GetByRoleOptions().setName("Log in")).click();
+                page.getByRole(AriaRole.BUTTON, new Page.GetByRoleOptions().setName("Log out")).click();
+
+                assertThat(page.getByRole(AriaRole.STATUS)).hasText("You have logged out");
+            }
+            ```
+        - type: exercise
+          prompt: Which object would you create once per test class, and which once per test? Why?
+          solution: '`Playwright` and `Browser` once per class (or per thread) because starting them is slow; `BrowserContext` and `Page` once per test because a fresh context gives each test clean cookies, storage and permissions at almost no cost.'
+    interview_questions:
+      blocks:
+        - type: qa
+          items:
+            - q: What is the difference between Browser and BrowserContext in Playwright?
+              a: >-
+                A `Browser` is a running browser process. A `BrowserContext` is an isolated session inside it — like a
+                fresh incognito profile with its own cookies, local storage and permissions. Tests share a browser for
+                speed and get a new context each for isolation.
+            - q: Why are Playwright assertions more reliable than plain JUnit assertions on page text?
+              a: >-
+                They are web-first: `assertThat(locator).hasText(…)` re-queries the element and retries until the
+                expectation is met or the timeout expires, so it tolerates asynchronous updates. A JUnit assertion reads
+                the value once and fails if the page has not updated yet.
+    topic_assessment:
+      blocks:
+        - type: qa
+          items:
+            - q: Which locator should you try first?
+              a: '`getByRole` with an accessible name; then label, text or test id; CSS and XPath last.'
+            - q: How do you make Playwright use the Chrome installed on the machine?
+              a: '`new BrowserType.LaunchOptions().setChannel("chrome")` (or `Options.setChannel("chrome")` with the JUnit fixtures).'
+  intermediate:
+    internals:
+      blocks:
+        - type: heading
+          text: How the Java library works
+        - type: paragraph
+          text: >-
+            The `playwright` jar contains a small Node.js-based **driver** for your operating system. `Playwright.create()`
+            starts it as a child process; every Java call becomes a message over a pipe, and the driver controls the
+            browsers over their debugging protocols. That is why the Java, Python and TypeScript APIs behave the same,
+            and why one `Playwright` instance must stay on one thread.
+        - type: heading
+          text: JUnit fixtures with @UsePlaywright
+        - type: paragraph
+          text: >-
+            Playwright for Java ships a JUnit 5+ extension. Annotate a class with `@UsePlaywright` and test methods can
+            simply declare `Page page`, `BrowserContext context`, `Browser browser`, `Playwright playwright` or
+            `APIRequestContext request` parameters. The extension keeps one `Playwright` per thread, one browser per
+            thread, and a new context and page per test. An `OptionsFactory` configures it.
+        - type: table
+          caption: Useful Options settings
+          headers: [Setting, Effect]
+          rows:
+            - ['`setBaseUrl(…)`', 'Base URL for `page.navigate("/path")` and API requests']
+            - ['`setHeadless(…)`, `setBrowserName("firefox")`, `setChannel("chrome")`', Which browser and how it runs]
+            - ['`setTestIdAttribute("data-qa")`', 'The attribute `getByTestId` uses']
+            - ['`setTrace(Options.Trace.RETAIN_ON_FAILURE)`', 'Record a trace for every test and keep it only when the test fails (`ON`, `OFF` also exist)']
+            - ['`setOutputDir(Path)`', 'Where traces are written']
+            - ['`setDeviceName("iPhone 15")`', 'Emulate a device: viewport, user agent, touch']
+            - ['`setContextOptions(…)`, `setLaunchOptions(…)`', 'Any other context or launch option']
+    practical_implementation:
+      blocks:
+        - type: code
+          language: java
+          caption: src/test/java/com/example/pw/ShopOptions.java
+          code: |
+            package com.example.pw;
+
+            import com.microsoft.playwright.junit.Options;
+            import com.microsoft.playwright.junit.OptionsFactory;
+            import java.nio.file.Path;
+
+            /** Shared configuration for every class annotated with @UsePlaywright(ShopOptions.class). */
+            public class ShopOptions implements OptionsFactory {
+
+                @Override
+                public Options getOptions() {
+                    return new Options()
+                            .setBaseUrl(System.getProperty("base.url", "http://localhost:3413"))
+                            .setHeadless(Boolean.parseBoolean(System.getProperty("headless", "true")))
+                            .setTrace(Options.Trace.RETAIN_ON_FAILURE)
+                            .setOutputDir(Path.of("target", "playwright"));
+                }
+            }
+        - type: code
+          language: java
+          caption: src/test/java/com/example/pw/ShopTest.java
+          code: |
+            package com.example.pw;
+
+            import static com.microsoft.playwright.assertions.PlaywrightAssertions.assertThat;
+
+            import com.microsoft.playwright.Locator;
+            import com.microsoft.playwright.Page;
+            import com.microsoft.playwright.junit.UsePlaywright;
+            import com.microsoft.playwright.options.AriaRole;
+            import org.junit.jupiter.api.Test;
+
+            @UsePlaywright(ShopOptions.class)
+            class ShopTest {
+
+                private static Locator product(Page page, String name) {
+                    return page.getByTestId("product").filter(new Locator.FilterOptions().setHasText(name));
+                }
+
+                private static void addToCart(Page page, String name) {
+                    Locator button = product(page, name)
+                            .getByRole(AriaRole.BUTTON, new Locator.GetByRoleOptions().setName("Add to cart"));
+                    button.click();
+                    assertThat(product(page, name).getByRole(AriaRole.BUTTON)).hasText("Added");
+                }
+
+                @Test
+                void addingProductsUpdatesTheCart(Page page) {
+                    page.navigate("/shop");
+                    assertThat(page.getByTestId("product")).hasCount(3);
+
+                    addToCart(page, "Testing Mug");
+                    addToCart(page, "Automation Sticker Pack");
+
+                    assertThat(page.locator("#cart-count")).hasText("2");
+                    page.getByRole(AriaRole.LINK, new Page.GetByRoleOptions().setName("Cart")).click();
+                    assertThat(page.locator(".cart-item")).hasText(new String[] {"Testing Mug", "Automation Sticker Pack"});
+                    assertThat(page.locator("#total")).hasText("£17.49");
+                }
+
+                @Test
+                void customerCompletesAnOrder(Page page) {
+                    page.navigate("/shop");
+                    addToCart(page, "Bug Hunter T-Shirt");
+                    page.navigate("/checkout");
+
+                    page.getByLabel("First name").fill("Alice");
+                    page.getByLabel("Last name").fill("Tester");
+                    page.getByLabel("Postcode").fill("AB1 2CD");
+                    page.getByRole(AriaRole.BUTTON, new Page.GetByRoleOptions().setName("Place order")).click();
+
+                    assertThat(page.getByRole(AriaRole.HEADING, new Page.GetByRoleOptions().setLevel(2)))
+                            .hasText("Thank you for your order!");
+                }
+
+                @Test
+                void missingPostcodeIsReported(Page page) {
+                    page.navigate("/shop");
+                    addToCart(page, "Testing Mug");
+                    page.navigate("/checkout");
+                    page.getByLabel("First name").fill("Alice");
+                    page.getByLabel("Last name").fill("Tester");
+                    page.getByRole(AriaRole.BUTTON, new Page.GetByRoleOptions().setName("Place order")).click();
+
+                    assertThat(page.getByRole(AriaRole.ALERT)).hasText("Postcode is required");
+                }
+            }
+        - type: heading
+          text: Mocking the network
+        - type: paragraph
+          text: >-
+            The catalog page loads products from `GET /api/products` with `fetch`. `page.route` intercepts matching
+            requests, so a test can return any data — or an error — without changing the server. That makes empty,
+            error and edge-case states easy to test.
+        - type: code
+          language: java
+          caption: src/test/java/com/example/pw/CatalogTest.java
+          code: |
+            package com.example.pw;
+
+            import static com.microsoft.playwright.assertions.PlaywrightAssertions.assertThat;
+
+            import com.microsoft.playwright.Page;
+            import com.microsoft.playwright.Route;
+            import com.microsoft.playwright.junit.UsePlaywright;
+            import com.microsoft.playwright.options.AriaRole;
+            import org.junit.jupiter.api.Test;
+
+            @UsePlaywright(ShopOptions.class)
+            class CatalogTest {
+
+                @Test
+                void showsProductsFromTheRealApi(Page page) {
+                    page.navigate("/catalog");
+
+                    assertThat(page.getByRole(AriaRole.STATUS)).hasText("3 products");
+                    assertThat(page.getByTestId("catalog-item")).hasCount(3);
+                }
+
+                @Test
+                void showsMockedProducts(Page page) {
+                    page.route("**/api/products*", route -> route.fulfill(new Route.FulfillOptions()
+                            .setStatus(200)
+                            .setContentType("application/json")
+                            .setBody("[{\"id\": 99, \"name\": \"Mocked Mug\", \"price\": 1.5}]")));
+
+                    page.navigate("/catalog");
+
+                    assertThat(page.getByTestId("catalog-item")).hasText("Mocked Mug £1.50");
+                    assertThat(page.getByRole(AriaRole.STATUS)).hasText("1 products");
+                }
+
+                @Test
+                void serverErrorShowsRetry(Page page) {
+                    page.route("**/api/products*", route -> route.fulfill(new Route.FulfillOptions().setStatus(500)));
+
+                    page.navigate("/catalog");
+
+                    assertThat(page.getByRole(AriaRole.STATUS)).hasText("Could not load products");
+                    assertThat(page.getByRole(AriaRole.BUTTON, new Page.GetByRoleOptions().setName("Retry"))).isVisible();
+                }
+            }
+        - type: callout
+          tone: note
+          text: >-
+            "1 products" is what the practice page really prints — the mocked test just found a small grammar bug.
+            Network mocking is good at exposing exactly these edge cases (one item, zero items, errors) that real test
+            data rarely produces.
+        - type: heading
+          text: Traces and parallel runs
+        - type: code
+          language: properties
+          caption: src/test/resources/junit-platform.properties
+          code: |
+            # Test classes in parallel; each thread gets its own Playwright instance.
+            junit.jupiter.execution.parallel.enabled = true
+            junit.jupiter.execution.parallel.mode.default = same_thread
+            junit.jupiter.execution.parallel.mode.classes.default = concurrent
+        - type: code
+          language: text
+          caption: Output of mvn test (shortened)
+          code: |
+            [INFO] Running com.example.pw.ShopTest
+            [INFO] Running com.example.pw.CatalogTest
+            [INFO] Running com.example.pw.LoginTest
+            [INFO] Tests run: 2, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 7.466 s -- in com.example.pw.LoginTest
+            [INFO] Tests run: 3, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 7.618 s -- in com.example.pw.CatalogTest
+            [INFO] Tests run: 3, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 8.445 s -- in com.example.pw.ShopTest
+            [INFO] Tests run: 8, Failures: 0, Errors: 0, Skipped: 0
+        - type: paragraph
+          text: >-
+            Open a trace with the Trace Viewer — a timeline of every action with DOM snapshots, screenshots, console and
+            network:
+        - type: code
+          language: bash
+          code: |
+            mvn exec:java -e -D exec.mainClass=com.microsoft.playwright.CLI -D exec.args="show-trace target/traces/validUserIsWelcomed.zip"
+        - type: list
+          items:
+            - '`LoginTest` records a trace for every test by hand; `ShopOptions` uses `RETAIN_ON_FAILURE`, so passing `@UsePlaywright` tests leave no trace files. A deliberately failing test (expecting a cart count of 9) left `target/playwright/com.example.pw.FailTest.wrong-chromium/trace.zip` — one folder per test and browser.'
+            - 'Parallel classes are safe because `LoginTest` keeps its objects in static fields used by one class on one thread, and `@UsePlaywright` keeps one Playwright per thread.'
+            - 'Do not enable `mode.default = concurrent` with the hand-written `LoginTest`: its methods would share the static browser across threads.'
+    scenarios:
+      blocks:
+        - type: paragraph
+          text: >-
+            **A Java shop moves from Selenium to Playwright.** A team with 600 Selenium tests in Java wanted fewer flaky
+            waits. Rewriting everything in TypeScript was not an option, so they introduced Playwright for Java next to
+            Selenium in the same Maven project. New tests used `@UsePlaywright`; the most flaky Selenium tests were
+            migrated first. Shared code — test-data builders, API clients, configuration — stayed in Java and was reused
+            by both.
+        - type: paragraph
+          text: >-
+            **A CI-only failure explained by a trace.** A checkout test failed only in CI. `RETAIN_ON_FAILURE` left a
+            trace in the build artifacts; the Trace Viewer showed the "Place order" click happening while a cookie banner
+            covered the button. The fix took minutes because the evidence was complete.
+    common_mistakes:
+      blocks:
+        - type: list
+          items:
+            - '**Mixing hand-written fixtures and `@UsePlaywright` in one class.** Pick one style per class.'
+            - '**Routes registered after `navigate`.** Requests made during page load are not intercepted; call `page.route` first.'
+            - '**Traces with `ON` in large suites.** They take disk space and time; use `RETAIN_ON_FAILURE` in CI.'
+            - '**CSS selectors by default.** Role and label locators survive markup changes and double as accessibility checks.'
+    exercises_intermediate:
+      blocks:
+        - type: exercise
+          prompt: Mock `/api/products` to return an empty list and check that the page says "No products found".
+          solution: |
+            ```java
+            @Test
+            void emptyCatalog(Page page) {
+                page.route("**/api/products*", route -> route.fulfill(new Route.FulfillOptions()
+                        .setStatus(200).setContentType("application/json").setBody("[]")));
+
+                page.navigate("/catalog");
+
+                assertThat(page.getByRole(AriaRole.STATUS)).hasText("No products found");
+                assertThat(page.getByTestId("catalog-item")).hasCount(0);
+            }
+            ```
+        - type: exercise
+          prompt: Run `ShopTest` in Firefox from the command line without changing the code for Chromium users.
+          solution: 'Add `.setBrowserName(System.getProperty("browser", "chromium"))` to `ShopOptions.getOptions()` and run `mvn test -Dtest=ShopTest -Dbrowser=firefox`. Install Firefox first if needed: `mvn exec:java -e -D exec.mainClass=com.microsoft.playwright.CLI -D exec.args="install firefox"`.'
+        - type: exercise
+          prompt: The serverErrorShowsRetry test should also check that clicking Retry recovers when the API works again. Write it.
+          solution: |
+            ```java
+            @Test
+            void retryRecovers(Page page) {
+                page.route("**/api/products*", route -> route.fulfill(new Route.FulfillOptions().setStatus(500)));
+                page.navigate("/catalog");
+                assertThat(page.getByRole(AriaRole.STATUS)).hasText("Could not load products");
+
+                page.unroute("**/api/products*");   // the real API answers again
+                page.getByRole(AriaRole.BUTTON, new Page.GetByRoleOptions().setName("Retry")).click();
+
+                assertThat(page.getByRole(AriaRole.STATUS)).hasText("3 products");
+            }
+            ```
+    interview_questions:
+      blocks:
+        - type: qa
+          items:
+            - q: How do you run Playwright Java tests in parallel?
+              a: >-
+                With JUnit's parallel execution (or TestNG's), making sure every thread has its own `Playwright`,
+                `Browser`, context and page, because Playwright objects are not thread-safe. The `@UsePlaywright`
+                extension does this per thread automatically; with hand-written fixtures I run classes in parallel and
+                methods in a class sequentially.
+            - q: What is tracing and when do you use it?
+              a: >-
+                Tracing records every action with DOM snapshots, screenshots, network and console logs into a zip that the
+                Trace Viewer replays. I keep traces only for failed tests in CI (`RETAIN_ON_FAILURE`) and upload them as
+                artifacts; they usually explain a failure without rerunning it.
+            - q: When would you choose Playwright for Java over Selenium?
+              a: >-
+                For new UI suites in a Java organisation that want auto-waiting, network mocking, tracing and fast
+                isolated contexts. Selenium remains the choice for real-device and vendor-browser coverage, existing Grid
+                infrastructure, or when the W3C WebDriver standard is a requirement.

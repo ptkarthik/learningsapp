@@ -1,0 +1,814 @@
+slug: cucumber-bdd-with-java
+title: Cucumber BDD with Java
+summary: Write executable specifications in Gherkin and automate them with Cucumber for Java — feature files, step definitions, Cucumber expressions, data tables, hooks, sharing state with PicoContainer, tags, reports and running on the JUnit Platform — against the practice library API.
+baseDifficulty: intermediate
+estMinutes: 60
+technologies: [java, junit, maven, api-testing]
+techVersionNote: Cucumber JVM 8.1.0 on JUnit Platform 6.1.3 (junit-platform-suite), REST Assured 7.0.0, Jackson 2.23.0, Surefire 3.6.1, Java 21 (compiled for 17); practice API on port 3412.
+provenance:
+  authorKind: ai
+  model: claude-opus-5-5
+  promptVersion: java-fw-1
+prerequisites:
+  - { slug: junit-fundamentals, strength: required }
+  - { slug: maven-for-testers, strength: required }
+  - { slug: java-classes-and-objects, strength: required }
+  - { slug: java-collections, strength: recommended }
+  - { slug: rest-assured-api-testing, strength: recommended }
+objectives:
+  beginner:
+    - Explain what BDD is and how a Gherkin feature file becomes an automated test.
+    - Write features with Feature, Background, Scenario, Scenario Outline and Examples.
+    - Implement step definitions with Cucumber expressions and run them with Maven on the JUnit Platform.
+  intermediate:
+    - Use data tables, custom parameter types and @DataTableType to keep steps readable.
+    - Share state between step classes with cucumber-picocontainer and manage it with named hooks.
+    - Filter scenarios with tag expressions, produce HTML and JSON reports, and judge when BDD is worth its cost.
+references:
+  - url: https://cucumber.io/docs/gherkin/reference/
+    title: Gherkin reference
+    publisher: Cucumber
+    isOfficial: true
+  - url: https://cucumber.io/docs/cucumber/step-definitions/
+    title: Step definitions
+    publisher: Cucumber
+    isOfficial: true
+  - url: https://cucumber.io/docs/cucumber/cucumber-expressions/
+    title: Cucumber Expressions
+    publisher: Cucumber
+    isOfficial: true
+  - url: https://github.com/cucumber/cucumber-jvm/tree/main/cucumber-junit-platform-engine
+    title: Cucumber JUnit Platform Engine (README)
+    publisher: Cucumber (GitHub)
+    isOfficial: true
+  - url: https://github.com/cucumber/cucumber-jvm/blob/main/CHANGELOG.md
+    title: Cucumber JVM changelog
+    publisher: Cucumber (GitHub)
+    isOfficial: true
+
+levels:
+  beginner:
+    what_is:
+      blocks:
+        - type: paragraph
+          text: >-
+            **Behaviour-Driven Development (BDD)** is a way of agreeing on behaviour before building it: product,
+            development and testing describe examples of how the system should behave, in plain language, and those
+            examples become automated tests. **Cucumber** is the tool that runs such examples. You write them in
+            **Gherkin** (`.feature` files with `Given`/`When`/`Then` steps) and connect each step to Java code called a
+            **step definition**.
+        - type: code
+          language: gherkin
+          code: |
+            Scenario: A member cannot delete a book
+              Given I am signed in as bob
+              When I delete book 1
+              Then the response status is 403
+        - type: paragraph
+          text: >-
+            Cucumber reads the scenario, finds the Java method whose pattern matches each line, and calls it. If every
+            step passes, the scenario passes.
+    why_exists:
+      blocks:
+        - type: paragraph
+          text: >-
+            Requirements written as prose are vague ("admins manage books"), and tests written in code are unreadable
+            for most of the team. Gherkin sits between them: concrete enough to execute, readable enough for a product
+            owner to review. The scenarios become **living documentation** — a description of the system that fails
+            loudly when it stops being true.
+        - type: callout
+          tone: note
+          text: >-
+            BDD is mostly about the conversation (often a "three amigos" session: product, developer, tester) that
+            produces the examples. Cucumber without that conversation is just a verbose test framework.
+    analogy:
+      blocks:
+        - type: paragraph
+          text: >-
+            A feature file is a recipe card; step definitions are the cook's techniques. The card says "fold in the egg
+            whites" in words anyone can read. The cook knows exactly what movements that means. Many recipes reuse the
+            same techniques, just as many scenarios reuse the same steps.
+    simple_explanation:
+      blocks:
+        - type: heading
+          text: Gherkin keywords
+        - type: table
+          headers: [Keyword, Purpose]
+          rows:
+            - ['`Feature:`', 'One per file: the capability being described, with optional free-text description']
+            - ['`Rule:`', 'Groups scenarios that illustrate one business rule (optional)']
+            - ['`Background:`', 'Steps run before every scenario in the file (or rule)']
+            - ['`Scenario:`', 'One concrete example']
+            - ['`Given` / `When` / `Then`', 'Context / action / expected outcome']
+            - ['`And` / `But`', 'Continue the previous kind of step']
+            - ['`Scenario Outline:` + `Examples:`', 'A template run once per row of the examples table']
+            - ['`@tag`', 'Labels on features, rules, scenarios or examples, used to select what runs']
+            - ['`| a | b |`', 'A data table passed to the step above it']
+        - type: heading
+          text: Step definitions and Cucumber expressions
+        - type: paragraph
+          text: >-
+            A step definition is a public method annotated with `@Given`, `@When` or `@Then` (the keyword in the
+            annotation does not matter for matching). Its text is a **Cucumber expression**: literal words plus
+            parameters such as `{int}`, `{string}`, `{word}`, `{double}` or a custom type. `I delete book {int}`
+            matches `I delete book 1` and passes `1` as an `int`.
+        - type: heading
+          text: How Cucumber runs on the JUnit Platform
+        - type: paragraph
+          text: >-
+            Cucumber is a JUnit Platform **engine** (`cucumber-junit-platform-engine`). A small class annotated with
+            `@Suite` and `@IncludeEngines("cucumber")` tells Maven Surefire to run the features through it. Older
+            runners (`cucumber-junit` for JUnit 4, `cucumber-testng`) are deprecated in Cucumber 8.
+    practical_implementation:
+      blocks:
+        - type: paragraph
+          text: >-
+            Start the practice API with `PORT=3412 node practice-api.mjs` (the file is in the REST Assured lesson). It
+            has users alice, bob (members) and admin, three starting books, and `POST /reset` to restore the data. The
+            project uses REST Assured to call the API.
+        - type: code
+          language: xml
+          caption: pom.xml
+          code: |
+            <?xml version="1.0" encoding="UTF-8"?>
+            <project xmlns="http://maven.apache.org/POM/4.0.0"
+                     xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+                     xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
+              <modelVersion>4.0.0</modelVersion>
+              <groupId>com.example</groupId>
+              <artifactId>library-bdd</artifactId>
+              <version>1.0-SNAPSHOT</version>
+
+              <properties>
+                <maven.compiler.release>17</maven.compiler.release>
+                <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
+                <rest-assured.version>7.0.0</rest-assured.version>
+              </properties>
+
+              <dependencyManagement>
+                <dependencies>
+                  <dependency>
+                    <groupId>io.cucumber</groupId>
+                    <artifactId>cucumber-bom</artifactId>
+                    <version>8.1.0</version>
+                    <type>pom</type>
+                    <scope>import</scope>
+                  </dependency>
+                  <dependency>
+                    <groupId>com.fasterxml.jackson</groupId>
+                    <artifactId>jackson-bom</artifactId>
+                    <version>2.23.0</version>
+                    <type>pom</type>
+                    <scope>import</scope>
+                  </dependency>
+                  <dependency>
+                    <groupId>org.junit</groupId>
+                    <artifactId>junit-bom</artifactId>
+                    <version>6.1.3</version>
+                    <type>pom</type>
+                    <scope>import</scope>
+                  </dependency>
+                </dependencies>
+              </dependencyManagement>
+
+              <dependencies>
+                <dependency>
+                  <groupId>io.cucumber</groupId>
+                  <artifactId>cucumber-java</artifactId>
+                  <scope>test</scope>
+                </dependency>
+                <dependency>
+                  <groupId>io.cucumber</groupId>
+                  <artifactId>cucumber-junit-platform-engine</artifactId>
+                  <scope>test</scope>
+                </dependency>
+                <dependency>
+                  <groupId>io.cucumber</groupId>
+                  <artifactId>cucumber-picocontainer</artifactId>
+                  <scope>test</scope>
+                </dependency>
+                <dependency>
+                  <groupId>org.junit.platform</groupId>
+                  <artifactId>junit-platform-suite</artifactId>
+                  <scope>test</scope>
+                </dependency>
+                <dependency>
+                  <groupId>io.rest-assured</groupId>
+                  <artifactId>rest-assured</artifactId>
+                  <version>${rest-assured.version}</version>
+                  <scope>test</scope>
+                </dependency>
+                <dependency>
+                  <groupId>io.rest-assured</groupId>
+                  <artifactId>json-path-gpath</artifactId>
+                  <version>${rest-assured.version}</version>
+                  <scope>test</scope>
+                </dependency>
+                <dependency>
+                  <groupId>com.fasterxml.jackson.core</groupId>
+                  <artifactId>jackson-databind</artifactId>
+                  <scope>test</scope>
+                </dependency>
+                <dependency>
+                  <groupId>com.fasterxml.jackson.datatype</groupId>
+                  <artifactId>jackson-datatype-jdk8</artifactId>
+                  <scope>test</scope>
+                </dependency>
+                <dependency>
+                  <groupId>org.assertj</groupId>
+                  <artifactId>assertj-core</artifactId>
+                  <version>3.27.7</version>
+                  <scope>test</scope>
+                </dependency>
+              </dependencies>
+
+              <build>
+                <plugins>
+                  <plugin>
+                    <groupId>org.apache.maven.plugins</groupId>
+                    <artifactId>maven-compiler-plugin</artifactId>
+                    <version>3.16.0</version>
+                  </plugin>
+                  <plugin>
+                    <groupId>org.apache.maven.plugins</groupId>
+                    <artifactId>maven-surefire-plugin</artifactId>
+                    <version>3.6.1</version>
+                  </plugin>
+                </plugins>
+              </build>
+            </project>
+        - type: callout
+          tone: warning
+          text: >-
+            Cucumber 8 no longer brings a JSON library with it. Without `jackson-databind` **and**
+            `jackson-datatype-jdk8` (or Jackson 3's `tools.jackson.core:jackson-databind`) the run stops with "Cucumber
+            needs a JSON library to write reports" as soon as a report plugin is configured — we hit exactly this on the
+            first run.
+        - type: code
+          language: gherkin
+          caption: src/test/resources/features/books.feature
+          code: |
+            @books
+            Feature: Book catalogue
+              As a library member
+              I want to browse and add books
+              So that the catalogue stays useful
+
+              Background:
+                Given the library API is running
+
+              @smoke
+              Scenario: Members can browse the starting catalogue
+                When I list the books
+                Then the response status is 200
+                And the catalogue contains 3 books
+                And the catalogue includes these books:
+                  | title       | author           | year |
+                  | Clean Code  | Robert C. Martin | 2008 |
+                  | Refactoring | Martin Fowler    | 1999 |
+
+              Scenario: A signed-in member adds a book
+                Given I am signed in as alice
+                When I add a book with these details:
+                  | title  | Practical Test Design |
+                  | author | QA Author             |
+                  | year   | 2021                  |
+                Then the response status is 201
+                And the catalogue contains 4 books
+
+              Scenario Outline: Books with invalid details are rejected
+                Given I am signed in as alice
+                When I add a book titled "<title>" from <year>
+                Then the response status is 400
+                And the error details mention "<problem>"
+
+                Examples:
+                  | title       | year | problem                 |
+                  | Old Scrolls | 1200 | year must be an integer |
+                  |             | 2020 | title must be a string  |
+        - type: code
+          language: gherkin
+          caption: src/test/resources/features/permissions.feature
+          code: |
+            Feature: Permissions
+              Only the right people may sign in and change the catalogue.
+
+              Scenario: A wrong password is refused
+                When I sign in as alice with password "wrong-pass"
+                Then the response status is 401
+                And the error message is "Invalid username or password"
+
+              Rule: Only admins can delete books
+
+                Scenario: A member cannot delete a book
+                  Given I am signed in as bob
+                  When I delete book 1
+                  Then the response status is 403
+
+                @smoke
+                Scenario: An admin deletes a book
+                  Given I am signed in as admin
+                  When I delete book 1
+                  Then the response status is 204
+                  And the catalogue contains 2 books
+        - type: code
+          language: java
+          caption: src/test/java/com/example/bdd/RunCucumberTest.java
+          code: |
+            package com.example.bdd;
+
+            import org.junit.platform.suite.api.IncludeEngines;
+            import org.junit.platform.suite.api.SelectPackages;
+            import org.junit.platform.suite.api.Suite;
+
+            @Suite
+            @IncludeEngines("cucumber")
+            @SelectPackages("features")
+            public class RunCucumberTest {
+            }
+        - type: paragraph
+          text: >-
+            `@SelectPackages("features")` selects the `features` folder under `src/test/resources`. With
+            `@SelectClasspathResource("features")` instead, Cucumber 8.1 still runs but prints a discovery warning
+            recommending the package selector.
+        - type: code
+          language: properties
+          caption: src/test/resources/junit-platform.properties
+          code: |
+            cucumber.glue=com.example.bdd.steps
+            cucumber.plugin=pretty, html:target/cucumber-report.html, json:target/cucumber.json
+            cucumber.publish.quiet=true
+        - type: paragraph
+          text: >-
+            The step definitions are split by domain. The `ApiWorld` class (shown at intermediate level) holds the
+            state of one scenario; Cucumber passes it to each step class's constructor.
+        - type: code
+          language: java
+          caption: src/test/java/com/example/bdd/steps/BookSteps.java
+          code: |
+            package com.example.bdd.steps;
+
+            import io.cucumber.java.DataTableType;
+            import io.cucumber.java.en.Given;
+            import io.cucumber.java.en.Then;
+            import io.cucumber.java.en.When;
+
+            import java.util.HashMap;
+            import java.util.List;
+            import java.util.Map;
+
+            import static org.assertj.core.api.Assertions.assertThat;
+
+            public class BookSteps {
+                public record BookRow(String title, String author, int year) { }
+
+                private final ApiWorld world;
+
+                public BookSteps(ApiWorld world) {
+                    this.world = world;
+                }
+
+                /** Turns each row of a table with title | author | year headers into a BookRow. */
+                @DataTableType
+                public BookRow bookRow(Map<String, String> row) {
+                    return new BookRow(row.get("title"), row.get("author"), Integer.parseInt(row.get("year")));
+                }
+
+                @Given("the library API is running")
+                public void apiIsRunning() {
+                    world.request().get("/health").then().statusCode(200);
+                }
+
+                @When("I list the books")
+                public void listBooks() {
+                    world.remember(world.request().queryParam("limit", 50).get("/books"));
+                }
+
+                @When("I add a book with these details:")
+                public void addBook(Map<String, String> details) {
+                    Map<String, Object> body = new HashMap<>(details);
+                    body.put("year", Integer.parseInt(details.get("year")));
+                    world.remember(world.request().body(body).post("/books"));
+                }
+
+                @When("I add a book titled {string} from {int}")
+                public void addBookTitled(String title, int year) {
+                    world.remember(world.request()
+                            .body(Map.of("title", title, "author", "QA Author", "year", year))
+                            .post("/books"));
+                }
+
+                @When("I delete book {int}")
+                public void deleteBook(int id) {
+                    world.remember(world.request().delete("/books/{id}", id));
+                }
+
+                @Then("the response status is {int}")
+                public void responseStatus(int expected) {
+                    assertThat(world.lastResponse().statusCode()).isEqualTo(expected);
+                }
+
+                @Then("the catalogue contains {int} books")
+                public void catalogueSize(int expected) {
+                    int total = world.request().get("/books").then().statusCode(200).extract().path("total");
+                    assertThat(total).isEqualTo(expected);
+                }
+
+                @Then("the catalogue includes these books:")
+                public void catalogueIncludes(List<BookRow> expected) {
+                    List<BookRow> actual = world.lastResponse().jsonPath().getList("items", Map.class).stream()
+                            .map(b -> new BookRow((String) b.get("title"), (String) b.get("author"), (Integer) b.get("year")))
+                            .toList();
+                    assertThat(actual).containsAll(expected);
+                }
+
+                @Then("the error message is {string}")
+                public void errorMessage(String expected) {
+                    assertThat(world.lastResponse().jsonPath().getString("error")).isEqualTo(expected);
+                }
+
+                @Then("the error details mention {string}")
+                public void errorDetailsMention(String fragment) {
+                    List<String> details = world.lastResponse().jsonPath().getList("details", String.class);
+                    assertThat(details).anySatisfy(d -> assertThat(d).contains(fragment));
+                }
+            }
+        - type: code
+          language: java
+          caption: src/test/java/com/example/bdd/steps/AuthSteps.java
+          code: |
+            package com.example.bdd.steps;
+
+            import io.cucumber.java.ParameterType;
+            import io.cucumber.java.en.Given;
+            import io.cucumber.java.en.When;
+
+            import java.util.Map;
+
+            public class AuthSteps {
+                private static final Map<String, String> PASSWORDS =
+                        Map.of("alice", "alice-pass", "bob", "bob-pass", "admin", "admin-pass");
+
+                private final ApiWorld world;
+
+                public AuthSteps(ApiWorld world) {
+                    this.world = world;
+                }
+
+                /** {user} matches alice, bob or admin — anything else is not a step match. */
+                @ParameterType("alice|bob|admin")
+                public String user(String name) {
+                    return name;
+                }
+
+                @Given("I am signed in as {user}")
+                public void signedInAs(String user) {
+                    String token = world.request()
+                            .body(Map.of("username", user, "password", PASSWORDS.get(user)))
+                            .post("/auth/login")
+                            .then().statusCode(200)
+                            .extract().path("token");
+                    world.signedInWith(token);
+                }
+
+                @When("I sign in as {user} with password {string}")
+                public void signInWithPassword(String user, String password) {
+                    world.remember(world.request()
+                            .body(Map.of("username", user, "password", password))
+                            .post("/auth/login"));
+                }
+            }
+        - type: code
+          language: bash
+          code: |
+            mvn test
+        - type: code
+          language: text
+          caption: Output of mvn test (shortened; Windows consoles print ? instead of the ✔ marks)
+          code: |
+            @books @smoke
+            Scenario: Members can browse the starting catalogue # classpath:features/books.feature:11
+              ✔ Given the library API is running                # com.example.bdd.steps.BookSteps.apiIsRunning()
+              ✔ When I list the books                           # com.example.bdd.steps.BookSteps.listBooks()
+              ✔ Then the response status is 200                 # com.example.bdd.steps.BookSteps.responseStatus(int)
+              ✔ And the catalogue contains 3 books              # com.example.bdd.steps.BookSteps.catalogueSize(int)
+              ✔ And the catalogue includes these books:         # com.example.bdd.steps.BookSteps.catalogueIncludes(java.util.List)
+                  | title       | author           | year |
+                  | Clean Code  | Robert C. Martin | 2008 |
+                  | Refactoring | Martin Fowler    | 1999 |
+            ...
+            @books
+            Scenario Outline: Books with invalid details are rejected   # classpath:features/books.feature:37
+              ✔ Given the library API is running                        # com.example.bdd.steps.BookSteps.apiIsRunning()
+              ✔ Given I am signed in as alice                           # com.example.bdd.steps.AuthSteps.signedInAs(java.lang.String)
+              ✔ When I add a book titled "Old Scrolls" from 1200        # com.example.bdd.steps.BookSteps.addBookTitled(java.lang.String,int)
+              ✔ Then the response status is 400                         # com.example.bdd.steps.BookSteps.responseStatus(int)
+              ✔ And the error details mention "year must be an integer" # com.example.bdd.steps.BookSteps.errorDetailsMention(java.lang.String)
+            ...
+            @smoke
+            Scenario: An admin deletes a book      # classpath:features/permissions.feature:17
+              ✔ Given I am signed in as admin      # com.example.bdd.steps.AuthSteps.signedInAs(java.lang.String)
+              ✔ When I delete book 1               # com.example.bdd.steps.BookSteps.deleteBook(int)
+              ✔ Then the response status is 204    # com.example.bdd.steps.BookSteps.responseStatus(int)
+              ✔ And the catalogue contains 2 books # com.example.bdd.steps.BookSteps.catalogueSize(int)
+            [INFO] Tests run: 7, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 2.826 s -- in com.example.bdd.RunCucumberTest
+            [INFO]
+            [INFO] Results:
+            [INFO]
+            [INFO] Tests run: 7, Failures: 0, Errors: 0, Skipped: 0
+        - type: list
+          items:
+            - 'Seven scenarios ran: three in books.feature, two from the outline (one per Examples row), and three in permissions.feature. Each counts as one test in Surefire.'
+            - 'The `Background` step appears at the start of every books.feature scenario; permissions.feature has no background.'
+            - 'Tags are inherited: scenarios in books.feature show `@books` because the feature carries it.'
+            - 'The pretty plugin prints which method implemented each step — handy when two methods look alike.'
+            - 'target/cucumber-report.html (a self-contained page) and target/cucumber.json were written by the plugins in junit-platform.properties.'
+    common_mistakes:
+      blocks:
+        - type: list
+          items:
+            - '**Steps that describe clicks and fields.** "When I type alice in the username box" is a script, not a behaviour. Write "Given I am signed in as alice" and hide the how in Java.'
+            - '**Duplicate or ambiguous step patterns.** Two methods matching the same text fail the run with an ambiguous-step error; keep one step library per domain.'
+            - '**Forgetting the glue property.** Without `cucumber.glue` (or step classes in the runner''s package) every step is reported as undefined.'
+            - '**Expecting Cucumber 8 to bring Jackson.** Add Jackson (with jdk8 module) or Jackson 3 yourself.'
+            - '**Huge scenarios.** More than five to eight steps usually means a scenario tests several behaviours; split it.'
+    exercises_beginner:
+      blocks:
+        - type: exercise
+          prompt: Add a scenario to books.feature that fetches book 2 and checks its title is "The Pragmatic Programmer". Write the feature text and the new step definitions.
+          solution: |
+            ```gherkin
+            Scenario: Members can open a single book
+              When I open book 2
+              Then the response status is 200
+              And the book title is "The Pragmatic Programmer"
+            ```
+            ```java
+            @When("I open book {int}")
+            public void openBook(int id) {
+                world.remember(world.request().get("/books/{id}", id));
+            }
+
+            @Then("the book title is {string}")
+            public void bookTitle(String expected) {
+                assertThat(world.lastResponse().jsonPath().getString("title")).isEqualTo(expected);
+            }
+            ```
+            The status step is reused; only two new steps are needed.
+        - type: exercise
+          prompt: Add a third row to the Scenario Outline that checks a book whose year is in the future is rejected.
+          solution: 'Add a row such as `| Future Book | 2999 | year must be an integer |`. The API allows years up to the current one, so 2999 fails with the same "year must be an integer from 1450 to …" detail. The step code does not change — that is the point of outlines.'
+        - type: exercise
+          prompt: You run the suite and Cucumber reports "Undefined" for every step even though the step classes exist. Name two likely causes.
+          solution: 'The `cucumber.glue` property points to the wrong package (or is missing and the step classes are not in the runner''s package), or the step text does not match the Cucumber expression exactly (for example `{string}` needs double quotes in the feature, and words must match). Cucumber prints snippet suggestions for undefined steps that show the expected method.'
+    interview_questions:
+      blocks:
+        - type: qa
+          items:
+            - q: What is the difference between BDD and Cucumber?
+              a: >-
+                BDD is a collaboration practice: agree on behaviour through concrete examples before building it.
+                Cucumber is one tool that turns those examples, written in Gherkin, into automated tests. You can do BDD
+                without Cucumber, and many teams use Cucumber without really doing BDD.
+            - q: What is a Scenario Outline?
+              a: >-
+                A scenario template with `<placeholders>` and an `Examples` table. Cucumber runs it once per row,
+                substituting the values, so several data variations share one description and one set of steps.
+            - q: What does Background do, and when should you avoid it?
+              a: >-
+                It runs its steps before every scenario in the file. Use it for short, essential context that every
+                scenario needs. Avoid long backgrounds or ones that only some scenarios need — readers forget them, and
+                technical setup belongs in hooks.
+    topic_assessment:
+      blocks:
+        - type: qa
+          items:
+            - q: Which annotation makes Maven run feature files through Cucumber on the JUnit Platform?
+              a: '`@Suite` together with `@IncludeEngines("cucumber")` and a selector such as `@SelectPackages("features")`.'
+            - q: Does `@Given` only match steps that start with Given?
+              a: 'No. The keyword is ignored for matching; only the text after it is compared with the expression.'
+  intermediate:
+    internals:
+      blocks:
+        - type: heading
+          text: What happens during a run
+        - type: list
+          items:
+            - 'The JUnit Platform asks the Cucumber engine to discover features from the selected package and parses them with the Gherkin parser into **pickles** — one per scenario or outline row, with background steps and inherited tags included.'
+            - 'Cucumber scans the glue packages for step definitions, hooks, parameter types and data table types.'
+            - 'For each pickle the object factory (here PicoContainer) creates fresh instances of the glue classes, runs `@Before` hooks, matches each step text against the expressions, converts the arguments and calls the methods, then runs `@After` hooks.'
+            - 'Plugins listen to the events and write reports (pretty console, HTML, JSON, JUnit XML, message NDJSON).'
+        - type: heading
+          text: Sharing state between step classes
+        - type: paragraph
+          text: >-
+            Steps for one scenario live in several classes, so they need shared state (the token, the last response).
+            Static fields leak between scenarios and break parallel runs. **Dependency injection** solves it: with
+            `cucumber-picocontainer`, any class constructor that asks for `ApiWorld` receives the **same instance for
+            the whole scenario** and a new one for the next scenario. No annotations are needed. (Spring and Guice
+            integrations exist for projects already using them.)
+        - type: heading
+          text: Hooks
+        - type: table
+          headers: [Hook, Runs]
+          rows:
+            - ['`@Before` / `@After`', 'Around each scenario; `order` sorts them (lower first for Before, higher first for After)']
+            - ['`@BeforeStep` / `@AfterStep`', 'Around each step — useful for screenshots in UI suites']
+            - ['`@BeforeAll` / `@AfterAll`', 'Once per run; must be static']
+            - ['`@Before("@admin")`', 'Only for scenarios whose tags match the expression']
+        - type: paragraph
+          text: >-
+            Cucumber 8 lets hooks carry a **name** (`@Before(name = "…")`) that reports show instead of the method
+            signature.
+    practical_implementation:
+      blocks:
+        - type: code
+          language: java
+          caption: src/test/java/com/example/bdd/steps/ApiWorld.java
+          code: |
+            package com.example.bdd.steps;
+
+            import io.restassured.http.ContentType;
+            import io.restassured.response.Response;
+            import io.restassured.specification.RequestSpecification;
+
+            import static io.restassured.RestAssured.given;
+
+            /** State shared by all step classes during ONE scenario. PicoContainer creates a new instance per scenario. */
+            public class ApiWorld {
+                static final String BASE_URL = System.getProperty("api.url", "http://localhost:3412");
+
+                private String token;
+                private Response lastResponse;
+
+                public RequestSpecification request() {
+                    RequestSpecification spec = given().baseUri(BASE_URL).contentType(ContentType.JSON);
+                    return token == null ? spec : spec.auth().oauth2(token);
+                }
+
+                public void signedInWith(String token) { this.token = token; }
+
+                public Response lastResponse() { return lastResponse; }
+
+                public void remember(Response response) { this.lastResponse = response; }
+            }
+        - type: code
+          language: java
+          caption: src/test/java/com/example/bdd/steps/Hooks.java
+          code: |
+            package com.example.bdd.steps;
+
+            import io.cucumber.java.After;
+            import io.cucumber.java.Before;
+            import io.cucumber.java.Scenario;
+
+            import static io.restassured.RestAssured.given;
+
+            public class Hooks {
+                private final ApiWorld world;
+
+                public Hooks(ApiWorld world) {          // injected by cucumber-picocontainer
+                    this.world = world;
+                }
+
+                @Before(name = "Reset the practice API data", order = 0)
+                public void resetData() {
+                    given().baseUri(ApiWorld.BASE_URL).post("/reset").then().statusCode(204);
+                }
+
+                @After(name = "Attach the last response on failure")
+                public void attachLastResponse(Scenario scenario) {
+                    if (scenario.isFailed() && world.lastResponse() != null) {
+                        scenario.attach(world.lastResponse().asPrettyString(), "application/json", "last response");
+                    }
+                }
+            }
+        - type: list
+          items:
+            - '`ApiWorld` is a plain class. PicoContainer sees that `Hooks`, `AuthSteps` and `BookSteps` all need one and hands them the same instance during a scenario.'
+            - 'The reset hook makes every scenario independent of the others — the admin deleting book 1 does not affect the next scenario''s count.'
+            - 'On failure the last API response is attached to the scenario, so the HTML report shows what the server answered.'
+        - type: heading
+          text: Data tables and parameter types
+        - type: list
+          items:
+            - '`catalogueIncludes(List<BookRow>)`: the table has a header row, and the `@DataTableType` method converts each row (as a `Map` of header to cell) into a `BookRow` record.'
+            - '`addBook(Map<String, String>)`: a two-column table without a header becomes a key/value map — good for one object''s fields.'
+            - '`@ParameterType("alice|bob|admin")` creates `{user}`. "I am signed in as carol" would be an undefined step instead of a runtime failure, and the allowed values document themselves.'
+        - type: heading
+          text: Selecting scenarios with tags
+        - type: code
+          language: bash
+          code: |
+            mvn test -Dcucumber.filter.tags="@smoke and not @books"
+        - type: code
+          language: text
+          caption: Output (shortened)
+          code: |
+            Scenario: An admin deletes a book      # classpath:features/permissions.feature:17
+            [WARNING] Tests run: 7, Failures: 0, Errors: 0, Skipped: 6, Time elapsed: 2.322 s -- in com.example.bdd.RunCucumberTest
+            [INFO] Tests run: 7, Failures: 0, Errors: 0, Skipped: 6
+        - type: paragraph
+          text: >-
+            Tag expressions support `and`, `or`, `not` and parentheses. Only the admin scenario matched; Surefire lists
+            the other six as **skipped**, not missing. The system property works because JUnit Platform configuration
+            parameters fall back to system properties; you can also put `cucumber.filter.tags` in
+            junit-platform.properties or on the suite with `@ConfigurationParameter`.
+        - type: heading
+          text: Reports
+        - type: table
+          headers: [Plugin, Writes]
+          rows:
+            - ['`pretty`', 'Readable console output (shown above)']
+            - ['`html:target/cucumber-report.html`', 'A single self-contained HTML page with every scenario, step, attachment and error']
+            - ['`json:target/cucumber.json`', 'The classic JSON format many CI plugins and dashboards read']
+            - ['`junit:target/cucumber.xml`', 'JUnit XML for CI test tabs']
+            - ['`message:target/cucumber.ndjson`', 'Cucumber Messages, the newer event stream other tools consume']
+        - type: paragraph
+          text: >-
+            For Allure, add the `allure-cucumber7-jvm` plugin only after checking that its current release supports
+            Cucumber 8; otherwise use the JSON or message output.
+        - type: heading
+          text: Running scenarios in parallel
+        - type: paragraph
+          text: >-
+            `cucumber.execution.parallel.enabled=true` runs scenarios concurrently on the JUnit Platform. This project
+            keeps it off on purpose: every scenario resets the one shared practice API, so parallel scenarios would
+            delete each other's data. Turn it on only when scenarios create their own data, or mark conflicting ones
+            with tags and `cucumber.execution.exclusive-resources.<tag>.read-write`.
+    scenarios:
+      blocks:
+        - type: paragraph
+          text: >-
+            **Specification by example for a loan rule.** A bank's product owner wrote a Scenario Outline listing
+            income, existing debt and the expected decision for twelve customer profiles. Developers built the rule
+            against those rows, testers added edge rows (exactly at the limit), and the feature file became the
+            reference the compliance team read during audits.
+        - type: paragraph
+          text: >-
+            **Cucumber that nobody read.** Another team had 900 scenarios written by testers alone, full of "click" and
+            "type" steps. Product owners never opened them, maintenance was double (Gherkin plus Java), and runs took an
+            hour. They moved UI-detail checks to plain JUnit tests and kept about 80 business-level scenarios in
+            Cucumber, reviewed in refinement meetings.
+    common_mistakes:
+      blocks:
+        - type: list
+          items:
+            - '**Static fields for shared state.** They survive between scenarios and break parallel runs; use PicoContainer (or Spring) injection.'
+            - '**Scenarios that depend on each other''s data.** Reset or create data in hooks; never rely on scenario order.'
+            - '**Using Cucumber where no one outside engineering reads the scenarios.** Then it only adds a layer; JUnit with good names is cheaper.'
+            - '**Step definitions with logic.** Keep them thin and delegate to page objects, API clients or services so the code is reusable.'
+            - '**Too many tags.** A handful (`@smoke`, `@regression`, a domain tag, `@wip`) is enough.'
+    exercises_intermediate:
+      blocks:
+        - type: exercise
+          prompt: Add a hook that runs only for scenarios tagged `@admin` and signs the admin in, so those scenarios can skip the "Given I am signed in as admin" step.
+          solution: |
+            ```java
+            @Before(value = "@admin", name = "Sign in as admin", order = 10)
+            public void signInAdmin() {
+                String token = world.request()
+                        .body(Map.of("username", "admin", "password", "admin-pass"))
+                        .post("/auth/login")
+                        .then().statusCode(200)
+                        .extract().path("token");
+                world.signedInWith(token);
+            }
+            ```
+            `order = 10` makes it run after the reset hook (`order = 0`). Hiding sign-in in a hook saves a line but makes the scenario less explicit — only do it when the tag is obvious to readers.
+        - type: exercise
+          prompt: Write a step "Then the catalogue lists these titles:" that takes a single-column table of titles and checks them in order.
+          solution: |
+            ```java
+            @Then("the catalogue lists these titles:")
+            public void catalogueTitles(List<String> titles) {
+                List<String> actual = world.lastResponse().jsonPath().getList("items.title", String.class);
+                assertThat(actual).containsExactlyElementsOf(titles);
+            }
+            ```
+            A one-column table without a header converts directly to `List<String>`.
+        - type: exercise
+          prompt: Your team wants Cucumber scenarios to run in CI on every pull request but only `@smoke` ones, and all of them nightly. How do you configure that without two runner classes?
+          solution: 'Keep one runner and pass the filter from the pipeline: `mvn test -Dcucumber.filter.tags="@smoke"` in the pull-request job and plain `mvn test` in the nightly job. Upload target/cucumber-report.html as a build artifact in both.'
+    interview_questions:
+      blocks:
+        - type: qa
+          items:
+            - q: How do you share data between step definition classes in Cucumber JVM?
+              a: >-
+                Through dependency injection. With cucumber-picocontainer I create a plain context class and ask for it
+                in each step class's constructor; Cucumber gives all classes the same instance for one scenario and a
+                fresh one for the next. Static variables are a common anti-pattern because they leak state and break
+                parallel execution.
+            - q: How do you run Cucumber tests with JUnit 5 or 6?
+              a: >-
+                Add cucumber-junit-platform-engine and junit-platform-suite, then create a `@Suite` class with
+                `@IncludeEngines("cucumber")` and a selector for the features. Configuration such as glue, plugins and
+                tag filters goes in junit-platform.properties or `@ConfigurationParameter`. The old `@RunWith(Cucumber.class)`
+                and `@CucumberOptions` belong to the deprecated JUnit 4 runner.
+            - q: When would you advise against using Cucumber?
+              a: >-
+                When the scenarios are written and read only by engineers, when the tests are technical (performance,
+                component, contract tests), or when the team cannot afford maintaining both Gherkin and step code. BDD
+                pays off when business people actively review the examples; without that, well-named JUnit tests give
+                the same coverage with less overhead.

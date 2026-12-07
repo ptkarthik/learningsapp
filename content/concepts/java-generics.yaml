@@ -1,0 +1,1020 @@
+slug: java-generics
+title: Java Generics for Test Frameworks
+summary: Write reusable, type-safe framework code with generics — generic classes and methods, bounded type parameters, wildcards and PECS, type erasure and type tokens — through a generic API response wrapper, a generic page factory and a self-typed test-data builder.
+baseDifficulty: intermediate
+estMinutes: 60
+technologies: [java]
+techVersionNote: Run on JDK 21.0.3 with Maven 3.9.9 and JUnit 6.1.3 (release 21).
+provenance:
+  authorKind: ai
+  model: claude-opus-5-5
+  promptVersion: java-core-1
+prerequisites:
+  - { slug: java-collections, strength: required }
+  - { slug: java-inheritance-interfaces-polymorphism, strength: required }
+objectives:
+  beginner:
+    - Read generic types such as List<String> and Map<String, List<Integer>> and explain what the type arguments mean.
+    - Write a generic class, such as an API response wrapper, and a generic method.
+    - Explain why generics catch mistakes at compile time instead of with ClassCastException at run time.
+  intermediate:
+    - Restrict type parameters with bounds such as <P extends BasePage> and <T extends Comparable<? super T>>.
+    - Use wildcards (? extends, ? super) and the PECS rule when designing helper methods.
+    - Build a generic page factory that uses Class<P> tokens.
+  advanced:
+    - Explain type erasure and its consequences — no new T(), no instanceof List<String>, raw-type heap pollution.
+    - Capture full generic types at run time with a super type token, as Jackson's TypeReference does.
+    - Write self-typed (recursive generic) builders whose chained methods return the subclass type.
+references:
+  - url: https://dev.java/learn/generics/
+    title: Generics
+    publisher: Oracle (dev.java)
+    isOfficial: true
+  - url: https://docs.oracle.com/javase/tutorial/java/generics/index.html
+    title: The Java Tutorials — Generics
+    publisher: Oracle
+    isOfficial: true
+  - url: https://docs.oracle.com/javase/tutorial/java/generics/erasure.html
+    title: Type Erasure
+    publisher: Oracle
+    isOfficial: true
+  - url: https://docs.oracle.com/javase/specs/jls/se21/html/jls-4.html#jls-4.5
+    title: Java Language Specification — Parameterized Types
+    publisher: Oracle
+    isOfficial: true
+  - url: https://docs.oracle.com/javase/tutorial/java/generics/wildcardGuidelines.html
+    title: Guidelines for Wildcard Use
+    publisher: Oracle
+    isOfficial: true
+
+levels:
+  beginner:
+    what_is:
+      blocks:
+        - type: paragraph
+          text: >-
+            **Generics** let a class or method work with a type that is chosen later. `List<String>` is a list *of
+            Strings*; `List<Integer>` is a list of Integers — one `List` class, many element types. The name in angle
+            brackets (`<T>`) is a **type parameter**; the actual type you write (`String`) is the **type argument**.
+            The compiler then checks every use: you cannot put an `Integer` into a `List<String>`, and you need no cast
+            when you take a String out.
+        - type: code
+          language: java
+          caption: Before and after generics
+          code: |
+            // Without generics (Java 1.4 style): any object goes in, casts come out
+            List names = new ArrayList();
+            names.add("alice");
+            names.add(42);                              // compiles!
+            String first = (String) names.get(1);       // ClassCastException at run time
+
+            // With generics: the mistake is a compile error
+            List<String> users = new ArrayList<>();
+            users.add("alice");
+            // users.add(42);                           // does not compile
+            String user = users.get(0);                 // no cast needed
+    why_exists:
+      blocks:
+        - type: paragraph
+          text: >-
+            Framework code is reusable code. An API client should return a response for *any* body type — a `Book`, a
+            `List<Order>`, an error object — without one wrapper class per type and without casts in every test. A page
+            factory should create *any* page class and return exactly that type. Generics make this possible while the
+            compiler still checks types, so mistakes show up in the IDE instead of as a `ClassCastException` in the
+            middle of a nightly run. You read generics in every library you use: `Map<K, V>`, `Optional<T>`,
+            `Supplier<T>`, REST Assured's `extract().as(Class<T>)`, Jackson's `TypeReference<T>`.
+    analogy:
+      blocks:
+        - type: paragraph
+          text: >-
+            A generic class is like a labelled storage box. The box design is the same for every content (`Box<T>`),
+            but once you label it "screws" (`Box<Screw>`), the warehouse refuses to put nails in it, and whoever opens it
+            knows exactly what is inside without checking.
+    simple_explanation:
+      blocks:
+        - type: table
+          headers: [Syntax, Meaning]
+          rows:
+            - ['`class ApiResponse<T>`', 'A generic class with one type parameter `T`']
+            - ['`ApiResponse<Book>`', 'Using it with `T` = Book']
+            - ['`static <T> T first(List<T> list)`', 'A generic method: `<T>` before the return type declares the parameter']
+            - ['`new ArrayList<>()`', 'Diamond: the compiler infers the type argument from the left side']
+            - ['`Map<String, List<Integer>>`', 'Type arguments can themselves be generic']
+        - type: list
+          items:
+            - 'Common type parameter names: `T` (type), `E` (element), `K`/`V` (key/value), `R` (result).'
+            - 'Type arguments must be reference types: `List<Integer>`, not `List<int>`.'
+            - 'Usually you do not write the type argument of a generic method call; the compiler infers it from the arguments.'
+    practical_implementation:
+      blocks:
+        - type: code
+          language: xml
+          caption: pom.xml
+          code: |
+            <?xml version="1.0" encoding="UTF-8"?>
+            <project xmlns="http://maven.apache.org/POM/4.0.0"
+                     xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+                     xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
+              <modelVersion>4.0.0</modelVersion>
+              <groupId>com.example</groupId>
+              <artifactId>java-generics</artifactId>
+              <version>1.0-SNAPSHOT</version>
+
+              <properties>
+                <maven.compiler.release>21</maven.compiler.release>
+                <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
+              </properties>
+
+              <dependencies>
+                <dependency>
+                  <groupId>org.junit.jupiter</groupId>
+                  <artifactId>junit-jupiter</artifactId>
+                  <version>6.1.3</version>
+                  <scope>test</scope>
+                </dependency>
+              </dependencies>
+
+              <build>
+                <plugins>
+                  <plugin>
+                    <groupId>org.apache.maven.plugins</groupId>
+                    <artifactId>maven-compiler-plugin</artifactId>
+                    <version>3.16.0</version>
+                  </plugin>
+                  <plugin>
+                    <groupId>org.apache.maven.plugins</groupId>
+                    <artifactId>maven-surefire-plugin</artifactId>
+                    <version>3.6.1</version>
+                  </plugin>
+                </plugins>
+              </build>
+            </project>
+        - type: code
+          language: java
+          caption: src/main/java/com/example/generics/ApiResponse.java
+          code: |
+            package com.example.generics;
+
+            import java.util.function.Function;
+
+            /** The result of an API call: a status and either a typed body or an error message. */
+            public final class ApiResponse<T> {
+
+                private final int status;
+                private final T body;          // T is whatever the caller asked for
+                private final String error;
+
+                private ApiResponse(int status, T body, String error) {
+                    this.status = status;
+                    this.body = body;
+                    this.error = error;
+                }
+
+                public static <T> ApiResponse<T> ok(int status, T body) {
+                    return new ApiResponse<>(status, body, null);
+                }
+
+                public static <T> ApiResponse<T> failed(int status, String error) {
+                    return new ApiResponse<>(status, null, error);
+                }
+
+                public int status() {
+                    return status;
+                }
+
+                public boolean isSuccess() {
+                    return status >= 200 && status < 300;
+                }
+
+                /** Returns the typed body, or fails with a message that contains the status and error. */
+                public T bodyOrThrow() {
+                    if (!isSuccess()) {
+                        throw new IllegalStateException("expected success but got " + status + ": " + error);
+                    }
+                    return body;
+                }
+
+                /** Converts the body to another type, keeping the status: ApiResponse<Book> -> ApiResponse<String>. */
+                public <R> ApiResponse<R> map(Function<T, R> mapper) {
+                    return isSuccess() ? ok(status, mapper.apply(body)) : failed(status, error);
+                }
+            }
+        - type: code
+          language: java
+          caption: src/main/java/com/example/generics/Pair.java
+          code: |
+            package com.example.generics;
+
+            /** A generic record with two type parameters. */
+            public record Pair<A, B>(A first, B second) {
+
+                public static <A, B> Pair<A, B> of(A first, B second) {
+                    return new Pair<>(first, second);
+                }
+            }
+        - type: code
+          language: java
+          caption: src/main/java/com/example/generics/Lists.java
+          code: |
+            package com.example.generics;
+
+            import java.util.List;
+
+            /** Generic helper methods for test code. */
+            public final class Lists {
+
+                private Lists() {
+                }
+
+                /** Fails with a readable message instead of IndexOutOfBoundsException. */
+                public static <T> T onlyElement(List<T> list, String what) {
+                    if (list.size() != 1) {
+                        throw new AssertionError("expected exactly one " + what + " but found " + list.size() + ": " + list);
+                    }
+                    return list.get(0);
+                }
+
+                public static <T> T lastOrDefault(List<T> list, T defaultValue) {
+                    return list.isEmpty() ? defaultValue : list.get(list.size() - 1);
+                }
+            }
+        - type: code
+          language: java
+          caption: src/test/java/com/example/generics/GenericsBasicsTest.java
+          code: |
+            package com.example.generics;
+
+            import static org.junit.jupiter.api.Assertions.assertEquals;
+            import static org.junit.jupiter.api.Assertions.assertThrows;
+            import static org.junit.jupiter.api.Assertions.assertTrue;
+
+            import java.util.List;
+            import org.junit.jupiter.api.Test;
+
+            class GenericsBasicsTest {
+
+                record Book(int id, String title) {}
+
+                @Test
+                void oneWrapperManyBodyTypes() {
+                    ApiResponse<Book> book = ApiResponse.ok(200, new Book(1, "Clean Code"));
+                    ApiResponse<List<Book>> books = ApiResponse.ok(200, List.of(new Book(1, "Clean Code"), new Book(2, "Refactoring")));
+
+                    Book body = book.bodyOrThrow();                    // no cast: the compiler knows it is a Book
+                    assertEquals("Clean Code", body.title());
+                    assertEquals(2, books.bodyOrThrow().size());
+                }
+
+                @Test
+                void failedResponsesExplainThemselves() {
+                    ApiResponse<Book> missing = ApiResponse.failed(404, "Book not found");
+                    IllegalStateException error = assertThrows(IllegalStateException.class, missing::bodyOrThrow);
+                    assertEquals("expected success but got 404: Book not found", error.getMessage());
+                }
+
+                @Test
+                void mapChangesTheBodyType() {
+                    ApiResponse<Book> book = ApiResponse.ok(200, new Book(7, "Effective Java"));
+                    ApiResponse<String> title = book.map(Book::title);
+                    assertEquals("Effective Java", title.bodyOrThrow());
+                    assertEquals(200, title.status());
+
+                    ApiResponse<String> stillFailed = ApiResponse.<Book>failed(500, "boom").map(Book::title);
+                    assertTrue(!stillFailed.isSuccess());
+                }
+
+                @Test
+                void genericRecordsAndMethods() {
+                    Pair<String, Integer> userAndAge = Pair.of("alice", 31);
+                    String name = userAndAge.first();
+                    int age = userAndAge.second();                     // auto-unboxing
+                    assertEquals("alice", name);
+                    assertEquals(31, age);
+
+                    String row = Lists.onlyElement(List.of("ORD-1"), "order row");
+                    assertEquals("ORD-1", row);
+                    AssertionError error = assertThrows(AssertionError.class,
+                        () -> Lists.onlyElement(List.of("a", "b"), "order row"));
+                    assertEquals("expected exactly one order row but found 2: [a, b]", error.getMessage());
+
+                    assertEquals(0, Lists.lastOrDefault(List.<Integer>of(), 0));
+                }
+            }
+        - type: code
+          language: text
+          caption: mvn test (summary)
+          code: |
+            [INFO] Tests run: 4, Failures: 0, Errors: 0, Skipped: 0 -- in com.example.generics.GenericsBasicsTest
+            [INFO] BUILD SUCCESS
+        - type: list
+          items:
+            - '`ApiResponse.ok(200, new Book(...))` infers `T` = Book; there is no need to write `ApiResponse.<Book>ok(...)`.'
+            - 'Static factory methods declare their own `<T>`: a static method cannot use the class''s `T`, because it does not belong to an instance.'
+            - '`map(Function<T, R>)` introduces a second type parameter `R` just for that method.'
+            - '`ApiResponse.<Book>failed(500, "boom")` shows the explicit syntax for a type argument — needed here because there is no body to infer `T` from.'
+    common_mistakes:
+      blocks:
+        - type: list
+          items:
+            - '**Raw types** (`List list = new ArrayList();`). They switch off type checking; the compiler warns ("unchecked"), and errors appear later as ClassCastException.'
+            - '**Returning `Object`** from helpers and casting in every test. Make the helper generic instead.'
+            - '**Expecting `List<Integer>` to be a `List<Number>`.** It is not (see wildcards in the intermediate level).'
+            - '**Using primitives as type arguments** — `Map<String, int>` does not compile; use `Integer`.'
+            - '**Too many type parameters.** If nobody can read `Repository<T, ID, Q, S, R>`, simplify the design.'
+    exercises_beginner:
+      blocks:
+        - type: exercise
+          prompt: Write a generic record `Page<T>(List<T> items, int page, int totalPages)` with a method `hasNext()` and use it as Page<String> and Page<Integer>.
+          solution: |
+            ```java
+            public record Page<T>(List<T> items, int page, int totalPages) {
+                public boolean hasNext() {
+                    return page < totalPages;
+                }
+            }
+
+            Page<String> titles = new Page<>(List.of("Clean Code", "Refactoring"), 1, 3);
+            Page<Integer> ids = new Page<>(List.of(1, 2), 3, 3);
+            // titles.hasNext() == true, ids.hasNext() == false
+            // String first = titles.items().get(0);   -- no cast needed
+            ```
+        - type: exercise
+          prompt: Write a generic method `firstMatchOrFail(List<T> items, Predicate<T> condition, String description)` that returns the first matching element or throws AssertionError("no " + description + " in " + items).
+          solution: |
+            ```java
+            public static <T> T firstMatchOrFail(List<T> items, Predicate<T> condition, String description) {
+                for (T item : items) {
+                    if (condition.test(item)) {
+                        return item;
+                    }
+                }
+                throw new AssertionError("no " + description + " in " + items);
+            }
+
+            // Book unavailable = firstMatchOrFail(books, b -> !b.available(), "unavailable book");
+            ```
+        - type: exercise
+          prompt: Why does `List<Object> objects = new ArrayList<String>();` not compile, while `Object o = "text";` does?
+          solution: >-
+            A String is an Object, but a list of Strings is not a list of Objects: if it were, you could add an Integer
+            through the `List<Object>` reference and break the `ArrayList<String>`. Generic types are **invariant** —
+            `List<String>` and `List<Object>` are unrelated types. Wildcards (`List<? extends Object>`) express the
+            read-only relationship safely.
+    interview_questions:
+      blocks:
+        - type: qa
+          items:
+            - q: What are generics and what problem do they solve?
+              a: >-
+                Parameterised types and methods that work with types chosen by the caller. They move type errors from
+                run time (ClassCastException) to compile time, remove casts, and allow reusable, type-safe code such as
+                collections, Optional and typed API responses.
+            - q: How do you declare a generic method?
+              a: >-
+                Put the type parameter list before the return type: `public static <T> T first(List<T> list)`. The type
+                argument is normally inferred from the arguments.
+            - q: Where do you use generics in a test framework?
+              a: >-
+                Typed API responses (`ApiResponse<T>`), deserialisation helpers (`<T> T fromJson(String, Class<T>)`),
+                page factories (`<P extends BasePage> P open(Class<P>)`), data providers and builders, and utility methods
+                such as wait-until helpers that return the value they waited for.
+    topic_assessment:
+      blocks:
+        - type: qa
+          items:
+            - q: In `Map<String, List<Integer>>`, what are the key and value types?
+              a: Keys are Strings; values are lists of Integers.
+            - q: Can a static method use the type parameter T of its generic class?
+              a: No. It must declare its own type parameter, like `static <T> ApiResponse<T> ok(...)`.
+  intermediate:
+    internals:
+      blocks:
+        - type: heading
+          text: Bounded type parameters
+        - type: paragraph
+          text: >-
+            A **bound** restricts which types may be used and, in return, lets the code call methods of the bound.
+            `<P extends BasePage>` accepts BasePage and its subclasses, and inside the method you can call `open()` or
+            `isLoaded()` on a `P`. `extends` is used for both classes and interfaces in bounds; several bounds are joined
+            with `&` (`<T extends Number & Comparable<T>>`).
+        - type: heading
+          text: Wildcards and PECS
+        - type: table
+          headers: [Wildcard, Accepts, You can, Example]
+          rows:
+            - ['`List<?>`', 'A list of anything', 'Read elements as `Object`, call `size()`', '`printAll(List<?> rows)`']
+            - ['`List<? extends Number>`', '`List<Integer>`, `List<Double>`, …', 'Read elements as `Number`; not add (except null)', '`sum(List<? extends Number> times)`']
+            - ['`List<? super Integer>`', '`List<Integer>`, `List<Number>`, `List<Object>`', 'Add Integers; read only as `Object`', '`addDefaultPorts(List<? super Integer> out)`']
+        - type: paragraph
+          text: >-
+            Remember **PECS — Producer Extends, Consumer Super**: if a parameter *produces* values your method reads,
+            use `? extends T`; if it *consumes* values your method writes, use `? super T`. `Collections.copy(List<? super
+            T> dest, List<? extends T> src)` is the classic example. Wildcards belong in method parameters, not in return
+            types.
+    practical_implementation:
+      blocks:
+        - type: code
+          language: java
+          caption: src/main/java/com/example/generics/BasePage.java
+          code: |
+            package com.example.generics;
+
+            /** Minimal page object base class for the factory example. */
+            public abstract class BasePage {
+
+                protected final Session session;
+
+                protected BasePage(Session session) {
+                    this.session = session;
+                }
+
+                public abstract String path();
+
+                public void open() {
+                    session.visit(path());
+                }
+            }
+        - type: code
+          language: java
+          caption: src/main/java/com/example/generics/Session.java
+          code: |
+            package com.example.generics;
+
+            import java.util.ArrayList;
+            import java.util.List;
+
+            /** Stands in for a browser session: it records visited paths. */
+            public class Session {
+
+                private final List<String> visited = new ArrayList<>();
+
+                public void visit(String path) {
+                    visited.add(path);
+                }
+
+                public List<String> visited() {
+                    return List.copyOf(visited);
+                }
+            }
+        - type: code
+          language: java
+          caption: src/main/java/com/example/generics/LoginPage.java
+          code: |
+            package com.example.generics;
+
+            public class LoginPage extends BasePage {
+
+                public LoginPage(Session session) {
+                    super(session);
+                }
+
+                @Override
+                public String path() {
+                    return "/login";
+                }
+
+                public void loginAs(String user) {
+                    session.visit("/login?user=" + user);
+                }
+            }
+        - type: code
+          language: java
+          caption: src/main/java/com/example/generics/CartPage.java
+          code: |
+            package com.example.generics;
+
+            public class CartPage extends BasePage {
+
+                public CartPage(Session session) {
+                    super(session);
+                }
+
+                @Override
+                public String path() {
+                    return "/cart";
+                }
+
+                public int itemCount() {
+                    return 0;
+                }
+            }
+        - type: code
+          language: java
+          caption: src/main/java/com/example/generics/Pages.java
+          code: |
+            package com.example.generics;
+
+            import java.lang.reflect.InvocationTargetException;
+
+            /** A generic page factory: open(LoginPage.class) returns a LoginPage — no casts in tests. */
+            public final class Pages {
+
+                private final Session session;
+
+                public Pages(Session session) {
+                    this.session = session;
+                }
+
+                public <P extends BasePage> P open(Class<P> pageType) {
+                    P page = create(pageType);
+                    page.open();               // allowed because of the bound: P is a BasePage
+                    return page;
+                }
+
+                private <P extends BasePage> P create(Class<P> pageType) {
+                    try {
+                        return pageType.getDeclaredConstructor(Session.class).newInstance(session);
+                    } catch (NoSuchMethodException | InstantiationException | IllegalAccessException
+                             | InvocationTargetException e) {
+                        throw new IllegalArgumentException(pageType.getSimpleName() + " needs a public (Session) constructor", e);
+                    }
+                }
+            }
+        - type: code
+          language: java
+          caption: src/main/java/com/example/generics/Stats.java
+          code: |
+            package com.example.generics;
+
+            import java.util.Collection;
+            import java.util.List;
+
+            /** Wildcards and bounds in helper methods. */
+            public final class Stats {
+
+                private Stats() {
+                }
+
+                /** Producer: reads Numbers from any list of a Number subtype. */
+                public static double sum(Collection<? extends Number> values) {
+                    double total = 0;
+                    for (Number value : values) {
+                        total += value.doubleValue();
+                    }
+                    return total;
+                }
+
+                /** Consumer: writes Integers into a list of Integer or any supertype. */
+                public static void addDefaultPorts(List<? super Integer> target) {
+                    target.add(80);
+                    target.add(443);
+                }
+
+                /** Bounded type: works for anything comparable with itself (or a supertype). */
+                public static <T extends Comparable<? super T>> T max(List<? extends T> values) {
+                    if (values.isEmpty()) {
+                        throw new IllegalArgumentException("no values");
+                    }
+                    T best = values.get(0);
+                    for (T value : values) {
+                        if (value.compareTo(best) > 0) {
+                            best = value;
+                        }
+                    }
+                    return best;
+                }
+            }
+        - type: code
+          language: java
+          caption: src/test/java/com/example/generics/GenericsIntermediateTest.java
+          code: |
+            package com.example.generics;
+
+            import static org.junit.jupiter.api.Assertions.assertEquals;
+            import static org.junit.jupiter.api.Assertions.assertThrows;
+
+            import java.time.LocalDate;
+            import java.util.ArrayList;
+            import java.util.List;
+            import org.junit.jupiter.api.Test;
+
+            class GenericsIntermediateTest {
+
+                /** Not a BasePage subclass with the right constructor. */
+                static class BrokenPage extends BasePage {
+                    BrokenPage() {
+                        super(new Session());
+                    }
+
+                    @Override
+                    public String path() {
+                        return "/broken";
+                    }
+                }
+
+                @Test
+                void pageFactoryReturnsTheRequestedType() {
+                    Session session = new Session();
+                    Pages pages = new Pages(session);
+
+                    LoginPage login = pages.open(LoginPage.class);   // typed as LoginPage, no cast
+                    login.loginAs("alice");
+                    CartPage cart = pages.open(CartPage.class);
+
+                    assertEquals(0, cart.itemCount());
+                    assertEquals(List.of("/login", "/login?user=alice", "/cart"), session.visited());
+                    // pages.open(String.class);                    // does not compile: String is not a BasePage
+                }
+
+                @Test
+                void factoryExplainsBadPageClasses() {
+                    Pages pages = new Pages(new Session());
+                    IllegalArgumentException error =
+                        assertThrows(IllegalArgumentException.class, () -> pages.open(BrokenPage.class));
+                    assertEquals("BrokenPage needs a public (Session) constructor", error.getMessage());
+                }
+
+                @Test
+                void extendsWildcardReadsFromManyListTypes() {
+                    List<Integer> responseTimesMs = List.of(120, 340, 95);
+                    List<Double> scores = List.of(0.5, 0.25);
+                    assertEquals(555.0, Stats.sum(responseTimesMs));
+                    assertEquals(0.75, Stats.sum(scores));
+                }
+
+                @Test
+                void superWildcardWritesIntoManyListTypes() {
+                    List<Integer> ports = new ArrayList<>();
+                    List<Number> numbers = new ArrayList<>();
+                    List<Object> anything = new ArrayList<>(List.of("x"));
+                    Stats.addDefaultPorts(ports);
+                    Stats.addDefaultPorts(numbers);
+                    Stats.addDefaultPorts(anything);
+                    assertEquals(List.of(80, 443), ports);
+                    assertEquals(List.of("x", 80, 443), anything);
+                }
+
+                @Test
+                void boundedMaxWorksForAnyComparable() {
+                    assertEquals("search", Stats.max(List.of("cart", "login", "search")));
+                    assertEquals(LocalDate.of(2026, 12, 7),
+                        Stats.max(List.of(LocalDate.of(2026, 1, 1), LocalDate.of(2026, 12, 7))));
+                    assertEquals(9000, Stats.max(List.of(120, 9000, 300)));
+                }
+            }
+        - type: code
+          language: text
+          caption: mvn test (summary)
+          code: |
+            [INFO] Tests run: 4, Failures: 0, Errors: 0, Skipped: 0 -- in com.example.generics.GenericsBasicsTest
+            [INFO] Tests run: 5, Failures: 0, Errors: 0, Skipped: 0 -- in com.example.generics.GenericsIntermediateTest
+            [INFO] BUILD SUCCESS
+        - type: list
+          items:
+            - '`Class<P>` is a **type token**: the class object both tells the factory which class to create and fixes `P` for the return type.'
+            - '`Comparable<? super T>` matters for `LocalDate`: it implements `Comparable<ChronoLocalDate>` (a supertype), not `Comparable<LocalDate>`. With the simpler signature `<T extends Comparable<T>> T max(List<T> values)`, passing a `List<LocalDate>` variable is a compile error ("inference variable T has incompatible equality constraints ChronoLocalDate,LocalDate").'
+            - '`Stats.sum` accepts `List<Integer>` and `List<Double>` because of `? extends Number`; with `Collection<Number>` it would accept neither.'
+    scenarios:
+      blocks:
+        - type: paragraph
+          text: >-
+            **Casts everywhere.** A framework's `getPage(String name)` returned `BasePage`, and every test started with
+            `(CheckoutPage) pages.getPage("checkout")`. A typo in a name produced a ClassCastException at run time.
+            Replacing it with `<P extends BasePage> P open(Class<P>)` removed all casts and turned typos into compile
+            errors.
+        - type: paragraph
+          text: >-
+            **One wrapper per endpoint.** An API client had `BookResponse`, `BookListResponse`, `UserResponse` … each
+            with the same status and error handling copied. A single `ApiResponse<T>` with a typed body removed twelve
+            nearly identical classes and made error messages consistent.
+    common_mistakes:
+      blocks:
+        - type: list
+          items:
+            - '**Using `List<Number>` as a parameter** when callers have `List<Integer>`. Use `List<? extends Number>`.'
+            - '**Returning wildcard types** (`List<? extends Book>`). Callers then struggle with every use; return concrete generic types.'
+            - '**Adding to a `List<? extends T>`.** Not allowed: the compiler does not know the exact element type.'
+            - '**Bounds that are too narrow** (`T extends Comparable<T>`) that reject legitimate types such as LocalDate. Prefer `Comparable<? super T>`.'
+            - '**Swallowing reflection exceptions** in factories. Wrap them with a message that says what the class is missing.'
+    exercises_intermediate:
+      blocks:
+        - type: exercise
+          prompt: Write `copyPassing(List<? extends T> source, List<? super T> target, Predicate<? super T> passed)` that copies elements that pass the check. Show a call that copies from a List<Integer> into a List<Number>.
+          solution: |
+            ```java
+            public static <T> void copyPassing(List<? extends T> source, List<? super T> target,
+                                               Predicate<? super T> passed) {
+                for (T item : source) {
+                    if (passed.test(item)) {
+                        target.add(item);
+                    }
+                }
+            }
+
+            List<Integer> times = List.of(120, 4500, 300);
+            List<Number> fast = new ArrayList<>();
+            copyPassing(times, fast, t -> t < 1000);   // T is inferred as Integer; fast = [120, 300]
+            ```
+            The source produces (extends), the target consumes (super), and the predicate consumes too.
+        - type: exercise
+          prompt: Extend Pages with `<P extends BasePage> P on(Class<P> pageType)` that creates the page without calling open() — for pages reached by clicking. Why is it still useful to keep the bound?
+          solution: |
+            ```java
+            public <P extends BasePage> P on(Class<P> pageType) {
+                return create(pageType);
+            }
+            ```
+            The bound guarantees that only page classes are passed and that the `(Session)` constructor convention
+            applies; `pages.on(String.class)` is a compile error instead of a run-time reflection failure.
+        - type: exercise
+          prompt: 'Which of these compile? (a) List<? extends Number> a = new ArrayList<Integer>(); a.add(1); (b) List<? super Integer> b = new ArrayList<Number>(); b.add(1); (c) Number n = b.get(0);'
+          solution: >-
+            (a) The declaration compiles but `a.add(1)` does not — you cannot add to an extends-wildcard list. (b)
+            Compiles — adding an Integer to a list of Integer-or-supertype is safe. (c) Does not compile — reading from a
+            super-wildcard list only gives `Object`; you would need a cast.
+    interview_questions:
+      blocks:
+        - type: qa
+          items:
+            - q: What is the difference between List<?>, List<? extends T> and List<? super T>?
+              a: >-
+                `List<?>` is a list of some unknown type — read as Object only. `? extends T` is a list of T or a subtype
+                — you can read T but not add. `? super T` is a list of T or a supertype — you can add T but read only
+                Object. Use PECS: producer extends, consumer super.
+            - q: What is a bounded type parameter? Give an example from a test framework.
+              a: >-
+                A type parameter restricted to a type and its subtypes, such as `<P extends BasePage> P open(Class<P>
+                type)`. The bound allows calling BasePage methods on P and prevents passing non-page classes.
+            - q: Why is List<Integer> not a subtype of List<Number>?
+              a: >-
+                Because generic types are invariant. If it were a subtype, code holding a List<Number> reference could add
+                a Double into what is really a List<Integer>, breaking type safety.
+  advanced:
+    internals:
+      blocks:
+        - type: heading
+          text: Type erasure
+        - type: paragraph
+          text: >-
+            Generics exist only at compile time. The compiler checks the types, inserts casts where needed, and then
+            **erases** type arguments: in the bytecode, `List<String>` and `List<Integer>` are both just `List`, and a
+            type parameter `T` becomes its bound (`Object` if it has none). This kept old, non-generic code working when
+            generics arrived in Java 5, but it has consequences:
+        - type: list
+          items:
+            - '`new T()` and `new T[10]` are impossible — the JVM would not know which class to create. Pass a `Class<T>` or a `Supplier<T>` instead.'
+            - '`x instanceof List<String>` does not compile (except where the compiler can prove it); `instanceof List<?>` does.'
+            - '`List<String>.class` does not exist; `new ArrayList<String>().getClass() == new ArrayList<Integer>().getClass()` is true.'
+            - 'You cannot overload `void save(List<Book>)` and `void save(List<User>)` — after erasure both are `save(List)`.'
+            - '**Heap pollution**: through a raw type or an unchecked cast, a `List<String>` can end up containing an Integer; the ClassCastException then happens far away, where an element is read.'
+        - type: heading
+          text: Getting generic types back at run time
+        - type: paragraph
+          text: >-
+            Erasure removes type arguments from *objects*, but **declarations** keep them in the class file:
+            field types, method signatures and the generic superclass of a class. An anonymous subclass such as
+            `new TypeRef<List<Book>>() {}` records `List<Book>` as its superclass's type argument, which reflection can
+            read. This "super type token" trick is how Jackson's `TypeReference`, Gson's `TypeToken` and REST Assured's
+            `TypeRef` let you deserialise into `List<Book>` instead of a raw `List` of maps.
+        - type: heading
+          text: Self-typed builders
+        - type: paragraph
+          text: >-
+            A base builder whose chained methods return `this` has a problem: `UserBuilder extends BaseBuilder`, but
+            `base.withId(1)` returns `BaseBuilder`, so subclass methods are no longer available in the chain. A
+            **recursive bound** `B extends BaseBuilder<B>` lets the base class return the subclass type.
+    practical_implementation:
+      blocks:
+        - type: code
+          language: java
+          caption: src/main/java/com/example/generics/TypeRef.java
+          code: |
+            package com.example.generics;
+
+            import java.lang.reflect.ParameterizedType;
+            import java.lang.reflect.Type;
+
+            /** Super type token: create as new TypeRef<List<Book>>() {} to capture List<Book>. */
+            public abstract class TypeRef<T> {
+
+                private final Type type;
+
+                protected TypeRef() {
+                    Type superclass = getClass().getGenericSuperclass();
+                    if (!(superclass instanceof ParameterizedType parameterized)) {
+                        throw new IllegalStateException("create TypeRef as an anonymous subclass: new TypeRef<...>() {}");
+                    }
+                    this.type = parameterized.getActualTypeArguments()[0];
+                }
+
+                public Type type() {
+                    return type;
+                }
+            }
+        - type: code
+          language: java
+          caption: src/main/java/com/example/generics/TestDataBuilder.java
+          code: |
+            package com.example.generics;
+
+            import java.util.LinkedHashMap;
+            import java.util.Map;
+
+            /** Base builder with a self type B, so chained calls keep the subclass type. */
+            public abstract class TestDataBuilder<B extends TestDataBuilder<B>> {
+
+                protected final Map<String, Object> fields = new LinkedHashMap<>();
+
+                protected abstract B self();
+
+                public B with(String field, Object value) {
+                    fields.put(field, value);
+                    return self();
+                }
+
+                public B withId(int id) {
+                    return with("id", id);
+                }
+
+                public Map<String, Object> build() {
+                    return Map.copyOf(fields);
+                }
+
+                /** A concrete builder: its own methods stay available after withId(...). */
+                public static final class UserBuilder extends TestDataBuilder<UserBuilder> {
+
+                    @Override
+                    protected UserBuilder self() {
+                        return this;
+                    }
+
+                    public UserBuilder admin() {
+                        return with("role", "admin");
+                    }
+                }
+            }
+        - type: code
+          language: java
+          caption: src/test/java/com/example/generics/GenericsAdvancedTest.java
+          code: |
+            package com.example.generics;
+
+            import static org.junit.jupiter.api.Assertions.assertEquals;
+            import static org.junit.jupiter.api.Assertions.assertSame;
+            import static org.junit.jupiter.api.Assertions.assertThrows;
+            import static org.junit.jupiter.api.Assertions.assertTrue;
+
+            import java.util.ArrayList;
+            import java.util.List;
+            import java.util.Map;
+            import java.util.function.Supplier;
+            import org.junit.jupiter.api.Test;
+
+            class GenericsAdvancedTest {
+
+                record Book(int id, String title) {}
+
+                @Test
+                void typeArgumentsAreErasedAtRunTime() {
+                    List<String> strings = new ArrayList<>();
+                    List<Integer> numbers = new ArrayList<>();
+                    assertSame(strings.getClass(), numbers.getClass());
+                    assertTrue(strings instanceof List<?>);
+                }
+
+                @Test
+                @SuppressWarnings({"rawtypes", "unchecked"})
+                void rawTypesCauseHeapPollution() {
+                    List<String> names = new ArrayList<>();
+                    List raw = names;                 // raw type: no checks
+                    raw.add(42);                      // compiles with a warning, runs fine
+                    assertEquals(1, names.size());
+                    // The failure appears later, where a String is expected:
+                    assertThrows(ClassCastException.class, () -> {
+                        String first = names.get(0);
+                    });
+                }
+
+                @Test
+                void passASupplierInsteadOfNewT() {
+                    List<String> list = newFilled(ArrayList::new, "x", 3);
+                    assertEquals(List.of("x", "x", "x"), list);
+                }
+
+                static <T, C extends List<T>> C newFilled(Supplier<C> factory, T value, int times) {
+                    C list = factory.get();           // instead of the impossible new C()
+                    for (int i = 0; i < times; i++) {
+                        list.add(value);
+                    }
+                    return list;
+                }
+
+                @Test
+                void superTypeTokenKeepsTheFullType() {
+                    TypeRef<List<Book>> ref = new TypeRef<>() {};
+                    assertEquals("java.util.List<com.example.generics.GenericsAdvancedTest$Book>", ref.type().getTypeName());
+
+                    TypeRef<Map<String, List<Integer>>> nested = new TypeRef<>() {};
+                    assertEquals("java.util.Map<java.lang.String, java.util.List<java.lang.Integer>>", nested.type().getTypeName());
+                }
+
+                @Test
+                void selfTypedBuilderKeepsSubclassMethodsInTheChain() {
+                    Map<String, Object> user = new TestDataBuilder.UserBuilder()
+                        .withId(7)          // defined in the base class, returns UserBuilder
+                        .admin()            // so subclass methods are still available
+                        .with("name", "alice")
+                        .build();
+                    assertEquals(Map.of("id", 7, "role", "admin", "name", "alice"), user);
+                }
+            }
+        - type: code
+          language: text
+          caption: mvn test (summary)
+          code: |
+            [INFO] Tests run: 5, Failures: 0, Errors: 0, Skipped: 0 -- in com.example.generics.GenericsAdvancedTest
+            [INFO] Tests run: 4, Failures: 0, Errors: 0, Skipped: 0 -- in com.example.generics.GenericsBasicsTest
+            [INFO] Tests run: 5, Failures: 0, Errors: 0, Skipped: 0 -- in com.example.generics.GenericsIntermediateTest
+            [INFO] Tests run: 14, Failures: 0, Errors: 0, Skipped: 0
+            [INFO] BUILD SUCCESS
+        - type: list
+          items:
+            - 'In `rawTypesCauseHeapPollution` the Integer sits in a `List<String>` without any error; the cast the compiler inserted at `String first = names.get(0)` is what fails.'
+            - '`new TypeRef<>() {}` — the `{}` creates an anonymous subclass. Since Java 9 the diamond is allowed here; the type argument comes from the variable''s declared type.'
+            - 'Jackson uses the same idea: `mapper.readValue(json, new TypeReference<List<Book>>() {})` (see the JSON lesson).'
+    scenarios:
+      blocks:
+        - type: paragraph
+          text: >-
+            **Maps instead of objects.** A test read a JSON array with `mapper.readValue(json, List.class)` and then
+            failed with "LinkedHashMap cannot be cast to Book" deep inside an assertion. Because of erasure, `List.class`
+            carries no element type, so Jackson created maps. Using `new TypeReference<List<Book>>() {}` produced real
+            Book objects.
+        - type: paragraph
+          text: >-
+            **Builder chains that lost their type.** A data-builder hierarchy forced tests to write
+            `((OrderBuilder) base.withId(1)).express()`. Introducing a self type (`B extends BaseBuilder<B>`) removed
+            the casts and made autocomplete show all methods again.
+    common_mistakes:
+      blocks:
+        - type: list
+          items:
+            - '**Suppressing "unchecked" warnings everywhere.** Each one marks a place where heap pollution can start; suppress only where you have proved the cast is safe, on the smallest scope.'
+            - '**Generic arrays.** `T[] array = (T[]) new Object[n]` compiles with a warning and breaks when the array escapes as `T[]`; use a `List<T>`.'
+            - '**Creating a TypeRef without `{}`.** Without the anonymous subclass there is no generic superclass to read.'
+            - '**Overusing recursive generics.** Self types are worth it for builder hierarchies; elsewhere they make code hard to read.'
+    exercises_advanced:
+      blocks:
+        - type: exercise
+          prompt: Write `<T> T[] toArray(List<T> list, IntFunction<T[]> arrayFactory)` and call it to turn a List<String> into a String[]. Why is the factory needed?
+          solution: |
+            ```java
+            public static <T> T[] toArray(List<T> list, IntFunction<T[]> arrayFactory) {
+                T[] array = arrayFactory.apply(list.size());
+                for (int i = 0; i < list.size(); i++) {
+                    array[i] = list.get(i);
+                }
+                return array;
+            }
+
+            String[] names = toArray(List.of("a", "b"), String[]::new);
+            ```
+            Because of erasure the method cannot create a `T[]` itself — it does not know T at run time. The caller
+            passes `String[]::new`, which creates an array of the right run-time type. (The JDK's own
+            `Collection.toArray(IntFunction)` works the same way.)
+        - type: exercise
+          prompt: Add an OrderBuilder to TestDataBuilder with methods express() and items(String... skus), and show a chain that mixes base and subclass methods in any order.
+          solution: |
+            ```java
+            public static final class OrderBuilder extends TestDataBuilder<OrderBuilder> {
+                @Override
+                protected OrderBuilder self() {
+                    return this;
+                }
+
+                public OrderBuilder express() {
+                    return with("express", true);
+                }
+
+                public OrderBuilder items(String... skus) {
+                    return with("items", List.of(skus));
+                }
+            }
+
+            Map<String, Object> order = new TestDataBuilder.OrderBuilder()
+                .express().withId(5).items("SKU-1", "SKU-2").with("country", "FR").build();
+            ```
+    interview_questions:
+      blocks:
+        - type: qa
+          items:
+            - q: What is type erasure and what are its consequences?
+              a: >-
+                The compiler removes type arguments after checking them, replacing type parameters with their bounds and
+                inserting casts. Consequences: no `new T()` or generic arrays, no `instanceof` with concrete type
+                arguments, no overloads that differ only in type arguments, and `List<String>.class` does not exist.
+            - q: How does Jackson's TypeReference get around erasure?
+              a: >-
+                You create an anonymous subclass, `new TypeReference<List<Book>>() {}`. The subclass's declaration stores
+                its generic superclass, including `List<Book>`, in the class file; Jackson reads it with
+                `getGenericSuperclass()` and builds the right element type.
+            - q: What is heap pollution?
+              a: >-
+                A situation where a variable of a parameterised type refers to an object that does not match it — for
+                example a `List<String>` containing an Integer — usually caused by raw types or unchecked casts. It shows
+                up later as a ClassCastException at an innocent-looking line.
+            - q: What is a recursive generic (self type) and why use it in builders?
+              a: >-
+                A bound like `B extends Builder<B>`, where the type parameter refers to the class being defined. Base
+                class methods return `B`, so chains keep the concrete subclass type and subclass-specific methods stay
+                available without casts.

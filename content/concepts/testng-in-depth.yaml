@@ -1,0 +1,876 @@
+slug: testng-in-depth
+title: TestNG in Depth
+summary: Master TestNG for Java test automation — the configuration annotations and their order, groups, dependencies, data providers (including parallel ones), factories, listeners, retry analyzers, testng.xml suites with parameters, and the parallel modes.
+baseDifficulty: intermediate
+estMinutes: 60
+technologies: [testng, java, maven]
+techVersionNote: TestNG 7.12.0 with Maven Surefire 3.5.6 (for testng.xml suites; Surefire 3.6.1 shown as the alternative) on Java 21 (compiled for Java 17). BooksApiTest calls the practice API on port 3412.
+provenance:
+  authorKind: ai
+  model: claude-opus-5-5
+  promptVersion: java-fw-1
+prerequisites:
+  - { slug: maven-for-testers, strength: required }
+  - { slug: java-classes-and-objects, strength: required }
+  - { slug: junit-fundamentals, strength: recommended }
+  - { slug: selenium-with-pytest-and-testng, strength: recommended }
+objectives:
+  beginner:
+    - Use TestNG's configuration annotations and explain the order they run in.
+    - Organise tests with groups, priorities and dependencies.
+    - Drive tests with @DataProvider and configure runs with testng.xml and @Parameters.
+  intermediate:
+    - Create test instances with @Factory and react to results with listeners.
+    - Retry failed tests with IRetryAnalyzer applied globally through an annotation transformer.
+    - Choose and configure parallel modes, including parallel data providers, safely.
+references:
+  - url: https://testng.org/
+    title: TestNG documentation
+    publisher: TestNG
+    isOfficial: true
+  - url: https://testng.org/annotations.html
+    title: TestNG — Annotations
+    publisher: TestNG
+    isOfficial: true
+  - url: https://testng.org/testng_xml.html
+    title: TestNG — testng.xml
+    publisher: TestNG
+    isOfficial: true
+  - url: https://maven.apache.org/surefire/maven-surefire-plugin/examples/testng.html
+    title: Using TestNG with Maven Surefire
+    publisher: Apache Maven
+    isOfficial: true
+
+levels:
+  beginner:
+    what_is:
+      blocks:
+        - type: paragraph
+          text: >-
+            **TestNG** ("Test Next Generation") is a Java test framework created as an alternative to the JUnit 3/4 of
+            its time. It became the most common runner for Selenium frameworks in Java because it had suite files,
+            groups, test dependencies, data providers, listeners and parallel execution built in long before JUnit 5.
+            Many existing enterprise automation suites run on TestNG, so SDET interviews regularly ask about it.
+        - type: table
+          caption: TestNG and JUnit 6 at a glance
+          headers: [Need, TestNG, JUnit 6]
+          rows:
+            - ['Test method', '`@Test` (public method)', '`@Test`']
+            - ['Before each test', '`@BeforeMethod`', '`@BeforeEach`']
+            - ['Once per class', '`@BeforeClass` (instance method)', '`@BeforeAll` (static)']
+            - ['Once per suite', '`@BeforeSuite`', 'an extension or `@BeforeAll` in a suite class']
+            - ['Data-driven', '`@DataProvider`', '`@ParameterizedTest` + source']
+            - ['Grouping', '`groups = "smoke"`', '`@Tag("smoke")`']
+            - ['Test dependencies', '`dependsOnMethods`', 'not supported (by design)']
+            - ['Run configuration', '`testng.xml`', '`junit-platform.properties`, suites, build tool']
+            - ['One instance per', 'class (shared by all its test methods)', 'test method']
+    why_exists:
+      blocks:
+        - type: paragraph
+          text: >-
+            End-to-end suites have needs unit tests do not: "log in once for the whole suite", "skip the checkout tests
+            if login is broken", "run the smoke group on Chrome and Firefox from one file", "run four classes at a time".
+            TestNG's suite file and its configuration annotations at suite, test, class, group and method level make
+            those easy to express without extra libraries.
+    analogy:
+      blocks:
+        - type: paragraph
+          text: >-
+            `testng.xml` is a concert programme. The suite is the whole evening, each `<test>` is one act, classes are
+            the pieces and methods the movements. Configuration annotations are the stage crew — some set up once for the
+            evening (`@BeforeSuite`), some before each act (`@BeforeTest`), some before every movement
+            (`@BeforeMethod`).
+    simple_explanation:
+      blocks:
+        - type: heading
+          text: The configuration annotations
+        - type: table
+          headers: [Annotation, Runs]
+          rows:
+            - ['`@BeforeSuite` / `@AfterSuite`', 'Once for the whole suite (the `<suite>` in testng.xml)']
+            - ['`@BeforeTest` / `@AfterTest`', 'Once per `<test>` tag in testng.xml — not per test method!']
+            - ['`@BeforeGroups` / `@AfterGroups`', Before the first / after the last method of the named groups]
+            - ['`@BeforeClass` / `@AfterClass`', Once per test class instance]
+            - ['`@BeforeMethod` / `@AfterMethod`', Before / after every test method (and every data provider row)]
+        - type: callout
+          tone: warning
+          text: >-
+            `@BeforeTest` is the most misunderstood annotation in TestNG. It does **not** run before each test method —
+            that is `@BeforeMethod`. It runs once before each `<test>` block of testng.xml.
+        - type: table
+          caption: Useful @Test attributes
+          headers: [Attribute, Effect]
+          rows:
+            - ['`groups = {"smoke", "cart"}`', Puts the method in groups]
+            - ['`priority = 1`', 'Lower priorities run first (default 0); otherwise methods run in alphabetical order']
+            - ['`dependsOnMethods = "login"`', 'Run after `login`, and **skip** (not fail) if `login` failed']
+            - ['`dependsOnGroups = "setup"`', Same for every method of a group]
+            - ['`alwaysRun = true`', 'Run even if dependencies failed; on `@After…` methods, run even if a group filter would exclude them']
+            - ['`expectedExceptions = X.class`', 'Pass only if X is thrown; `expectedExceptionsMessageRegExp` checks the message']
+            - ['`timeOut = 2000`', Fail after 2000 ms]
+            - ['`invocationCount = 3`', Run the method three times]
+            - ['`enabled = false`', Disable the test]
+            - ['`dataProvider = "skus"`', Run once per row from a data provider]
+        - type: heading
+          text: Setting up
+        - type: code
+          language: xml
+          caption: pom.xml
+          code: |
+            <?xml version="1.0" encoding="UTF-8"?>
+            <project xmlns="http://maven.apache.org/POM/4.0.0"
+                     xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+                     xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
+              <modelVersion>4.0.0</modelVersion>
+              <groupId>com.example</groupId>
+              <artifactId>testng-store</artifactId>
+              <version>1.0-SNAPSHOT</version>
+
+              <properties>
+                <maven.compiler.release>17</maven.compiler.release>
+                <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
+                <!-- which suite file to run: mvn test -DsuiteXml=testng-smoke.xml -->
+                <suiteXml>testng.xml</suiteXml>
+              </properties>
+
+              <dependencies>
+                <dependency>
+                  <groupId>org.testng</groupId>
+                  <artifactId>testng</artifactId>
+                  <version>7.12.0</version>
+                  <scope>test</scope>
+                </dependency>
+              </dependencies>
+
+              <build>
+                <plugins>
+                  <plugin>
+                    <groupId>org.apache.maven.plugins</groupId>
+                    <artifactId>maven-surefire-plugin</artifactId>
+                    <!-- 3.5.x: the last line that can run testng.xml suite files (see the warning below) -->
+                    <version>3.5.6</version>
+                    <configuration>
+                      <suiteXmlFiles>
+                        <suiteXmlFile>${suiteXml}</suiteXmlFile>
+                      </suiteXmlFiles>
+                    </configuration>
+                  </plugin>
+                </plugins>
+              </build>
+            </project>
+        - type: callout
+          tone: warning
+          text: >-
+            **Surefire 3.6 changed how TestNG runs.** Since Surefire 3.6.0, TestNG tests run through the JUnit Platform
+            (with the TestNG engine for the JUnit Platform), and the JUnit Platform cannot read TestNG suite XML files.
+            The `suiteXmlFiles` parameter is ignored in 3.6.0 and fails the build in 3.6.1 with "Parameter
+            suiteXmlFiles is not supported since 3.6.0". Suites built around testng.xml therefore pin Surefire **3.5.x**,
+            as this lesson does. The alternative — Surefire 3.6 selecting tests with `groups`, `includes` and the
+            `parallel`/`threadCount` parameters instead of a suite file — is shown at the intermediate level.
+    practical_implementation:
+      blocks:
+        - type: paragraph
+          text: >-
+            A small store: an `Inventory` class tested directly, and an API test class against the practice API. A base
+            class prints from each configuration method so you can see the order.
+        - type: code
+          language: java
+          caption: src/main/java/com/example/store/Inventory.java
+          code: |
+            package com.example.store;
+
+            import java.util.HashMap;
+            import java.util.Map;
+
+            public class Inventory {
+
+                private final Map<String, Integer> stock = new HashMap<>();
+
+                public void receive(String sku, int quantity) {
+                    if (quantity <= 0) {
+                        throw new IllegalArgumentException("quantity must be positive: " + quantity);
+                    }
+                    stock.merge(sku, quantity, Integer::sum);
+                }
+
+                public void reserve(String sku, int quantity) {
+                    int available = available(sku);
+                    if (quantity > available) {
+                        throw new IllegalStateException("only " + available + " of " + sku + " left");
+                    }
+                    stock.put(sku, available - quantity);
+                }
+
+                public int available(String sku) {
+                    return stock.getOrDefault(sku, 0);
+                }
+            }
+        - type: code
+          language: java
+          caption: src/test/java/com/example/store/BaseTest.java
+          code: |
+            package com.example.store;
+
+            import java.lang.reflect.Method;
+            import org.testng.ITestContext;
+            import org.testng.annotations.AfterSuite;
+            import org.testng.annotations.BeforeClass;
+            import org.testng.annotations.BeforeMethod;
+            import org.testng.annotations.BeforeSuite;
+            import org.testng.annotations.BeforeTest;
+
+            public abstract class BaseTest {
+
+                @BeforeSuite(alwaysRun = true)
+                public void beforeSuite() {
+                    System.out.println("@BeforeSuite  (once)");
+                }
+
+                @BeforeTest(alwaysRun = true)
+                public void beforeTest(ITestContext context) {
+                    System.out.println("@BeforeTest   <test name=\"" + context.getName() + "\">");
+                }
+
+                @BeforeClass(alwaysRun = true)
+                public void beforeClass() {
+                    System.out.println("@BeforeClass  " + getClass().getSimpleName());
+                }
+
+                @BeforeMethod(alwaysRun = true)
+                public void beforeMethod(Method method) {
+                    System.out.println("@BeforeMethod " + method.getName());
+                }
+
+                @AfterSuite(alwaysRun = true)
+                public void afterSuite() {
+                    System.out.println("@AfterSuite   (once)");
+                }
+            }
+        - type: code
+          language: java
+          caption: src/test/java/com/example/store/InventoryTest.java
+          code: |
+            package com.example.store;
+
+            import static org.testng.Assert.assertEquals;
+
+            import org.testng.annotations.BeforeMethod;
+            import org.testng.annotations.DataProvider;
+            import org.testng.annotations.Test;
+
+            public class InventoryTest extends BaseTest {
+
+                private Inventory inventory;
+
+                @BeforeMethod(alwaysRun = true)
+                public void freshInventory() {
+                    inventory = new Inventory();
+                    inventory.receive("MUG-1", 5);
+                }
+
+                @Test(groups = {"smoke", "inventory"}, priority = 1)
+                public void receivingAddsStock() {
+                    inventory.receive("MUG-1", 3);
+                    assertEquals(inventory.available("MUG-1"), 8);   // TestNG: actual first, expected second
+                }
+
+                @Test(groups = "inventory", priority = 2)
+                public void reservingRemovesStock() {
+                    inventory.reserve("MUG-1", 2);
+                    assertEquals(inventory.available("MUG-1"), 3);
+                }
+
+                @Test(groups = "inventory",
+                      expectedExceptions = IllegalStateException.class,
+                      expectedExceptionsMessageRegExp = "only 5 of MUG-1 left")
+                public void cannotReserveMoreThanAvailable() {
+                    inventory.reserve("MUG-1", 6);
+                }
+
+                @DataProvider(name = "invalidQuantities")
+                public Object[][] invalidQuantities() {
+                    return new Object[][] {
+                        {0, "zero"},
+                        {-1, "negative"},
+                        {Integer.MIN_VALUE, "minimum int"},
+                    };
+                }
+
+                @Test(groups = "inventory", dataProvider = "invalidQuantities",
+                      expectedExceptions = IllegalArgumentException.class)
+                public void rejectsInvalidQuantities(int quantity, String description) {
+                    inventory.receive("MUG-1", quantity);
+                }
+            }
+        - type: code
+          language: java
+          caption: src/test/java/com/example/store/BooksApiTest.java
+          code: |
+            package com.example.store;
+
+            import static org.testng.Assert.assertEquals;
+            import static org.testng.Assert.assertTrue;
+
+            import java.net.URI;
+            import java.net.http.HttpClient;
+            import java.net.http.HttpRequest;
+            import java.net.http.HttpResponse;
+            import org.testng.annotations.BeforeClass;
+            import org.testng.annotations.Optional;
+            import org.testng.annotations.Parameters;
+            import org.testng.annotations.Test;
+
+            public class BooksApiTest extends BaseTest {
+
+                private final HttpClient client = HttpClient.newHttpClient();
+                private String baseUrl;
+
+                @BeforeClass(alwaysRun = true)
+                @Parameters("baseUrl")   // value from testng.xml; @Optional is the fallback
+                public void configure(@Optional("http://localhost:3412") String baseUrl) {
+                    this.baseUrl = baseUrl;
+                }
+
+                private HttpResponse<String> get(String path) throws Exception {
+                    return client.send(HttpRequest.newBuilder(URI.create(baseUrl + path)).build(),
+                            HttpResponse.BodyHandlers.ofString());
+                }
+
+                @Test(groups = {"smoke", "api"})
+                public void apiIsUp() throws Exception {
+                    assertEquals(get("/health").statusCode(), 200);
+                }
+
+                @Test(groups = "api", dependsOnMethods = "apiIsUp")
+                public void listsBooks() throws Exception {
+                    HttpResponse<String> response = get("/books");
+                    assertEquals(response.statusCode(), 200);
+                    assertTrue(response.body().contains("\"total\":"), response.body());
+                }
+
+                @Test(groups = "api", dependsOnMethods = "apiIsUp")
+                public void unknownBookIs404() throws Exception {
+                    assertEquals(get("/books/9999").statusCode(), 404);
+                }
+            }
+        - type: code
+          language: xml
+          caption: testng-smoke.xml
+          code: |
+            <!DOCTYPE suite SYSTEM "https://testng.org/testng-1.0.dtd">
+            <suite name="Store smoke">
+              <parameter name="baseUrl" value="http://localhost:3412"/>
+              <test name="Smoke">
+                <groups>
+                  <run>
+                    <include name="smoke"/>
+                  </run>
+                </groups>
+                <packages>
+                  <package name="com.example.store"/>
+                </packages>
+              </test>
+            </suite>
+        - type: code
+          language: text
+          caption: Output of mvn test -DsuiteXml=testng-smoke.xml (shortened)
+          code: |
+            @BeforeSuite  (once)
+            @BeforeTest   <test name="Smoke">
+            @BeforeClass  BooksApiTest
+            @BeforeMethod apiIsUp
+            @BeforeClass  InventoryTest
+            @BeforeMethod receivingAddsStock
+            @AfterSuite   (once)
+            [INFO] Tests run: 2, Failures: 0, Errors: 0, Skipped: 0
+        - type: list
+          items:
+            - 'Only the two `smoke` methods ran. Configuration methods need `alwaysRun = true` (or the same group), otherwise a group filter skips them too and the tests run without setup.'
+            - '`listsBooks` and `unknownBookIs404` depend on `apiIsUp`. If the API is down, they are reported as **skipped** with a clear reason instead of failing with connection errors.'
+            - 'TestNG''s `Assert.assertEquals(actual, expected)` takes the arguments in the opposite order to JUnit.'
+            - 'Each data provider row runs as a separate test with its own `@BeforeMethod`, so `rejectsInvalidQuantities` counts three times.'
+    common_mistakes:
+      blocks:
+        - type: list
+          items:
+            - '**Swapping actual and expected.** TestNG''s `assertEquals(actual, expected)` is the reverse of JUnit; a swapped call produces misleading failure messages.'
+            - '**Forgetting `alwaysRun = true` on configuration methods** when running groups — setup is silently skipped, and tests fail with NullPointerException.'
+            - '**Confusing `@BeforeTest` with `@BeforeMethod`.**'
+            - '**Chains of `dependsOnMethods` everywhere.** One failure skips half the suite and tests cannot run alone. Use dependencies for real preconditions only.'
+            - '**Non-public test classes or methods.** TestNG only runs public ones.'
+            - '**Upgrading Surefire to 3.6 in a testng.xml-based project.** The build fails with "Parameter suiteXmlFiles is not supported since 3.6.0". Pin 3.5.x or move the suite configuration into the plugin (intermediate level).'
+            - '**Being alarmed by "SLF4J(W): No SLF4J providers were found".** TestNG logs through SLF4J; without a logging back end such as Logback on the test classpath, SLF4J prints this warning and discards TestNG''s log messages. Tests still run.'
+            - '**Mixing JUnit and TestNG annotations.** An `org.junit.jupiter.api.Test` method in a TestNG class is not run by TestNG.'
+    exercises_beginner:
+      blocks:
+        - type: exercise
+          prompt: 'Write a data provider `stockMoves` with two rows — receive 10 then reserve 3, and receive 1 then reserve 6 — plus the expected amount left, and a test that uses it. The inventory starts with 5 MUG-1.'
+          solution: |
+            ```java
+            @DataProvider(name = "stockMoves")
+            public Object[][] stockMoves() {
+                return new Object[][] { {10, 3, 12}, {1, 6, 0} };
+            }
+
+            @Test(groups = "inventory", dataProvider = "stockMoves")
+            public void stockAfterMoves(int receive, int reserve, int expectedLeft) {
+                inventory.receive("MUG-1", receive);
+                inventory.reserve("MUG-1", reserve);
+                assertEquals(inventory.available("MUG-1"), expectedLeft);
+            }
+            ```
+            Work out expected values by hand (5 + 10 - 3 = 12; 5 + 1 - 6 = 0) rather than computing them with the code under test.
+        - type: exercise
+          prompt: Write a testng.xml that runs only the `inventory` group except the `smoke` tests, from the class `com.example.store.InventoryTest`.
+          solution: |
+            ```xml
+            <!DOCTYPE suite SYSTEM "https://testng.org/testng-1.0.dtd">
+            <suite name="Inventory without smoke">
+              <test name="Inventory">
+                <groups>
+                  <run>
+                    <include name="inventory"/>
+                    <exclude name="smoke"/>
+                  </run>
+                </groups>
+                <classes>
+                  <class name="com.example.store.InventoryTest"/>
+                </classes>
+              </test>
+            </suite>
+            ```
+        - type: exercise
+          prompt: What happens to `listsBooks` when `apiIsUp` fails, and how would you make it run anyway?
+          solution: 'It is skipped because of the failed dependency. Adding `alwaysRun = true` to its `@Test` makes it run regardless (it still runs after `apiIsUp`). Usually you want the skip — it tells you the root cause.'
+    interview_questions:
+      blocks:
+        - type: qa
+          items:
+            - q: Explain the order of TestNG configuration annotations.
+              a: >-
+                `@BeforeSuite`, then for each `<test>` in testng.xml `@BeforeTest`, then for each class `@BeforeClass`,
+                then for each method `@BeforeMethod`, the test, `@AfterMethod`; then `@AfterClass`, `@AfterTest` and
+                finally `@AfterSuite`. `@BeforeGroups`/`@AfterGroups` run around the first and last method of their
+                groups.
+            - q: What is the difference between priority and dependsOnMethods?
+              a: >-
+                `priority` only orders methods — a failure in a lower-priority test does not affect the others.
+                `dependsOnMethods` creates a hard dependency: the dependent test runs after the other and is skipped if
+                it failed. Use priority sparingly and dependencies only for real preconditions.
+            - q: How do you pass the environment URL into TestNG tests?
+              a: >-
+                With `<parameter name="baseUrl" value="…"/>` in testng.xml and `@Parameters("baseUrl")` on a method,
+                using `@Optional` for a default — or with system properties (`-DbaseUrl=…`) read in a config class, which
+                works the same from IDEs, Maven and CI.
+    topic_assessment:
+      blocks:
+        - type: qa
+          items:
+            - q: Which annotation runs once before each `<test>` tag in testng.xml?
+              a: '`@BeforeTest`.'
+            - q: Which @Test attribute makes a test pass only if it throws a given exception?
+              a: '`expectedExceptions` (optionally with `expectedExceptionsMessageRegExp`).'
+            - q: How many times does `@BeforeMethod` run for a test with a data provider of four rows?
+              a: Four times — once per row.
+  intermediate:
+    internals:
+      blocks:
+        - type: heading
+          text: How TestNG builds and runs a suite
+        - type: paragraph
+          text: >-
+            TestNG reads the suite (from testng.xml, or a synthetic suite when Surefire is given classes or groups),
+            creates **one instance per test class** (or the instances a `@Factory` returns), collects the test methods,
+            applies group filters, then orders methods by dependencies, priority and name. Listeners are notified
+            throughout. Because test methods of one class share the instance, fields set in `@BeforeClass` are visible
+            to every method — and fields set in `@BeforeMethod` are shared mutable state when methods run in parallel.
+        - type: table
+          caption: Parallel modes (attribute parallel on suite or test)
+          headers: [Value, Runs in parallel, Watch out for]
+          rows:
+            - ['`methods`', Every test method on its own thread, 'Shared instance fields (e.g. a WebDriver field) — use ThreadLocal or per-method objects']
+            - ['`classes`', 'Classes in parallel; methods of one class on the same thread', 'Static state shared across classes']
+            - ['`tests`', 'Each `<test>` tag on its own thread', 'Good for one browser per `<test>`']
+            - ['`instances`', 'Instances (e.g. from a `@Factory`) in parallel; methods of one instance on one thread', 'Static state']
+            - ['`none`', 'Nothing (default)', '-']
+        - type: paragraph
+          text: >-
+            `thread-count` sets the pool size for these modes. Data providers are separate: `@DataProvider(parallel =
+            true)` runs rows concurrently on a pool sized by `data-provider-thread-count` (default 10).
+        - type: heading
+          text: Listeners
+        - type: table
+          headers: [Interface, Notified about]
+          rows:
+            - ['`ITestListener`', 'Test start, success, failure, skip; start and finish of each `<test>`']
+            - ['`ISuiteListener`', Suite start and finish]
+            - ['`IInvokedMethodListener`', 'Before and after every invoked method, including configuration methods']
+            - ['`IAnnotationTransformer`', 'Each `@Test` annotation as TestNG reads it — can change attributes such as the retry analyzer']
+            - ['`IReporter`', 'All results at the end — for custom reports']
+        - type: paragraph
+          text: >-
+            Register listeners with `@Listeners({...})` on a class, in testng.xml `<listeners>`, or through Java's service
+            loader (`META-INF/services/org.testng.ITestNGListener`). An `IAnnotationTransformer` must be registered in
+            testng.xml, on the command line or through the service loader — TestNG has already read the annotations by
+            the time `@Listeners` on a class is seen.
+    practical_implementation:
+      blocks:
+        - type: heading
+          text: Factories, listeners, retry and a parallel suite
+        - type: code
+          language: java
+          caption: src/test/java/com/example/store/data/TestData.java
+          code: |
+            package com.example.store.data;
+
+            import org.testng.annotations.DataProvider;
+
+            public final class TestData {
+
+                private TestData() {
+                }
+
+                @DataProvider(name = "skus", parallel = true)   // rows run concurrently
+                public static Object[][] skus() {
+                    return new Object[][] {{"MUG-1"}, {"TSH-1"}, {"STK-1"}, {"CAP-1"}};
+                }
+
+                @DataProvider(name = "browsers")
+                public static Object[][] browsers() {
+                    return new Object[][] {{"chrome"}, {"firefox"}};
+                }
+            }
+        - type: code
+          language: java
+          caption: src/test/java/com/example/store/ParallelSkuTest.java
+          code: |
+            package com.example.store;
+
+            import static org.testng.Assert.assertEquals;
+
+            import com.example.store.data.TestData;
+            import org.testng.annotations.Test;
+
+            public class ParallelSkuTest {
+
+                @Test(dataProvider = "skus", dataProviderClass = TestData.class)
+                public void eachSkuStartsEmpty(String sku) {
+                    Inventory inventory = new Inventory();   // local object: safe in parallel
+                    System.out.println("[sku] " + sku + " on " + Thread.currentThread().getName());
+                    assertEquals(inventory.available(sku), 0);
+                }
+            }
+        - type: code
+          language: java
+          caption: src/test/java/com/example/store/BrowserSmokeTest.java
+          code: |
+            package com.example.store;
+
+            import static org.testng.Assert.assertTrue;
+
+            import com.example.store.data.TestData;
+            import org.testng.annotations.Factory;
+            import org.testng.annotations.Test;
+
+            /** The factory creates one instance per browser; every test method runs once per instance. */
+            public class BrowserSmokeTest {
+
+                private final String browser;
+
+                @Factory(dataProvider = "browsers", dataProviderClass = TestData.class)
+                public BrowserSmokeTest(String browser) {
+                    this.browser = browser;
+                }
+
+                @Test
+                public void browserIsSupported() {
+                    System.out.println("[factory] testing on " + browser);
+                    assertTrue(browser.equals("chrome") || browser.equals("firefox"));
+                }
+
+                @Override
+                public String toString() {   // used in some reports to tell instances apart
+                    return "BrowserSmokeTest[" + browser + "]";
+                }
+            }
+        - type: code
+          language: java
+          caption: src/test/java/com/example/store/listeners/RetryAnalyzer.java
+          code: |
+            package com.example.store.listeners;
+
+            import org.testng.IRetryAnalyzer;
+            import org.testng.ITestResult;
+
+            /** Retries a failed test up to -Dretries times (default 1). */
+            public class RetryAnalyzer implements IRetryAnalyzer {
+
+                private static final int MAX_RETRIES = Integer.getInteger("retries", 1);
+                private int retries = 0;
+
+                @Override
+                public boolean retry(ITestResult result) {
+                    if (retries < MAX_RETRIES) {
+                        retries++;
+                        System.out.printf("[retry] %s failed, retry %d of %d%n",
+                                result.getName(), retries, MAX_RETRIES);
+                        return true;
+                    }
+                    return false;
+                }
+            }
+        - type: code
+          language: java
+          caption: src/test/java/com/example/store/listeners/RetryTransformer.java
+          code: |
+            package com.example.store.listeners;
+
+            import java.lang.reflect.Constructor;
+            import java.lang.reflect.Method;
+            import org.testng.IAnnotationTransformer;
+            import org.testng.annotations.ITestAnnotation;
+
+            /** Applies RetryAnalyzer to every @Test, so nobody has to remember it. */
+            public class RetryTransformer implements IAnnotationTransformer {
+
+                @Override
+                public void transform(ITestAnnotation annotation, Class testClass,
+                                      Constructor testConstructor, Method testMethod) {
+                    annotation.setRetryAnalyzer(RetryAnalyzer.class);
+                }
+            }
+        - type: code
+          language: java
+          caption: src/test/java/com/example/store/listeners/LoggingListener.java
+          code: |
+            package com.example.store.listeners;
+
+            import org.testng.ITestListener;
+            import org.testng.ITestResult;
+
+            /** In a UI framework, onTestFailure is where the screenshot is taken. */
+            public class LoggingListener implements ITestListener {
+
+                @Override
+                public void onTestSuccess(ITestResult result) {
+                    System.out.println("[listener] PASS " + result.getName());
+                }
+
+                @Override
+                public void onTestFailure(ITestResult result) {
+                    System.out.println("[listener] FAIL " + result.getName() + ": " + result.getThrowable());
+                }
+
+                @Override
+                public void onTestSkipped(ITestResult result) {
+                    System.out.println("[listener] SKIP " + result.getName()
+                            + (result.wasRetried() ? " (will be retried)" : ""));
+                }
+            }
+        - type: code
+          language: java
+          caption: src/test/java/com/example/store/FlakyTest.java
+          code: |
+            package com.example.store;
+
+            import static org.testng.Assert.fail;
+
+            import java.util.concurrent.atomic.AtomicInteger;
+            import org.testng.annotations.Test;
+
+            public class FlakyTest {
+
+                private static final AtomicInteger ATTEMPTS = new AtomicInteger();
+
+                @Test
+                public void passesOnSecondAttempt() {
+                    if (ATTEMPTS.incrementAndGet() == 1) {
+                        fail("simulated timing problem on the first attempt");
+                    }
+                }
+            }
+        - type: code
+          language: xml
+          caption: testng.xml
+          code: |
+            <!DOCTYPE suite SYSTEM "https://testng.org/testng-1.0.dtd">
+            <suite name="Store regression" parallel="classes" thread-count="3" data-provider-thread-count="2">
+              <parameter name="baseUrl" value="http://localhost:3412"/>
+
+              <listeners>
+                <listener class-name="com.example.store.listeners.LoggingListener"/>
+                <listener class-name="com.example.store.listeners.RetryTransformer"/>
+              </listeners>
+
+              <test name="Store">
+                <classes>
+                  <class name="com.example.store.InventoryTest"/>
+                  <class name="com.example.store.ParallelSkuTest"/>
+                  <class name="com.example.store.BrowserSmokeTest"/>
+                  <class name="com.example.store.FlakyTest"/>
+                </classes>
+              </test>
+
+              <test name="Books API">
+                <classes>
+                  <class name="com.example.store.BooksApiTest"/>
+                </classes>
+              </test>
+            </suite>
+        - type: code
+          language: text
+          caption: Selected lines from mvn test (the default suite, testng.xml)
+          code: |
+            [factory] testing on chrome
+            [sku] TSH-1 on TestNG-PoolService-2
+            [sku] MUG-1 on TestNG-PoolService-1
+            [listener] PASS browserIsSupported on BrowserSmokeTest[chrome]
+            [listener] PASS eachSkuStartsEmpty
+            [listener] PASS eachSkuStartsEmpty
+            [listener] PASS cannotReserveMoreThanAvailable
+            [sku] STK-1 on TestNG-PoolService-2
+            [listener] PASS eachSkuStartsEmpty
+            [sku] CAP-1 on TestNG-PoolService-1
+            [listener] PASS eachSkuStartsEmpty
+            [factory] testing on firefox
+            [listener] PASS browserIsSupported on BrowserSmokeTest[firefox]
+            [retry] passesOnSecondAttempt failed, retry 1 of 1
+            [listener] SKIP passesOnSecondAttempt (will be retried)
+            [listener] PASS passesOnSecondAttempt
+            ...
+            [WARNING] Tests run: 17, Failures: 0, Errors: 0, Skipped: 1, Time elapsed: 1.141 s -- in TestSuite
+            [INFO] Tests run: 16, Failures: 0, Errors: 0, Skipped: 0
+        - type: list
+          items:
+            - 'The data provider rows ran on two pool threads (`data-provider-thread-count="2"`), interleaved with the other classes running in parallel.'
+            - 'TestNG reports the retried attempt as **skipped** (17 results, 1 skipped). Surefire''s final summary then counts the test once as passed (16 tests, 0 skipped), so a retry is easy to miss — log retries and report them; do not hide them.'
+            - '`result.wasRetried()` tells a listener that the skip is a retry, not a real skip.'
+        - type: callout
+          tone: warning
+          text: >-
+            A retry analyzer hides flakiness; it does not fix it. Limit retries to one, apply them only to UI or
+            environment-sensitive suites, track which tests needed a retry, and fix the cause — usually a missing wait,
+            shared test data or a slow environment. Never retry API contract or unit tests.
+        - type: heading
+          text: The Surefire 3.6 way — no suite file
+        - type: paragraph
+          text: >-
+            With Surefire 3.6.1 the same project runs without testng.xml: Surefire discovers the `*Test` classes, the
+            command line selects groups, and parallel mode and listeners move into the plugin configuration. The
+            `listener` property takes a comma-separated list — forget `RetryTransformer` there and `FlakyTest` fails,
+            because nothing applies the retry analyzer any more.
+        - type: code
+          language: xml
+          caption: The Surefire plugin in pom.xml for Surefire 3.6.1
+          code: |
+            <plugin>
+              <groupId>org.apache.maven.plugins</groupId>
+              <artifactId>maven-surefire-plugin</artifactId>
+              <version>3.6.1</version>
+              <configuration>
+                <parallel>classes</parallel>
+                <threadCount>3</threadCount>
+                <properties>
+                  <property>
+                    <name>listener</name>
+                    <value>com.example.store.listeners.LoggingListener,com.example.store.listeners.RetryTransformer</value>
+                  </property>
+                </properties>
+              </configuration>
+            </plugin>
+        - type: list
+          items:
+            - '`mvn test` ran all classes: `Tests run: 17, Failures: 0, Errors: 0, Skipped: 1` (the retried attempt counts as skipped here).'
+            - '`mvn test -Dgroups=smoke` ran the two smoke tests, in a suite TestNG names "Command line test".'
+            - '`@Parameters` values come from testng.xml, which is no longer read — the `@Optional` default is used, which is one more reason to read environment settings from system properties instead.'
+            - 'What you lose: several `<test>` blocks with different parameters in one run (for example one per browser). Teams that rely on that stay on Surefire 3.5.x for now.'
+    scenarios:
+      blocks:
+        - type: paragraph
+          text: >-
+            **Parallel methods and a shared driver.** A team switched their Selenium suite from `parallel="classes"` to
+            `parallel="methods"` to save time. Tests started typing into each other's browsers: the `WebDriver` was an
+            instance field set in `@BeforeMethod`, and parallel methods of one class share the instance. Wrapping the
+            driver in a `ThreadLocal<WebDriver>` (see the design patterns lesson) gave every thread its own browser.
+        - type: paragraph
+          text: >-
+            **Cross-browser with one file.** Instead of copying classes, the team created one `<test>` per browser in
+            testng.xml, each with `<parameter name="browser" value="…"/>`, and `parallel="tests"`. The base class read
+            the parameter in `@BeforeMethod` and the same tests ran on Chrome and Firefox at the same time.
+    common_mistakes:
+      blocks:
+        - type: list
+          items:
+            - '**Registering an `IAnnotationTransformer` with `@Listeners`.** It is too late; use testng.xml or the service loader.'
+            - '**Retrying everything, many times.** Three retries turn a real 10% failure into a green build and hide product bugs.'
+            - '**Static counters and caches in parallel suites.** Use thread-safe types (`AtomicInteger`, `ConcurrentHashMap`) or avoid shared state.'
+            - '**Huge `Object[][]` data providers in test classes.** Move them to a data class (`dataProviderClass`) or read from files.'
+            - '**Assuming `@BeforeClass` runs once per class with `@Factory`.** It runs once per instance.'
+    exercises_intermediate:
+      blocks:
+        - type: exercise
+          prompt: Add an `ISuiteListener` that prints how long the whole suite took, and register it in testng.xml.
+          solution: |
+            ```java
+            public class SuiteTimer implements ISuiteListener {
+                private long start;
+
+                @Override
+                public void onStart(ISuite suite) {
+                    start = System.currentTimeMillis();
+                }
+
+                @Override
+                public void onFinish(ISuite suite) {
+                    System.out.println(suite.getName() + " took " + (System.currentTimeMillis() - start) + " ms");
+                }
+            }
+            ```
+            ```xml
+            <listener class-name="com.example.store.listeners.SuiteTimer"/>
+            ```
+        - type: exercise
+          prompt: Write a testng.xml that runs `BrowserSmokeTest`-style tests in two `<test>` tags, one per browser, in parallel, passing the browser as a parameter.
+          solution: |
+            ```xml
+            <!DOCTYPE suite SYSTEM "https://testng.org/testng-1.0.dtd">
+            <suite name="Cross-browser" parallel="tests" thread-count="2">
+              <test name="Chrome">
+                <parameter name="browser" value="chrome"/>
+                <classes><class name="com.example.ui.CheckoutTest"/></classes>
+              </test>
+              <test name="Firefox">
+                <parameter name="browser" value="firefox"/>
+                <classes><class name="com.example.ui.CheckoutTest"/></classes>
+              </test>
+            </suite>
+            ```
+            The test reads it with `@Parameters("browser")` on a `@BeforeMethod` or `@BeforeClass` method.
+        - type: exercise
+          prompt: The retry analyzer uses an instance field `retries`. Why is that correct, and what would go wrong with a `static` field?
+          solution: 'TestNG creates a retry analyzer instance per test method, so the counter tracks retries of that test only. A static counter would be shared by every test: after the first retry anywhere, no other test would ever be retried, and parallel tests would race on it.'
+    interview_questions:
+      blocks:
+        - type: qa
+          items:
+            - q: How do you implement retry of failed tests in TestNG?
+              a: >-
+                Implement `IRetryAnalyzer.retry(ITestResult)` returning true while attempts remain, then attach it with
+                `@Test(retryAnalyzer = …)` or to every test through an `IAnnotationTransformer` registered in testng.xml.
+                Retried attempts are reported as skipped. Keep the limit low and track retried tests so flakiness gets
+                fixed.
+            - q: What are the parallel modes in TestNG?
+              a: >-
+                `methods`, `classes`, `tests` and `instances`, set with `parallel` and `thread-count` on the suite or a
+                `<test>`; plus `@DataProvider(parallel = true)` with `data-provider-thread-count`. Choose `classes` or
+                `tests` when tests share instance fields; `methods` requires thread-safe tests such as a ThreadLocal
+                driver.
+            - q: What is @Factory used for?
+              a: >-
+                To create test class instances dynamically — for example one instance per browser, user role or data
+                set — so every test method in the class runs for each instance. It can take a data provider.
+            - q: How do you take a screenshot on failure in a TestNG Selenium framework?
+              a: >-
+                Implement `ITestListener.onTestFailure`, get the driver for the current thread (from a ThreadLocal
+                driver factory or the test instance via `result.getInstance()`), call `getScreenshotAs` and save or attach
+                it to the report. Register the listener in testng.xml or with `@Listeners` on the base class.

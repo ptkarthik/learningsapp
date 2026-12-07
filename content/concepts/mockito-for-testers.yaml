@@ -1,0 +1,656 @@
+slug: mockito-for-testers
+title: Mockito for Test Automation Engineers
+summary: Use Mockito to isolate Java code in unit and component tests — mocks, stubbing, verification, argument matchers and captors, consecutive answers, spies and strict stubs — and know when a tester needs it and when a stub server is the better tool.
+baseDifficulty: intermediate
+estMinutes: 45
+technologies: [java, junit, maven]
+techVersionNote: Mockito 5.25.0 (mockito-core, mockito-junit-jupiter via mockito-bom), JUnit 6.1.3, Maven Surefire 3.6.1, Java 21 (compiled for 17); Mockito loaded as a Java agent.
+provenance:
+  authorKind: ai
+  model: claude-opus-5-5
+  promptVersion: java-fw-1
+prerequisites:
+  - { slug: junit-fundamentals, strength: required }
+  - { slug: java-inheritance-interfaces-polymorphism, strength: required }
+  - { slug: test-doubles, strength: recommended }
+objectives:
+  beginner:
+    - Explain mocks, stubs and spies and where Mockito fits among test doubles.
+    - Create mocks with the JUnit extension, stub return values and exceptions, and verify calls.
+    - Use argument matchers correctly.
+  intermediate:
+    - Capture arguments with ArgumentCaptor and check call order with InOrder.
+    - Stub consecutive answers to test retry logic in framework code.
+    - Recognise when a tester should use Mockito, a stub server such as WireMock, or the real system.
+references:
+  - url: https://site.mockito.org/
+    title: Mockito
+    publisher: Mockito
+    isOfficial: true
+  - url: https://javadoc.io/doc/org.mockito/mockito-core/latest/org.mockito/org/mockito/Mockito.html
+    title: Mockito Javadoc — the Mockito class (main reference)
+    publisher: Mockito
+    isOfficial: true
+  - url: https://javadoc.io/doc/org.mockito/mockito-junit-jupiter/latest/org.mockito.junit.jupiter/org/mockito/junit/jupiter/MockitoExtension.html
+    title: MockitoExtension Javadoc
+    publisher: Mockito
+    isOfficial: true
+  - url: https://martinfowler.com/articles/mocksArentStubs.html
+    title: Mocks Aren't Stubs
+    publisher: Martin Fowler
+    isOfficial: false
+
+levels:
+  beginner:
+    what_is:
+      blocks:
+        - type: paragraph
+          text: >-
+            **Mockito** is the most widely used Java library for creating **test doubles** — stand-ins for the real
+            objects a class depends on. With one line you get an object that implements an interface (or extends a
+            class), returns whatever you tell it to, and records every call so you can check how it was used.
+        - type: table
+          headers: [Term, Meaning, Mockito]
+          rows:
+            - ['Stub', Returns canned answers so the code under test can run, '`when(gateway.charge(...)).thenReturn(approved)`']
+            - ['Mock', A stub that also records calls so the test can verify interactions, '`verify(notifier).sendReceipt(...)`']
+            - ['Spy', 'Wraps a real object: real methods run unless you stub them', '`spy(realObject)`']
+            - ['Fake', 'A working, simplified implementation (in-memory repository)', 'not Mockito — write it yourself']
+    why_exists:
+      blocks:
+        - type: paragraph
+          text: >-
+            A checkout service calls a payment provider and an e-mail service. Testing it with the real ones is slow,
+            costs money, sends real e-mails and cannot easily produce "card declined" or "provider timed out" on demand.
+            Replacing those dependencies with mocks lets a unit test run in milliseconds and drive every branch,
+            including the failures that are hardest to reproduce end to end.
+        - type: callout
+          tone: note
+          text: >-
+            Developers write most mock-based unit tests. Testers meet Mockito when they review those tests, write
+            component tests together with developers, and test their **own framework code** — retry helpers, API
+            clients, test-data builders, custom listeners — without starting a browser or a server.
+    analogy:
+      blocks:
+        - type: paragraph
+          text: >-
+            A mock is a flight simulator's control tower: it answers the pilot exactly as scripted ("runway 2 is
+            closed"), and afterwards the instructor reviews the recording to check the pilot called the tower at the
+            right moments with the right words. No real airport is involved, and the rare emergency can be practised
+            every day.
+    simple_explanation:
+      blocks:
+        - type: heading
+          text: The three steps
+        - type: steps
+          items:
+            - title: Create
+              text: '`@Mock PaymentGateway gateway;` with `@ExtendWith(MockitoExtension.class)`, or `mock(PaymentGateway.class)`. `@InjectMocks` builds the class under test and passes the mocks to its constructor.'
+            - title: Stub
+              text: '`when(gateway.charge("c-1", amount)).thenReturn(result)` — or `thenThrow(...)`. Unstubbed methods return defaults: null, 0, false, empty collections and Optionals.'
+            - title: Verify
+              text: '`verify(notifier).sendReceipt(...)`, `verify(notifier, never()).sendReceipt(any(), any(), any())`, `verify(gateway, times(2)).charge(...)`.'
+        - type: heading
+          text: Setting up
+        - type: code
+          language: xml
+          caption: pom.xml
+          code: |
+            <?xml version="1.0" encoding="UTF-8"?>
+            <project xmlns="http://maven.apache.org/POM/4.0.0"
+                     xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+                     xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
+              <modelVersion>4.0.0</modelVersion>
+              <groupId>com.example</groupId>
+              <artifactId>mockito-checkout</artifactId>
+              <version>1.0-SNAPSHOT</version>
+
+              <properties>
+                <maven.compiler.release>17</maven.compiler.release>
+                <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
+                <!-- empty default, so @{argLine} below works when no other plugin sets it -->
+                <argLine></argLine>
+              </properties>
+
+              <dependencyManagement>
+                <dependencies>
+                  <dependency>
+                    <groupId>org.junit</groupId>
+                    <artifactId>junit-bom</artifactId>
+                    <version>6.1.3</version>
+                    <type>pom</type>
+                    <scope>import</scope>
+                  </dependency>
+                  <dependency>
+                    <groupId>org.mockito</groupId>
+                    <artifactId>mockito-bom</artifactId>
+                    <version>5.25.0</version>
+                    <type>pom</type>
+                    <scope>import</scope>
+                  </dependency>
+                </dependencies>
+              </dependencyManagement>
+
+              <dependencies>
+                <dependency>
+                  <groupId>org.junit.jupiter</groupId>
+                  <artifactId>junit-jupiter</artifactId>
+                  <scope>test</scope>
+                </dependency>
+                <dependency>
+                  <groupId>org.mockito</groupId>
+                  <artifactId>mockito-junit-jupiter</artifactId>  <!-- brings mockito-core -->
+                  <scope>test</scope>
+                </dependency>
+              </dependencies>
+
+              <build>
+                <plugins>
+                  <!-- Sets the property org.mockito:mockito-core:jar to the path of the jar -->
+                  <plugin>
+                    <groupId>org.apache.maven.plugins</groupId>
+                    <artifactId>maven-dependency-plugin</artifactId>
+                    <version>3.11.0</version>
+                    <executions>
+                      <execution>
+                        <goals>
+                          <goal>properties</goal>
+                        </goals>
+                      </execution>
+                    </executions>
+                  </plugin>
+                  <plugin>
+                    <groupId>org.apache.maven.plugins</groupId>
+                    <artifactId>maven-surefire-plugin</artifactId>
+                    <version>3.6.1</version>
+                    <configuration>
+                      <!-- load Mockito as an agent instead of letting it self-attach at runtime -->
+                      <argLine>@{argLine} -javaagent:${org.mockito:mockito-core:jar}</argLine>
+                    </configuration>
+                  </plugin>
+                </plugins>
+              </build>
+            </project>
+        - type: callout
+          tone: note
+          text: >-
+            Mockito can mock final classes by changing their bytecode, which needs a Java agent. Recent JDKs warn when a
+            library attaches an agent to itself at runtime, so Mockito's documentation recommends loading it with
+            `-javaagent` as above. `@{argLine}` keeps any agents other plugins added (JaCoCo, for example); the empty
+            `<argLine></argLine>` property gives it a value when no other plugin sets one. On HotSpot JVMs the agent may print
+            "Sharing is only supported for boot loader classes because bootstrap classpath has been appended"; it is
+            harmless and only affects class-data sharing, a start-up optimisation.
+    practical_implementation:
+      blocks:
+        - type: code
+          language: java
+          caption: src/main/java/com/example/checkout/PaymentGateway.java
+          code: |
+            package com.example.checkout;
+
+            import java.math.BigDecimal;
+
+            public interface PaymentGateway {
+
+                record Result(boolean approved, String transactionId, String declineReason) {}
+
+                /** Charges the customer; throws GatewayTimeoutException if the provider does not answer. */
+                Result charge(String customerId, BigDecimal amount);
+            }
+        - type: code
+          language: java
+          caption: src/main/java/com/example/checkout/GatewayTimeoutException.java
+          code: |
+            package com.example.checkout;
+
+            public class GatewayTimeoutException extends RuntimeException {
+
+                public GatewayTimeoutException(String message) {
+                    super(message);
+                }
+            }
+        - type: code
+          language: java
+          caption: src/main/java/com/example/checkout/Notifier.java
+          code: |
+            package com.example.checkout;
+
+            import java.math.BigDecimal;
+
+            public interface Notifier {
+
+                void sendReceipt(String email, String orderId, BigDecimal total);
+            }
+        - type: code
+          language: java
+          caption: src/main/java/com/example/checkout/CheckoutService.java
+          code: |
+            package com.example.checkout;
+
+            import java.math.BigDecimal;
+            import java.util.UUID;
+
+            public class CheckoutService {
+
+                public enum Status { PAID, DECLINED, PENDING_RETRY }
+
+                public record Order(String id, Status status, String transactionId) {}
+
+                private final PaymentGateway gateway;
+                private final Notifier notifier;
+
+                public CheckoutService(PaymentGateway gateway, Notifier notifier) {
+                    this.gateway = gateway;
+                    this.notifier = notifier;
+                }
+
+                public Order placeOrder(String customerId, String email, BigDecimal total) {
+                    if (total.signum() <= 0) {
+                        throw new IllegalArgumentException("total must be positive");
+                    }
+                    String orderId = "ORD-" + UUID.randomUUID();
+                    try {
+                        PaymentGateway.Result result = gateway.charge(customerId, total);
+                        if (!result.approved()) {
+                            return new Order(orderId, Status.DECLINED, null);
+                        }
+                        notifier.sendReceipt(email, orderId, total);
+                        return new Order(orderId, Status.PAID, result.transactionId());
+                    } catch (GatewayTimeoutException e) {
+                        return new Order(orderId, Status.PENDING_RETRY, null);
+                    }
+                }
+            }
+        - type: code
+          language: java
+          caption: src/test/java/com/example/checkout/CheckoutServiceTest.java
+          code: |
+            package com.example.checkout;
+
+            import static org.junit.jupiter.api.Assertions.assertEquals;
+            import static org.junit.jupiter.api.Assertions.assertThrows;
+            import static org.mockito.ArgumentMatchers.any;
+            import static org.mockito.ArgumentMatchers.anyString;
+            import static org.mockito.ArgumentMatchers.eq;
+            import static org.mockito.ArgumentMatchers.startsWith;
+            import static org.mockito.Mockito.never;
+            import static org.mockito.Mockito.verify;
+            import static org.mockito.Mockito.verifyNoInteractions;
+            import static org.mockito.Mockito.when;
+
+            import com.example.checkout.CheckoutService.Order;
+            import com.example.checkout.CheckoutService.Status;
+            import java.math.BigDecimal;
+            import org.junit.jupiter.api.Test;
+            import org.junit.jupiter.api.extension.ExtendWith;
+            import org.mockito.InjectMocks;
+            import org.mockito.Mock;
+            import org.mockito.junit.jupiter.MockitoExtension;
+
+            @ExtendWith(MockitoExtension.class)
+            class CheckoutServiceTest {
+
+                private static final BigDecimal TOTAL = new BigDecimal("29.99");
+
+                @Mock
+                PaymentGateway gateway;
+
+                @Mock
+                Notifier notifier;
+
+                @InjectMocks
+                CheckoutService checkout;   // created with the two mocks
+
+                @Test
+                void approvedPaymentSendsAReceipt() {
+                    when(gateway.charge("cust-1", TOTAL))
+                            .thenReturn(new PaymentGateway.Result(true, "tx-42", null));
+
+                    Order order = checkout.placeOrder("cust-1", "alice@example.test", TOTAL);
+
+                    assertEquals(Status.PAID, order.status());
+                    assertEquals("tx-42", order.transactionId());
+                    verify(notifier).sendReceipt(eq("alice@example.test"), startsWith("ORD-"), eq(TOTAL));
+                }
+
+                @Test
+                void declinedPaymentSendsNothing() {
+                    when(gateway.charge(anyString(), any(BigDecimal.class)))
+                            .thenReturn(new PaymentGateway.Result(false, null, "insufficient funds"));
+
+                    Order order = checkout.placeOrder("cust-1", "alice@example.test", TOTAL);
+
+                    assertEquals(Status.DECLINED, order.status());
+                    verify(notifier, never()).sendReceipt(any(), any(), any());
+                }
+
+                @Test
+                void gatewayTimeoutLeavesTheOrderPending() {
+                    when(gateway.charge(anyString(), any())).thenThrow(new GatewayTimeoutException("no answer in 30 s"));
+
+                    Order order = checkout.placeOrder("cust-1", "alice@example.test", TOTAL);
+
+                    assertEquals(Status.PENDING_RETRY, order.status());
+                    verifyNoInteractions(notifier);
+                }
+
+                @Test
+                void invalidTotalNeverReachesTheGateway() {
+                    assertThrows(IllegalArgumentException.class,
+                            () -> checkout.placeOrder("cust-1", "alice@example.test", BigDecimal.ZERO));
+
+                    verifyNoInteractions(gateway, notifier);
+                }
+            }
+        - type: code
+          language: text
+          caption: CheckoutServiceTest in the output of mvn test
+          code: |
+            [INFO] Running com.example.checkout.CheckoutServiceTest
+            [INFO] Tests run: 4, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.993 s -- in com.example.checkout.CheckoutServiceTest
+        - type: list
+          items:
+            - 'Each test stubs only what that scenario needs and checks both the **result** and the **interactions**.'
+            - 'The order id is random, so `startsWith("ORD-")` matches it instead of an exact value.'
+            - '`thenThrow` makes the rare timeout branch as easy to test as the happy path.'
+            - '`verifyNoInteractions(gateway, notifier)` proves validation happened before any external call.'
+        - type: table
+          caption: Argument matchers
+          headers: [Matcher, Matches]
+          rows:
+            - ['`any()`, `any(BigDecimal.class)`', 'Anything (the typed form also checks the type and rejects null)']
+            - ['`anyString()`, `anyInt()`, `anyList()`', 'Any non-null value of that type']
+            - ['`eq(value)`', 'An equal value — needed when mixing literals with matchers']
+            - ['`startsWith`, `contains`, `matches(regex)`', Strings]
+            - ['`argThat(x -> …)`', Any condition you write as a lambda]
+            - ['`isNull()`, `notNull()`', Null checks]
+    common_mistakes:
+      blocks:
+        - type: list
+          items:
+            - '**Mixing matchers and raw values.** `verify(notifier).sendReceipt("alice@example.test", anyString(), TOTAL)` throws `InvalidUseOfMatchersException`: if one argument uses a matcher, all must — wrap the literals in `eq(...)`.'
+            - '**Mocking the class under test.** You end up testing Mockito. Mock its dependencies only.'
+            - '**Mocking value objects** such as records, `BigDecimal` or lists. Create real ones.'
+            - '**Verifying every call.** Verify the interactions that are part of the behaviour (a receipt is sent, nothing is charged twice), not incidental ones; over-verified tests break on every refactor.'
+            - '**Unused stubbings.** With `MockitoExtension`, Mockito''s strict stubs fail a test whose stubbing is never used (`UnnecessaryStubbingException`). That is a feature: the stub is either wrong or not needed.'
+    exercises_beginner:
+      blocks:
+        - type: exercise
+          prompt: Write a test proving the gateway is charged exactly once with the customer id and total for an approved order.
+          solution: |
+            ```java
+            @Test
+            void chargesOnce() {
+                when(gateway.charge("cust-7", TOTAL)).thenReturn(new PaymentGateway.Result(true, "tx-1", null));
+
+                checkout.placeOrder("cust-7", "bob@example.test", TOTAL);
+
+                verify(gateway, times(1)).charge("cust-7", TOTAL);
+            }
+            ```
+            (`times(1)` is the default; `verify(gateway).charge(...)` means the same. Import `org.mockito.Mockito.times`.)
+        - type: exercise
+          prompt: What does an unstubbed mock method that returns `PaymentGateway.Result` return, and what happens in `placeOrder` then?
+          solution: It returns `null` (the default for objects), so `result.approved()` throws a NullPointerException. Stub every call whose return value the code uses.
+        - type: exercise
+          prompt: Fix this line so it compiles and runs — `verify(notifier).sendReceipt(anyString(), anyString(), new BigDecimal("29.99"));`
+          solution: '`verify(notifier).sendReceipt(anyString(), anyString(), eq(new BigDecimal("29.99")));` — all arguments must be matchers once one is.'
+    interview_questions:
+      blocks:
+        - type: qa
+          items:
+            - q: What is the difference between a mock and a stub?
+              a: >-
+                A stub provides canned answers so the code under test can run; the test checks the result. A mock also
+                records calls so the test can verify interactions — that a receipt was sent, or that the gateway was
+                never called. Mockito objects can play both roles: `when(...)` stubs, `verify(...)` checks.
+            - q: When would you use a spy instead of a mock?
+              a: >-
+                When you want a real object's behaviour but need to stub or verify one method — for example a real
+                configuration object where one value must be overridden. Use spies rarely; needing one often means the
+                class does too much. Stub spies with `doReturn(x).when(spy).method()` so the real method is not called
+                during stubbing.
+    topic_assessment:
+      blocks:
+        - type: qa
+          items:
+            - q: What does `@InjectMocks` do?
+              a: It creates the class under test and injects the `@Mock` fields into it — by constructor first, otherwise by setter or field.
+            - q: How do you make a mocked method throw?
+              a: '`when(mock.method(...)).thenThrow(new SomeException())`, or `doThrow(...).when(mock).voidMethod(...)` for void methods.'
+  intermediate:
+    internals:
+      blocks:
+        - type: heading
+          text: How a mock works
+        - type: paragraph
+          text: >-
+            Mockito generates a subclass or redefines the class's bytecode (with ByteBuddy) so that every method call
+            goes to a handler. The handler records the invocation and looks for a matching stubbing; if none matches, it
+            returns a default answer. `when(mock.charge(…))` works because calling the method on the mock records an
+            invocation, and `when` then attaches the answer to that last invocation. That is also why matchers must be
+            used for all arguments: matchers are pushed onto a stack while the arguments are evaluated, and Mockito
+            pairs them with the parameters by position.
+        - type: table
+          caption: Choosing the right double for a tester
+          headers: [Situation, Use]
+          rows:
+            - ['Unit or component test of Java code, including framework utilities', 'Mockito']
+            - ['UI or API tests that need a third-party HTTP service to misbehave (timeouts, 500s)', 'A stub server such as WireMock, or network mocking in Playwright']
+            - ['Integration test of your service with a real database', 'The real thing in a container (Testcontainers)']
+            - ['End-to-end test of the whole system', 'No doubles, or only for things you cannot control (payment provider sandbox)']
+    practical_implementation:
+      blocks:
+        - type: heading
+          text: Testing framework code — a retry helper
+        - type: paragraph
+          text: >-
+            Test frameworks have their own logic worth testing: a helper that retries a flaky call is a good example.
+            Mockito's consecutive stubbing (`thenThrow(...).thenReturn(...)`) produces "fails twice, then succeeds"; an
+            `ArgumentCaptor` captures what was passed so you can assert on it; `InOrder` checks the sequence.
+        - type: code
+          language: java
+          caption: src/main/java/com/example/checkout/Retry.java
+          code: |
+            package com.example.checkout;
+
+            import java.util.function.Supplier;
+
+            /** A small retry helper of the kind test frameworks use around unstable calls. */
+            public class Retry {
+
+                public interface Sleeper {
+                    void sleep(long millis) throws InterruptedException;
+                }
+
+                private final Sleeper sleeper;
+                private final int maxAttempts;
+                private final long delayMillis;
+
+                public Retry(Sleeper sleeper, int maxAttempts, long delayMillis) {
+                    this.sleeper = sleeper;
+                    this.maxAttempts = maxAttempts;
+                    this.delayMillis = delayMillis;
+                }
+
+                public <T> T call(Supplier<T> action) throws InterruptedException {
+                    RuntimeException last = null;
+                    for (int attempt = 1; attempt <= maxAttempts; attempt++) {
+                        try {
+                            return action.get();
+                        } catch (RuntimeException e) {
+                            last = e;
+                            if (attempt < maxAttempts) {
+                                sleeper.sleep(delayMillis * attempt);   // linear back-off
+                            }
+                        }
+                    }
+                    throw last;
+                }
+            }
+        - type: code
+          language: java
+          caption: src/test/java/com/example/checkout/RetryTest.java
+          code: |
+            package com.example.checkout;
+
+            import static org.junit.jupiter.api.Assertions.assertEquals;
+            import static org.junit.jupiter.api.Assertions.assertSame;
+            import static org.junit.jupiter.api.Assertions.assertThrows;
+            import static org.mockito.ArgumentMatchers.anyLong;
+            import static org.mockito.Mockito.inOrder;
+            import static org.mockito.Mockito.never;
+            import static org.mockito.Mockito.times;
+            import static org.mockito.Mockito.verify;
+            import static org.mockito.Mockito.when;
+
+            import java.util.List;
+            import java.util.function.Supplier;
+            import org.junit.jupiter.api.Test;
+            import org.junit.jupiter.api.extension.ExtendWith;
+            import org.mockito.ArgumentCaptor;
+            import org.mockito.Captor;
+            import org.mockito.InOrder;
+            import org.mockito.Mock;
+            import org.mockito.junit.jupiter.MockitoExtension;
+
+            @ExtendWith(MockitoExtension.class)
+            class RetryTest {
+
+                @Mock
+                Supplier<String> action;
+
+                @Mock
+                Retry.Sleeper sleeper;
+
+                @Captor
+                ArgumentCaptor<Long> delays;
+
+                @Test
+                void succeedsAfterTwoFailures() throws InterruptedException {
+                    when(action.get())
+                            .thenThrow(new IllegalStateException("503"))
+                            .thenThrow(new IllegalStateException("503"))
+                            .thenReturn("ok");                     // third call succeeds
+
+                    String result = new Retry(sleeper, 3, 100).call(action);
+
+                    assertEquals("ok", result);
+                    verify(action, times(3)).get();
+                    verify(sleeper, times(2)).sleep(delays.capture());
+                    assertEquals(List.of(100L, 200L), delays.getAllValues());   // linear back-off
+                }
+
+                @Test
+                void givesUpAfterMaxAttemptsWithTheLastError() throws InterruptedException {
+                    IllegalStateException last = new IllegalStateException("still down");
+                    when(action.get()).thenThrow(new IllegalStateException("down")).thenThrow(last);
+
+                    IllegalStateException thrown = assertThrows(IllegalStateException.class,
+                            () -> new Retry(sleeper, 2, 50).call(action));
+
+                    assertSame(last, thrown);
+                    InOrder order = inOrder(action, sleeper);
+                    order.verify(action).get();
+                    order.verify(sleeper).sleep(50L);
+                    order.verify(action).get();
+                    order.verifyNoMoreInteractions();
+                }
+
+                @Test
+                void noSleepWhenTheFirstAttemptWorks() throws InterruptedException {
+                    when(action.get()).thenReturn("ok");
+
+                    new Retry(sleeper, 3, 100).call(action);
+
+                    verify(sleeper, never()).sleep(anyLong());
+                }
+            }
+        - type: code
+          language: text
+          caption: Output of mvn test (summary)
+          code: |
+            [INFO] Running com.example.checkout.CheckoutServiceTest
+            [INFO] Tests run: 4, Failures: 0, Errors: 0, Skipped: 0
+            [INFO] Running com.example.checkout.RetryTest
+            [INFO] Tests run: 3, Failures: 0, Errors: 0, Skipped: 0
+            [INFO] Tests run: 7, Failures: 0, Errors: 0, Skipped: 0
+        - type: list
+          items:
+            - 'Injecting a `Sleeper` instead of calling `Thread.sleep` directly makes the helper testable in milliseconds — design for testability is the real lesson here.'
+            - '`delays.getAllValues()` returns every captured argument in call order.'
+            - '`InOrder.verifyNoMoreInteractions()` fails if anything else happened on those mocks.'
+    scenarios:
+      blocks:
+        - type: paragraph
+          text: >-
+            **A component test for the notification rule.** QA found that customers sometimes got a receipt for a
+            declined payment. Reproducing it end to end needed a special card in the payment sandbox and took ten
+            minutes. The tester paired with a developer to write `declinedPaymentSendsNothing` with Mockito: it reproduced
+            the bug in 50 ms and now guards against it on every build. The end-to-end test stayed, but only for the happy
+            path.
+        - type: paragraph
+          text: >-
+            **Over-mocked tests.** A service test mocked six collaborators and verified every call. Every refactor broke
+            dozens of tests although behaviour was unchanged. The team rewrote them to verify only outcomes and the one
+            or two interactions that matter (payment charged once, receipt sent), and used real objects for simple
+            collaborators.
+    common_mistakes:
+      blocks:
+        - type: list
+          items:
+            - '**Using Mockito to fake HTTP responses inside a UI or API test.** You end up testing a mock of the client instead of the system. Use a stub server or the real service.'
+            - '**Stubbing spies with `when(spy.method())`.** That calls the real method during stubbing; use `doReturn(value).when(spy).method()`.'
+            - '**Capturing arguments only to check one value.** `verify(mock).call(eq(x))` or `argThat` is shorter; captors pay off when you need several values or complex assertions.'
+            - '**Letting `Thread.sleep`, clocks or random ids hide inside code.** Inject them (a `Sleeper`, a `Clock`, an id supplier) so tests can control them.'
+    exercises_intermediate:
+      blocks:
+        - type: exercise
+          prompt: Use an `ArgumentCaptor<BigDecimal>` in `CheckoutServiceTest` to capture the total passed to the gateway and assert it equals 29.99.
+          solution: |
+            ```java
+            @Test
+            void passesTheTotalToTheGateway() {
+                ArgumentCaptor<BigDecimal> amount = ArgumentCaptor.forClass(BigDecimal.class);
+                when(gateway.charge(anyString(), any())).thenReturn(new PaymentGateway.Result(true, "tx", null));
+
+                checkout.placeOrder("cust-1", "a@example.test", TOTAL);
+
+                verify(gateway).charge(eq("cust-1"), amount.capture());
+                assertEquals(new BigDecimal("29.99"), amount.getValue());
+            }
+            ```
+        - type: exercise
+          prompt: 'The notifier throws a `RuntimeException("SMTP down")` after a successful payment. Write a test that documents the current behaviour, using `doThrow` for the void method.'
+          solution: |
+            ```java
+            @Test
+            void notifierFailurePropagates() {
+                when(gateway.charge(anyString(), any())).thenReturn(new PaymentGateway.Result(true, "tx", null));
+                doThrow(new RuntimeException("SMTP down")).when(notifier).sendReceipt(any(), any(), any());
+
+                RuntimeException e = assertThrows(RuntimeException.class,
+                        () -> checkout.placeOrder("cust-1", "a@example.test", TOTAL));
+                assertEquals("SMTP down", e.getMessage());
+            }
+            ```
+            The test exposes a product question worth raising: the customer was charged but `placeOrder` failed. Should the receipt failure be logged and the order still return PAID?
+    interview_questions:
+      blocks:
+        - type: qa
+          items:
+            - q: As an SDET, when do you use Mockito?
+              a: >-
+                For unit and component tests — reviewing and writing them with developers to cover error branches cheaply
+                — and for testing my own framework code such as retry helpers, API clients and listeners. For UI and API
+                tests that need a dependency to misbehave, I use a stub server or network mocking, not Mockito, because
+                those tests must exercise the real HTTP layer.
+            - q: What is an ArgumentCaptor and when is it useful?
+              a: >-
+                It captures the arguments passed to a mocked method during `verify`, so you can make detailed assertions
+                on them — for example the e-mail payload sent, or every back-off delay in order with `getAllValues()`.
+            - q: What does strict stubbing mean in Mockito?
+              a: >-
+                With `MockitoExtension` (strict stubs by default), Mockito fails a test that has stubbings it never used
+                and reports stubbings called with different arguments. It keeps tests clean and catches stubs that do
+                not match the real call.

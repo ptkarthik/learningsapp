@@ -1,0 +1,614 @@
+slug: sql-advanced-for-testers
+title: Advanced SQL for Testers
+summary: Subqueries, CTEs and window functions for real test questions, transactions, savepoints and isolation levels, what indexes do and how to read a simple plan, and a toolkit of data validation queries for reconciling and checking data.
+baseDifficulty: intermediate
+estMinutes: 60
+technologies: [sql]
+techVersionNote: All queries were run on PostgreSQL 18.7 (Docker image postgres:18) with psql.
+provenance:
+  authorKind: ai
+  model: claude-opus-5-5
+  promptVersion: batch10-1
+prerequisites:
+  - { slug: sql-joins-and-aggregation, strength: required }
+objectives:
+  beginner:
+    - Use scalar, IN and EXISTS subqueries.
+    - Structure a longer query with WITH (common table expressions).
+    - Number, rank and compare rows with window functions.
+    - Wrap changes in a transaction and recover from an error with a savepoint.
+  intermediate:
+    - Explain READ COMMITTED and REPEATABLE READ with a two-session example.
+    - Explain what an index is, when it helps and how to see it in EXPLAIN.
+    - Write data validation queries — reconciliation, rule checks and source-vs-target comparison with EXCEPT.
+references:
+  - url: https://www.postgresql.org/docs/18/queries-with.html
+    title: WITH Queries (Common Table Expressions)
+    publisher: PostgreSQL documentation
+    isOfficial: true
+  - url: https://www.postgresql.org/docs/18/tutorial-window.html
+    title: Window Functions (tutorial)
+    publisher: PostgreSQL documentation
+    isOfficial: true
+  - url: https://www.postgresql.org/docs/18/transaction-iso.html
+    title: Transaction Isolation
+    publisher: PostgreSQL documentation
+    isOfficial: true
+  - url: https://www.postgresql.org/docs/18/indexes.html
+    title: Indexes
+    publisher: PostgreSQL documentation
+    isOfficial: true
+  - url: https://www.postgresql.org/docs/18/using-explain.html
+    title: Using EXPLAIN
+    publisher: PostgreSQL documentation
+    isOfficial: true
+
+levels:
+  beginner:
+    what_is:
+      blocks:
+        - type: paragraph
+          text: >-
+            This lesson collects the SQL features that turn "I can read a table" into "I can prove the data is right".
+            **Subqueries** put one query inside another. **CTEs** (`WITH name AS (…)`) give names to steps of a long
+            query. **Window functions** compute values across related rows — the 2nd order of a customer, the days
+            since the previous order — without collapsing them like GROUP BY does. **Transactions** group changes
+            into all-or-nothing units, and **indexes** make lookups fast.
+    why_exists:
+      blocks:
+        - type: paragraph
+          text: >-
+            Test questions are rarely one-table questions: "is every paid order paid exactly once and for the right
+            amount?", "what is each customer's latest order?", "which rows differ between the old and the new
+            system?". These features let you answer them with one readable query that you can rerun after every
+            build, instead of exporting data to a spreadsheet.
+    analogy:
+      blocks:
+        - type: paragraph
+          text: >-
+            A CTE is like the working notes on an exam paper: first compute the order totals, then the paid totals,
+            then compare them — each step named and checked. A window function is like a class register where each
+            student keeps their own row, but you can also write "rank in class" next to every name. A transaction is
+            a bank transfer: the money leaves one account and arrives in the other, or neither happens.
+    simple_explanation:
+      blocks:
+        - type: paragraph
+          text: >-
+            Use the shop database from `sql-for-testers-basics` (run `shop-setup.sql` again for fresh data). All
+            outputs below are real psql output from that data.
+        - type: heading
+          text: Subqueries
+        - type: code
+          language: sql
+          caption: Scalar, IN, correlated and NOT EXISTS subqueries
+          code: |
+            -- scalar: the subquery returns one value
+            SELECT name, price FROM products WHERE price > (SELECT avg(price) FROM products);
+            --        name       | price
+            -- ------------------+-------
+            --  Clean Test Code  | 29.99
+            --  SQL Pocket Guide | 19.50
+            -- (2 rows)
+
+            -- IN: the subquery returns a list
+            SELECT full_name FROM customers
+            WHERE id IN (SELECT customer_id FROM orders WHERE status = 'PAID');
+            --  full_name
+            -- -----------
+            --  Asha Rao
+            --  Chen Li
+            -- (2 rows)
+
+            -- correlated: the subquery runs for each outer row (uses c.id)
+            SELECT c.full_name,
+                   (SELECT count(*) FROM orders o WHERE o.customer_id = c.id) AS order_count
+            FROM customers c ORDER BY c.id;
+            --  full_name  | order_count
+            -- ------------+-------------
+            --  Asha Rao   |           2
+            --  Ben Carter |           1
+            --  Chen Li    |           2
+            --  Dana Novak |           1
+            --  Eli Haddad |           0
+            -- (5 rows)
+
+            -- NOT EXISTS: products that were never ordered (none on this data)
+            SELECT p.sku FROM products p
+            WHERE NOT EXISTS (SELECT 1 FROM order_items oi WHERE oi.product_id = p.id);
+            --  sku
+            -- -----
+            -- (0 rows)
+        - type: callout
+          tone: warning
+          text: >-
+            Prefer `NOT EXISTS` over `NOT IN (subquery)`. If the subquery returns even one NULL, `x NOT IN (…)` is
+            never true and the query silently returns no rows.
+    practical_implementation:
+      blocks:
+        - type: heading
+          text: CTEs — a paid-amount check in readable steps
+        - type: paragraph
+          text: >-
+            Each `WITH` block is a named intermediate result. Aggregating items and payments separately first avoids
+            the "join multiplies totals" problem from the joins lesson. `IS DISTINCT FROM` is a NULL-safe "not
+            equal", so an order with no payment at all is also reported.
+        - type: code
+          language: sql
+          caption: Paid or shipped orders whose payments do not match their items
+          code: |
+            WITH order_totals AS (
+              SELECT order_id, sum(quantity * unit_price) AS items_total
+              FROM order_items GROUP BY order_id
+            ), paid AS (
+              SELECT order_id, sum(amount) AS paid_total
+              FROM payments GROUP BY order_id
+            )
+            SELECT o.id, o.status, t.items_total, p.paid_total
+            FROM orders o
+            LEFT JOIN order_totals t ON t.order_id = o.id
+            LEFT JOIN paid p ON p.order_id = o.id
+            WHERE o.status IN ('PAID', 'SHIPPED')
+              AND p.paid_total IS DISTINCT FROM t.items_total;
+            --  id | status | items_total | paid_total
+            -- ----+--------+-------------+------------
+            --   5 | PAID   |       43.25 |      86.50
+            -- (1 row)
+        - type: heading
+          text: Window functions
+        - type: paragraph
+          text: >-
+            A window function is written `function() OVER (PARTITION BY … ORDER BY …)`. PARTITION BY splits rows into
+            groups (like GROUP BY) but every row stays in the result; ORDER BY sets the order inside each group.
+        - type: code
+          language: sql
+          caption: Number each customer's orders
+          code: |
+            SELECT o.id, c.full_name, o.ordered_at,
+                   row_number() OVER (PARTITION BY o.customer_id ORDER BY o.ordered_at) AS nth_order
+            FROM orders o JOIN customers c ON c.id = o.customer_id
+            ORDER BY c.full_name, nth_order;
+            --  id | full_name  | ordered_at | nth_order
+            -- ----+------------+------------+-----------
+            --   1 | Asha Rao   | 2026-04-02 |         1
+            --   2 | Asha Rao   | 2026-04-10 |         2
+            --   3 | Ben Carter | 2026-04-11 |         1
+            --   4 | Chen Li    | 2026-04-12 |         1
+            --   5 | Chen Li    | 2026-04-15 |         2
+            --   6 | Dana Novak | 2026-04-20 |         1
+            -- (6 rows)
+        - type: code
+          language: sql
+          caption: row_number, rank and dense_rank with a tie
+          code: |
+            SELECT player, score,
+                   row_number() OVER (ORDER BY score DESC) AS row_num,
+                   rank()       OVER (ORDER BY score DESC) AS rnk,
+                   dense_rank() OVER (ORDER BY score DESC) AS dense
+            FROM (VALUES ('ana', 90), ('raj', 85), ('kim', 85), ('tom', 70)) AS t(player, score);
+            --  player | score | row_num | rnk | dense
+            -- --------+-------+---------+-----+-------
+            --  ana    |    90 |       1 |   1 |     1
+            --  raj    |    85 |       2 |   2 |     2
+            --  kim    |    85 |       3 |   2 |     2
+            --  tom    |    70 |       4 |   4 |     3
+            -- (4 rows)
+        - type: paragraph
+          text: >-
+            `row_number` always gives 1, 2, 3, 4 (the order of raj and kim between themselves is not guaranteed);
+            `rank` gives tied rows the same number and then skips; `dense_rank` does not skip. This is the classic
+            "second highest salary" interview question: `dense_rank() = 2`.
+        - type: code
+          language: sql
+          caption: lag() and a running count
+          code: |
+            SELECT id, ordered_at,
+                   ordered_at - lag(ordered_at) OVER (ORDER BY ordered_at) AS days_since_previous,
+                   count(*) OVER (ORDER BY ordered_at) AS running_count
+            FROM orders;
+            --  id | ordered_at | days_since_previous | running_count
+            -- ----+------------+---------------------+---------------
+            --   1 | 2026-04-02 |              (null) |             1
+            --   2 | 2026-04-10 |                   8 |             2
+            --   3 | 2026-04-11 |                   1 |             3
+            --   4 | 2026-04-12 |                   1 |             4
+            --   5 | 2026-04-15 |                   3 |             5
+            --   6 | 2026-04-20 |                   5 |             6
+            -- (6 rows)
+        - type: code
+          language: sql
+          caption: Show only the extra copies of duplicated payments
+          code: |
+            SELECT * FROM (
+              SELECT id, order_id, amount,
+                     row_number() OVER (PARTITION BY order_id, amount ORDER BY id) AS rn
+              FROM payments
+            ) x WHERE rn > 1;
+            --  id | order_id | amount | rn
+            -- ----+----------+--------+----
+            --   4 |        5 |  43.25 |  2
+            -- (1 row)
+        - type: paragraph
+          text: >-
+            Unlike GROUP BY, this gives the **ids** of the copies, so a clean-up script can delete exactly those
+            rows and keep the first one. PostgreSQL also has `DISTINCT ON`, a short way to get "the latest row per
+            group":
+        - type: code
+          language: sql
+          caption: Latest order per customer with DISTINCT ON (PostgreSQL only)
+          code: |
+            SELECT DISTINCT ON (customer_id) customer_id, id AS latest_order, ordered_at
+            FROM orders ORDER BY customer_id, ordered_at DESC;
+            --  customer_id | latest_order | ordered_at
+            -- -------------+--------------+------------
+            --            1 |            2 | 2026-04-10
+            --            2 |            3 | 2026-04-11
+            --            3 |            5 | 2026-04-15
+            --            4 |            6 | 2026-04-20
+            -- (4 rows)
+        - type: heading
+          text: Transactions and savepoints
+        - type: paragraph
+          text: >-
+            Placing an order changes several tables, so it must be all-or-nothing. A **savepoint** lets you undo part
+            of a transaction after an error and keep the rest.
+        - type: code
+          language: sql
+          caption: Reduce stock and add an item; recover from a bad second line
+          code: |
+            BEGIN;
+            UPDATE products SET stock = stock - 1 WHERE sku = 'BK-001';
+            INSERT INTO order_items (order_id, product_id, quantity, unit_price) VALUES (6, 1, 1, 29.99);
+            SAVEPOINT before_bad_line;
+            INSERT INTO order_items (order_id, product_id, quantity, unit_price) VALUES (6, 77, 1, 1.00);
+            -- ERROR:  insert or update on table "order_items" violates foreign key constraint "order_items_product_id_fkey"
+            -- DETAIL:  Key (product_id)=(77) is not present in table "products".
+            ROLLBACK TO SAVEPOINT before_bad_line;
+            COMMIT;
+
+            SELECT stock FROM products WHERE sku = 'BK-001';
+            --  stock
+            -- -------
+            --     39
+            SELECT order_id, product_id FROM order_items WHERE order_id = 6;
+            --  order_id | product_id
+            -- ----------+------------
+            --         6 |          1
+        - type: heading
+          text: Data validation queries
+        - type: paragraph
+          text: >-
+            A **rule check** is a query that should return zero bad rows. Put several in one query with UNION ALL and
+            you have a data health report you can run after every deployment or import. (Output from the fresh
+            practice data.)
+        - type: code
+          language: sql
+          caption: A data health report
+          code: |
+            SELECT 'orders without items' AS check_name, count(*) AS bad_rows
+            FROM orders o WHERE NOT EXISTS (SELECT 1 FROM order_items oi WHERE oi.order_id = o.id)
+            UNION ALL
+            SELECT 'payments for missing orders', count(*)
+            FROM payments p WHERE NOT EXISTS (SELECT 1 FROM orders o WHERE o.id = p.order_id)
+            UNION ALL
+            SELECT 'item price differs from catalogue', count(*)
+            FROM order_items oi JOIN products p ON p.id = oi.product_id WHERE oi.unit_price <> p.price
+            UNION ALL
+            SELECT 'orders dated in the future', count(*)
+            FROM orders WHERE ordered_at > CURRENT_DATE;
+            --             check_name             | bad_rows
+            -- -----------------------------------+----------
+            --  orders without items              |        1
+            --  payments for missing orders       |        1
+            --  item price differs from catalogue |        0
+            --  orders dated in the future        |        0
+            -- (4 rows)
+        - type: code
+          language: sql
+          caption: Format checks with a regular expression (!~ means "does not match")
+          code: |
+            INSERT INTO customers (email, full_name, country) VALUES ('gus.example.com', 'Gus Lind', 'SE');
+            SELECT id, email FROM customers WHERE email !~ '^[^@\s]+@[^@\s]+\.[a-z]{2,}$';
+            --  id |      email
+            -- ----+-----------------
+            --   6 | gus.example.com
+            -- (1 row)
+    common_mistakes:
+      blocks:
+        - type: list
+          items:
+            - 'Using `NOT IN (subquery)` where the subquery can return NULL — the result is always empty.'
+            - 'A scalar subquery that returns more than one row: PostgreSQL stops with "more than one row returned by a subquery used as an expression".'
+            - 'Using row_number when ties matter (top scores, second highest salary) — use rank or dense_rank.'
+            - 'Filtering a window function result in WHERE. Window functions are computed after WHERE, so wrap the query and filter outside, as in the duplicates example.'
+            - 'Leaving a transaction open in a GUI client — the rows stay locked and other sessions (and your tests) wait.'
+    exercises_beginner:
+      blocks:
+        - type: exercise
+          prompt: Find the second most expensive product, written so that ties would be handled correctly.
+          solution: |-
+            ```
+            SELECT name, price FROM (
+              SELECT name, price, dense_rank() OVER (ORDER BY price DESC) AS r FROM products
+            ) x WHERE r = 2;
+            ```
+            Returns SQL Pocket Guide, 19.50.
+        - type: exercise
+          prompt: Using a CTE, list customers whose total spend on non-cancelled orders is above 50.
+          solution: |-
+            ```
+            WITH spend AS (
+              SELECT o.customer_id, sum(oi.quantity * oi.unit_price) AS total
+              FROM orders o JOIN order_items oi ON oi.order_id = o.id
+              WHERE o.status <> 'CANCELLED'
+              GROUP BY o.customer_id
+            )
+            SELECT c.full_name, s.total FROM spend s JOIN customers c ON c.id = s.customer_id
+            WHERE s.total > 50;
+            ```
+            Returns Asha Rao (57.99) and Ben Carter (50.24).
+        - type: exercise
+          prompt: Write a rule check that counts products with stock 0 that still appear in NEW orders.
+          solution: |-
+            `SELECT count(DISTINCT p.id) FROM products p JOIN order_items oi ON oi.product_id = p.id JOIN orders o ON o.id = oi.order_id WHERE o.status = 'NEW' AND p.stock = 0;` — 0 on the practice data (the out-of-stock mug is only in the cancelled order 4).
+    interview_questions:
+      blocks:
+        - type: qa
+          items:
+            - q: How do you find the second highest salary?
+              a: >-
+                `SELECT DISTINCT salary FROM (SELECT salary, dense_rank() OVER (ORDER BY salary DESC) AS r FROM
+                employees) x WHERE r = 2;` — dense_rank handles ties. A pre-window alternative is `SELECT
+                max(salary) FROM employees WHERE salary < (SELECT max(salary) FROM employees);`.
+            - q: What is the difference between a subquery and a CTE?
+              a: >-
+                Both are queries inside a query. A CTE is named and written before the main query, so long logic
+                reads top to bottom and can be referenced more than once; CTEs can also be recursive. In modern
+                PostgreSQL a simple CTE is usually optimised like a subquery.
+            - q: What is the difference between GROUP BY and a window function?
+              a: >-
+                GROUP BY collapses each group into one row. A window function computes a value over a group of rows
+                (the window) but keeps every row, so you can show detail and the group value side by side.
+            - q: What does ACID mean?
+              a: >-
+                Atomicity (all or nothing), Consistency (constraints hold before and after), Isolation (concurrent
+                transactions do not see each other's unfinished work, to the degree of the isolation level),
+                Durability (committed data survives a crash).
+            - q: How do you delete duplicate rows but keep one copy?
+              a: >-
+                Number the rows in each duplicate group with `row_number() OVER (PARTITION BY <duplicate columns>
+                ORDER BY id)` and delete the rows where the number is greater than 1, for example `DELETE FROM
+                payments WHERE id IN (SELECT id FROM (…) x WHERE rn > 1)`. Run the SELECT first and do it in a
+                transaction.
+    topic_assessment:
+      blocks:
+        - type: qa
+          items:
+            - q: Why is `p.paid_total IS DISTINCT FROM t.items_total` used instead of `<>`?
+              a: 'With `<>`, a NULL on either side gives unknown and the row is skipped; IS DISTINCT FROM treats NULL as a value, so missing payments are reported too.'
+            - q: Which function gives 1, 2, 2, 3 for scores 90, 85, 85, 70?
+              a: 'dense_rank().'
+            - q: After an error inside a transaction, how do you keep the earlier changes?
+              a: 'Set a SAVEPOINT before the risky statement and ROLLBACK TO SAVEPOINT after the error, then COMMIT.'
+            - q: What should a rule-check query return when the data is good?
+              a: 'Zero rows (or a count of 0).'
+
+  intermediate:
+    internals:
+      blocks:
+        - type: heading
+          text: Isolation levels — what another session can see
+        - type: paragraph
+          text: >-
+            PostgreSQL uses **MVCC** (multi-version concurrency control): an UPDATE writes a new version of the row,
+            and each transaction sees the versions that its snapshot allows. Readers never wait for writers. The
+            isolation level decides when the snapshot is taken.
+        - type: table
+          headers: [Level, Snapshot taken, Dirty read, Non-repeatable read, Phantom read]
+          rows:
+            - ['READ COMMITTED (default)', 'At the start of each statement', 'No', 'Possible', 'Possible']
+            - ['REPEATABLE READ', 'At the first statement of the transaction', 'No', 'No', 'No (in PostgreSQL)']
+            - ['SERIALIZABLE', 'Like REPEATABLE READ, plus conflict detection', 'No', 'No', 'No']
+        - type: paragraph
+          text: >-
+            PostgreSQL accepts READ UNCOMMITTED but treats it as READ COMMITTED, so dirty reads never happen. To see
+            the difference, two psql sessions ran at the same time. The writer changes stock and waits 3 seconds
+            before committing; the reader reads before and after the commit.
+        - type: code
+          language: sql
+          caption: writer.sql (session A)
+          code: |
+            BEGIN;
+            UPDATE products SET stock = 0 WHERE sku = 'BK-001';
+            SELECT pg_sleep(3);
+            COMMIT;
+        - type: code
+          language: sql
+          caption: Reader in session B, started 1 second after the writer — two runs
+          code: |
+            BEGIN;  -- default level: READ COMMITTED
+            SELECT stock AS first_read FROM products WHERE sku = 'BK-001';    -- 40 (A has not committed)
+            SELECT pg_sleep(4);
+            SELECT stock AS second_read FROM products WHERE sku = 'BK-001';   -- 0  (A committed meanwhile)
+            COMMIT;
+
+            -- stock reset to 40, writer started again
+            BEGIN ISOLATION LEVEL REPEATABLE READ;
+            SELECT stock AS first_read FROM products WHERE sku = 'BK-001';    -- 40
+            SELECT pg_sleep(4);
+            SELECT stock AS second_read FROM products WHERE sku = 'BK-001';   -- 40 (same snapshot)
+            COMMIT;
+        - type: paragraph
+          text: >-
+            In both runs the first read shows 40, not the uncommitted 0 — no dirty read. Under READ COMMITTED the
+            same SELECT gave two different answers in one transaction (a non-repeatable read); under REPEATABLE READ
+            it did not. Under REPEATABLE READ or SERIALIZABLE, an UPDATE that collides with a concurrent change fails
+            with a serialization error (SQLSTATE 40001), and the application must retry the transaction.
+        - type: heading
+          text: Indexes
+        - type: paragraph
+          text: >-
+            An index (by default a **B-tree**) is a sorted structure of column values that points to rows, like the
+            index at the back of a book. Without one, finding `customer_id = 42` means reading the whole table (a
+            sequential scan). PRIMARY KEY and UNIQUE constraints create an index automatically; foreign key columns
+            do **not** get one automatically in PostgreSQL. Indexes speed up reads but cost space and slow every
+            INSERT/UPDATE a little.
+        - type: code
+          language: sql
+          caption: The plan before and after an index on 200 000 rows
+          code: |
+            CREATE TABLE events (
+              id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+              customer_id INT NOT NULL,
+              kind TEXT NOT NULL,
+              created_at TIMESTAMPTZ NOT NULL
+            );
+            INSERT INTO events (customer_id, kind, created_at)
+            SELECT g % 5000, CASE WHEN g % 10 = 0 THEN 'checkout' ELSE 'view' END,
+                   TIMESTAMPTZ '2026-01-01' + g * INTERVAL '1 minute'
+            FROM generate_series(1, 200000) AS g;
+            ANALYZE events;
+
+            EXPLAIN (COSTS OFF) SELECT * FROM events WHERE customer_id = 42;
+            --           QUERY PLAN
+            -- ------------------------------
+            --  Seq Scan on events
+            --    Filter: (customer_id = 42)
+
+            CREATE INDEX idx_events_customer ON events (customer_id);
+            EXPLAIN (COSTS OFF) SELECT * FROM events WHERE customer_id = 42;
+            --                    QUERY PLAN
+            -- ------------------------------------------------
+            --  Bitmap Heap Scan on events
+            --    Recheck Cond: (customer_id = 42)
+            --    ->  Bitmap Index Scan on idx_events_customer
+            --          Index Cond: (customer_id = 42)
+
+            SELECT count(*) FROM events WHERE customer_id = 42;   -- 40
+        - type: paragraph
+          text: >-
+            `EXPLAIN` shows the plan without running the query; `EXPLAIN ANALYZE` runs it and adds real times and row
+            counts. `COSTS OFF` hides the planner's cost estimates so the output is short. For a tiny table the
+            planner may still choose a sequential scan even with an index — reading a few pages directly is cheaper.
+    practical_implementation:
+      blocks:
+        - type: heading
+          text: Source vs target comparison with EXCEPT
+        - type: paragraph
+          text: >-
+            After a migration or ETL job, `A EXCEPT B` lists rows in A that are not exactly in B. Run it both ways.
+            Here a copy of products was made, one price changed and one row deleted:
+        - type: code
+          language: sql
+          caption: Rows missing or different in the copy, and rows new or different in the copy
+          code: |
+            CREATE TABLE products_copy AS SELECT * FROM products;
+            UPDATE products_copy SET price = 21.00 WHERE sku = 'BK-002';
+            DELETE FROM products_copy WHERE sku = 'NB-001';
+
+            (SELECT sku, name, price FROM products EXCEPT SELECT sku, name, price FROM products_copy)
+            ORDER BY sku;
+            --   sku   |       name       | price
+            -- --------+------------------+-------
+            --  BK-002 | SQL Pocket Guide | 19.50
+            --  NB-001 | Grid Notebook    |  6.75
+            -- (2 rows)
+
+            (SELECT sku, name, price FROM products_copy EXCEPT SELECT sku, name, price FROM products)
+            ORDER BY sku;
+            --   sku   |       name       | price
+            -- --------+------------------+-------
+            --  BK-002 | SQL Pocket Guide | 21.00
+            -- (1 row)
+        - type: paragraph
+          text: >-
+            A row in both outputs (BK-002) was changed; a row only in the first was lost (NB-001); a row only in the
+            second was added. EXCEPT removes duplicates — use `EXCEPT ALL` when duplicate counts matter.
+        - type: heading
+          text: A validation checklist
+        - type: table
+          headers: [Check, Query idea]
+          rows:
+            - ['Row counts', '`count(*)` per table (and per day or status) in source and target']
+            - ['Totals', '`sum(amount)` per day or account; they must match to the cent']
+            - ['Uniqueness', 'GROUP BY the business key HAVING count(*) > 1']
+            - ['Referential integrity', 'NOT EXISTS against the parent table']
+            - ['Business rules', 'Paid orders have exactly one matching payment; stock never negative; end date after start date']
+            - ['Formats and ranges', 'Regex on emails and codes; dates not in the future; values inside allowed lists']
+            - ['Exact content', 'EXCEPT both ways on the compared columns']
+    scenarios:
+      blocks:
+        - type: qa
+          items:
+            - q: Two users buy the last copy of a book at the same moment, and both orders succeed. What happened and how do you test for it?
+              a: >-
+                A lost update / race: both transactions read stock 1, both decided it was enough and both wrote 0.
+                Fixes are an atomic `UPDATE products SET stock = stock - 1 WHERE id = ? AND stock >= 1` (check the
+                affected row count), `SELECT … FOR UPDATE` to lock the row, or a CHECK (stock >= 0) as a last line of
+                defence. Test it by firing two purchase requests in parallel many times and asserting that exactly one
+                succeeds and stock never goes negative.
+            - q: A report query got slow after the orders table grew to millions of rows. What do you do as a tester?
+              a: >-
+                Capture the exact query and run `EXPLAIN ANALYZE` on a production-sized copy. A sequential scan with
+                a selective filter on a large table points to a missing index; share the plan with the developers and
+                add a performance check with realistic data volumes to the test plan.
+            - q: A nightly import loads customers from a CSV file. Which validation queries would you schedule after it?
+              a: >-
+                Row count vs file line count, duplicate check on the normalised email, NOT NULL / format checks on
+                required fields, country codes inside the allowed list, and an EXCEPT comparison with a staging table
+                to report rows that were rejected or changed.
+    common_mistakes:
+      blocks:
+        - type: list
+          items:
+            - 'Assuming another session sees your changes before COMMIT, or that a test sees data a fixture inserted in a different, uncommitted transaction.'
+            - 'Reading stock, checking it in application code and then writing it in a separate statement — a race under concurrency.'
+            - 'Adding indexes everywhere. Each one slows writes; index the columns that are filtered or joined often.'
+            - 'Judging performance on a tiny test database — the planner chooses differently with real data volumes.'
+            - 'Using EXCEPT and forgetting it removes duplicates — duplicated rows in the target are not reported.'
+    exercises_intermediate:
+      blocks:
+        - type: exercise
+          prompt: Write the clean-up statement that deletes the duplicated payment rows but keeps the first copy, and make it safe to try.
+          solution: |-
+            ```
+            BEGIN;
+            DELETE FROM payments WHERE id IN (
+              SELECT id FROM (
+                SELECT id, row_number() OVER (PARTITION BY order_id, amount ORDER BY id) AS rn
+                FROM payments
+              ) x WHERE rn > 1
+            );   -- DELETE 1 on the practice data (payment id 4)
+            SELECT order_id, count(*) FROM payments GROUP BY order_id HAVING count(*) > 1;  -- expect 0 rows
+            COMMIT;  -- or ROLLBACK
+            ```
+        - type: exercise
+          prompt: Make "buy one copy" safe against two concurrent buyers using a single SQL statement, and say how the application knows whether it worked.
+          solution: |-
+            `UPDATE products SET stock = stock - 1 WHERE sku = 'BK-002' AND stock >= 1;` — the condition and the change happen in one statement on the locked row, so a second concurrent buyer re-checks `stock >= 1` after the first commits. The application reads the affected row count: 1 means bought, 0 means sold out.
+    interview_questions:
+      blocks:
+        - type: qa
+          items:
+            - q: What is a dirty read, and can it happen in PostgreSQL?
+              a: >-
+                Reading another transaction's uncommitted change. It cannot happen in PostgreSQL — even READ
+                UNCOMMITTED behaves like READ COMMITTED.
+            - q: What is the difference between READ COMMITTED and REPEATABLE READ?
+              a: >-
+                READ COMMITTED takes a new snapshot for each statement, so the same query can return different data
+                within one transaction. REPEATABLE READ uses one snapshot for the whole transaction, so repeated reads
+                agree; conflicting updates fail with a serialization error that must be retried.
+            - q: When does an index not help?
+              a: >-
+                On small tables, when a query returns a large share of the rows, when the indexed column is wrapped in
+                a function (`lower(email)` cannot use a plain index on email — use an expression index), and for
+                patterns like `LIKE '%term'`.
+            - q: How would you validate a data migration with SQL?
+              a: >-
+                Compare row counts and totals per meaningful group, run uniqueness and orphan checks on the target,
+                verify business rules, and use EXCEPT in both directions on key columns to list missing, extra and
+                changed rows. Automate the queries so they run after every rehearsal.
+            - q: What does EXPLAIN ANALYZE do and when is it risky?
+              a: >-
+                It executes the query and shows the plan with real times and row counts. Because it really runs the
+                statement, `EXPLAIN ANALYZE` on an UPDATE or DELETE changes data — wrap it in BEGIN … ROLLBACK.

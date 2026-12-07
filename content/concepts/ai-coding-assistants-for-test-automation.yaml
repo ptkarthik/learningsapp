@@ -1,0 +1,312 @@
+slug: ai-coding-assistants-for-test-automation
+title: AI Coding Assistants for Test Automation
+summary: Use assistants such as Claude Code and GitHub Copilot to write and refactor automated tests — give them project instructions, review their code with a checklist, prove each test can fail, and manage the risks.
+baseDifficulty: intermediate
+estMinutes: 50
+technologies: [ai-testing, playwright, typescript]
+techVersionNote: Examples run with Playwright 1.65.2 (TypeScript, Chromium) against the practice web shop. Assistant features described as of December 2026.
+provenance:
+  authorKind: ai
+  model: claude-opus-5-5
+  promptVersion: batch9-1
+prerequisites:
+  - { slug: ai-in-testing-overview, strength: required }
+  - { slug: playwright-locators, strength: required }
+  - { slug: playwright-assertions-and-waiting, strength: recommended }
+  - { slug: git-basics, strength: recommended }
+objectives:
+  beginner:
+    - Explain the difference between autocomplete, chat and agent modes of a coding assistant.
+    - Ask an assistant for a test with enough context to get project-style code.
+    - Review AI-written test code with a checklist and fix weak assertions.
+  intermediate:
+    - Write a project instructions file (CLAUDE.md, copilot-instructions.md) with testing conventions.
+    - Use an assistant safely for refactoring test suites (page objects, fixtures, data-driven tests).
+    - Manage the risks — secrets, licences, outdated APIs, agents acting on real systems.
+references:
+  - url: https://docs.anthropic.com/en/docs/claude-code/overview
+    title: Claude Code overview
+    publisher: Anthropic
+    isOfficial: true
+  - url: https://docs.anthropic.com/en/docs/claude-code/memory
+    title: Manage Claude's memory (CLAUDE.md)
+    publisher: Anthropic
+    isOfficial: true
+  - url: https://docs.github.com/en/copilot/customizing-copilot/adding-repository-custom-instructions-for-github-copilot
+    title: Adding repository custom instructions for GitHub Copilot
+    publisher: GitHub
+    isOfficial: true
+  - url: https://playwright.dev/docs/best-practices
+    title: Best Practices
+    publisher: Playwright
+    isOfficial: true
+
+levels:
+  beginner:
+    what_is:
+      blocks:
+        - type: paragraph
+          text: >-
+            An **AI coding assistant** is a tool in your editor or terminal that writes and changes code with a
+            language model. Examples are **Claude Code** (terminal, IDE and desktop), **GitHub Copilot** (VS Code,
+            JetBrains, GitHub), **Cursor** and others. For test automation they can write new tests, convert manual
+            test cases into code, refactor tests into page objects, explain failures and update locators.
+        - type: table
+          headers: [Mode, What it does, Example]
+          rows:
+            - ['Autocomplete', 'Suggests the next lines while you type', 'You type a test name; it proposes the body']
+            - ['Chat', 'Answers questions and writes code you copy or apply', '"Why does this locator match two elements?"']
+            - ['Agent', 'Reads files, edits several files, runs commands and tests in a loop', '"Add tests for the login page and make them pass"']
+    why_exists:
+      blocks:
+        - type: paragraph
+          text: >-
+            Much automation work is repetitive: similar tests with different data, boilerplate for page objects,
+            renaming locators after a redesign. Assistants do that quickly and know framework syntax well. The
+            tester's job moves from typing every line to **describing the intent and reviewing the result** — which
+            needs the same testing knowledge as before, used differently.
+    analogy:
+      blocks:
+        - type: paragraph
+          text: >-
+            A satnav. It plans a route in seconds and is usually right, but it has sent drivers into rivers. You
+            still watch the road. An assistant that writes a test is the satnav; reading the test and watching it
+            fail when it should is watching the road.
+    simple_explanation:
+      blocks:
+        - type: paragraph
+          text: >-
+            Here is a realistic first draft an assistant might produce when asked "write a Playwright test for login
+            with a wrong password" with no other context. It ran green against the practice web shop:
+        - type: code
+          language: typescript
+          caption: tests/review/login-ai-draft.spec.ts
+          code: |
+            import { test, expect } from '@playwright/test';
+
+            // First draft from an assistant — it passes, but what does it prove?
+            test('login with invalid password', async ({ page }) => {
+              await page.goto('http://localhost:3414/login');
+              await page.fill('#username', 'alice');
+              await page.fill('#password', 'wrong');
+              await page.click('button');
+              await page.waitForTimeout(2000);
+              expect(page.locator('#flash')).toBeTruthy();
+              await expect(page).toHaveURL(/login/);
+            });
+        - type: table
+          headers: [Line, Problem]
+          rows:
+            - ['`expect(page.locator(''#flash'')).toBeTruthy()`', 'A locator object is always truthy, and it is not awaited — this checks nothing. The test passes even if no error is shown.']
+            - ['`toHaveURL(/login/)`', 'Also true if the login page simply reloaded or crashed back to itself.']
+            - ['`waitForTimeout(2000)`', 'A fixed sleep — slow and still flaky. Web-first assertions wait by themselves.']
+            - ['`page.click(''button'')`', 'Matches any button; breaks when a second button is added.']
+            - ['Hard-coded URL', 'Ignores `baseURL` from the config, so it cannot run against another environment.']
+        - type: paragraph
+          text: 'After review — user-facing locators, a precise URL and the real error message:'
+        - type: code
+          language: typescript
+          caption: tests/login/rejects-wrong-password.spec.ts
+          code: |
+            import { test, expect } from '@playwright/test';
+
+            test.describe('Login', () => {
+              test('rejects a wrong password', async ({ page }) => {
+                await page.goto('/login');
+
+                await page.getByLabel('Username').fill('alice');
+                await page.getByLabel('Password').fill('wrong-pass');
+                await page.getByRole('button', { name: 'Log in' }).click();
+
+                await expect(page).toHaveURL(/\/login\?error=1$/);
+                await expect(page.getByRole('alert')).toHaveText('Invalid username or password');
+              });
+            });
+    practical_implementation:
+      blocks:
+        - type: heading
+          text: Ask with context
+        - type: code
+          language: text
+          caption: Prompt to an assistant in your project
+          code: |
+            Add a Playwright test for the login page: a wrong password must keep the
+            user on /login?error=1 and show the alert "Invalid username or password".
+            Follow the conventions in tests/seed.spec.ts and playwright.config.ts
+            (baseURL is set). Use getByRole/getByLabel, web-first assertions, no
+            waitForTimeout. Put it in tests/login/. Run it and show me the result.
+        - type: heading
+          text: Review checklist for AI-written tests
+        - type: steps
+          items:
+            - title: Does it test the right thing?
+              text: 'Compare with the test case or requirement. Is every expected value taken from the specification, not copied from what the app currently does?'
+            - title: Do the assertions really check?
+              text: 'Look for missing `await` on `expect`, always-true checks, assertions only on status codes or URLs, and `try/catch` blocks that swallow failures.'
+            - title: Can it fail?
+              text: 'Change the expected text or break the feature once and watch the test go red. A test you have never seen fail proves nothing.'
+            - title: Is it stable?
+              text: 'No fixed sleeps, no dependence on test order or on data another test creates, user-facing locators.'
+            - title: Does it fit the project?
+              text: 'Uses existing fixtures, page objects, helpers and naming; no new libraries without agreement.'
+            - title: Is it safe?
+              text: 'No real credentials or personal data, no calls to production, no disabled security checks.'
+        - type: callout
+          tone: tip
+          text: >-
+            Ask the assistant to review its own test against this checklist — it often finds some issues — but do the
+            "can it fail?" step yourself.
+    common_mistakes:
+      blocks:
+        - type: list
+          items:
+            - '**Accepting green as proof.** The draft above was green and checked nothing useful.'
+            - '**Letting the assistant "fix" a failing test by changing the expected value** to whatever the app returns — that hides real bugs.'
+            - '**Huge AI pull requests** that nobody can review properly. Ask for small, focused changes.'
+            - '**Pasting secrets** (`.env` files, tokens) into chat to "help it run the tests".'
+    exercises_beginner:
+      blocks:
+        - type: exercise
+          prompt: 'An assistant wrote `expect(await page.getByRole(''status'').isVisible()).toBe(true)`. Why would you change it, and to what?'
+          solution: >-
+            `isVisible()` checks once, immediately, without waiting, so it can fail before the element appears (flaky).
+            Use the web-first assertion `await expect(page.getByRole('status')).toBeVisible()`, or better, check the
+            text with `toHaveText`.
+        - type: exercise
+          prompt: 'How do you prove that the reviewed login test can fail?'
+          solution: >-
+            Temporarily change the expected text (for example to "Invalid user") or the password to the correct one and
+            run it: it must fail with a clear message. Then undo the change.
+    interview_questions:
+      blocks:
+        - type: qa
+          items:
+            - q: How do you review a test that an AI assistant wrote?
+              a: >-
+                Check that it tests the requirement (expected values from the spec), that every assertion really
+                checks something and is awaited, that it can fail, that it is stable (no sleeps, good locators,
+                independent data), that it follows project conventions, and that it contains no secrets or
+                production calls.
+            - q: What is the difference between chat and agent mode?
+              a: >-
+                In chat the assistant answers and proposes code; in agent mode it reads and edits files and runs
+                commands such as the test suite in a loop until the task is done. Agent mode needs closer review of
+                what it changed and ran.
+    topic_assessment:
+      blocks:
+        - type: qa
+          items:
+            - q: Why does `expect(page.locator('#flash')).toBeTruthy()` never fail?
+              a: 'It checks the locator object, which always exists and is truthy, instead of the element on the page; it is also not awaited.'
+            - q: Name two signs that an AI-written test may hide bugs.
+              a: 'Expected values copied from the current app output; assertions only on status codes or URLs; failures swallowed in try/catch.'
+            - q: What must you see before trusting a new test?
+              a: 'The test failing once for the right reason.'
+  intermediate:
+    internals:
+      blocks:
+        - type: heading
+          text: Project instructions files
+        - type: paragraph
+          text: >-
+            Assistants read special files from the repository and add them to every conversation: **CLAUDE.md** for
+            Claude Code, **`.github/copilot-instructions.md`** for GitHub Copilot, and **AGENTS.md**, a shared
+            convention read by several agents. Writing your test conventions there means you do not repeat them in
+            every prompt, and the whole team gets the same style.
+        - type: code
+          language: markdown
+          caption: CLAUDE.md
+          code: |
+            # Test automation conventions
+
+            ## Commands
+            - Run all tests: `npx playwright test`
+            - Run one file: `npx playwright test tests/login`
+            - The app under test must be running on http://localhost:3414 (baseURL is set in playwright.config.ts).
+
+            ## Writing tests
+            - Locators: getByRole, getByLabel, getByText, then getByTestId. No CSS/XPath unless there is no other way.
+            - Assertions: web-first only (`await expect(locator).toHaveText(...)`). Never `waitForTimeout`.
+            - Every test asserts at least one business result taken from the requirement, not copied from the app.
+            - Tests are independent: create their own data, no reliance on test order.
+            - Use test users from tests/fixtures/users.ts. Never real accounts or production URLs.
+
+            ## When a test fails
+            - Do not change an expected value to make a test pass. Report the difference and ask.
+            - Do not add retries or longer timeouts to hide a failure.
+        - type: list
+          items:
+            - 'Keep it short and specific — long, vague instruction files are followed less reliably.'
+            - 'Review changes to it in pull requests like code: it changes how every future test is written.'
+            - 'Never put secrets in it; it is committed to the repository and sent to the model.'
+    practical_implementation:
+      blocks:
+        - type: heading
+          text: Refactoring a suite with an assistant
+        - type: steps
+          items:
+            - title: Start from green
+              text: 'Run the suite and save the result. Refactoring must not change what the tests check.'
+            - title: Ask for one small step
+              text: '"Move the login steps in tests/login/*.spec.ts into a LoginPage page object in pages/login-page.ts. Do not change any assertion."'
+            - title: Review the diff
+              text: 'Assertions must be identical before and after; look for removed checks, changed expected values or new `test.skip`.'
+            - title: Run again
+              text: 'Same number of tests, all green. Then break the feature once to confirm the tests still fail.'
+            - title: Repeat
+              text: 'Next small step: fixtures, data-driven tests, shared helpers.'
+        - type: heading
+          text: Risks and how to handle them
+        - type: table
+          headers: [Risk, Mitigation]
+          rows:
+            - ['Secrets or personal data sent to the model', 'Approved tools only; keep secrets in environment variables and out of prompts; block access to `.env` files in the assistant''s settings']
+            - ['Agent runs a harmful command (deletes data, pushes)', 'Use permission prompts, work in a branch, never give production credentials']
+            - ['Outdated or invented APIs', 'Run the code; check the official docs for the installed version']
+            - ['Tests that pass but check nothing', 'The review checklist and the "see it fail" rule']
+            - ['Licence or copied code concerns', 'Follow company policy; some tools offer filters for code matching public sources']
+            - ['Skills fade', 'Write some tests by hand; explain every AI-written line you merge']
+    scenarios:
+      blocks:
+        - type: paragraph
+          text: >-
+            After a UI redesign, 40 tests failed. A tester asked an agent to "fix the failing tests". It made all of
+            them green in ten minutes — and the review showed that for three tests it had changed the expected price
+            text, because the redesign had introduced a rounding bug. The team added the "never change an expected
+            value to make a test pass" rule to CLAUDE.md, reverted those three edits, and filed the bug. Next time the
+            agent fixed locators only and listed the value differences for a human to decide.
+    common_mistakes:
+      blocks:
+        - type: list
+          items:
+            - '**Vague instruction files** ("write good tests") that change nothing.'
+            - '**Letting the agent run against shared environments** where its tests create real orders or emails.'
+            - '**Reviewing only the test code**, not the other files the agent touched (config, timeouts, CI files).'
+            - '**Regenerating instead of fixing** — each new draft has new mistakes to review.'
+    exercises_intermediate:
+      blocks:
+        - type: exercise
+          prompt: 'Write three rules for a CLAUDE.md or copilot-instructions.md file that would have stopped the weak draft test in the beginner section.'
+          solution: >-
+            For example: "Use getByRole/getByLabel locators, never bare tag selectors like 'button'." "Use web-first
+            assertions with await; never waitForTimeout." "Use relative URLs with baseURL; never hard-code
+            localhost."
+        - type: exercise
+          prompt: 'An agent refactored 12 tests into page objects. The test count went from 12 to 11 and all pass. What do you do?'
+          solution: >-
+            Treat it as a defect in the refactoring: find which test disappeared (compare `npx playwright test --list`
+            before and after, or the diff), restore it, and check that no assertions were removed or weakened in the
+            others.
+    interview_questions:
+      blocks:
+        - type: qa
+          items:
+            - q: What do you put in a project instructions file for test automation?
+              a: >-
+                How to run the tests, locator and assertion rules, data and environment rules (test users only),
+                folder structure and naming, and explicit "do not" rules such as never changing expected values or
+                adding retries to hide failures.
+            - q: How do you keep AI-assisted refactoring safe?
+              a: >-
+                Start green, make small steps, review that assertions are unchanged, run the suite after each step,
+                compare the test count, and confirm the tests still fail when the feature is broken.

@@ -1,0 +1,326 @@
+slug: load-testing-with-k6
+title: Load Testing with k6
+summary: Write and run load tests in JavaScript with Grafana k6 — virtual users, stages, checks, groups, tags, thresholds that fail the build, open-model arrival-rate scenarios, reading the end-of-test summary and running k6 in CI.
+baseDifficulty: intermediate
+estMinutes: 45
+technologies: [performance-testing, javascript]
+techVersionNote: k6 2.4.0 (grafana/k6 Docker image), run against the practice API.
+provenance:
+  authorKind: ai
+  model: claude-opus-5-5
+  promptVersion: gaps-1
+prerequisites:
+  - { slug: performance-testing-fundamentals, strength: required }
+  - { slug: api-testing-fundamentals, strength: recommended }
+objectives:
+  beginner:
+    - Install k6 and run a script with virtual users and stages.
+    - Validate responses with checks and organise requests with groups and tags.
+    - Read the end-of-test summary and its percentiles.
+  intermediate:
+    - Set thresholds that make the run fail when targets are missed.
+    - Model open workloads with arrival-rate executors.
+    - Run k6 in a CI pipeline.
+references:
+  - url: https://grafana.com/docs/k6/latest/
+    title: Grafana k6 documentation
+    publisher: Grafana Labs
+    isOfficial: true
+  - url: https://grafana.com/docs/k6/latest/using-k6/thresholds/
+    title: Thresholds
+    publisher: Grafana Labs
+    isOfficial: true
+  - url: https://grafana.com/docs/k6/latest/using-k6/scenarios/executors/
+    title: Executors
+    publisher: Grafana Labs
+    isOfficial: true
+  - url: https://grafana.com/docs/k6/latest/set-up/install-k6/
+    title: Install k6
+    publisher: Grafana Labs
+    isOfficial: true
+
+levels:
+  beginner:
+    what_is:
+      blocks:
+        - type: paragraph
+          text: >-
+            **k6** is an open-source load-testing tool from Grafana Labs. You write the test as a JavaScript file; k6
+            runs it with many **virtual users (VUs)** in parallel — it is written in Go, so one machine can simulate
+            thousands of users — and prints a summary with response-time percentiles, throughput, errors and the result
+            of your **checks** and **thresholds**.
+    why_exists:
+      blocks:
+        - type: paragraph
+          text: >-
+            Load tests should live with the code, be reviewed like code and run in CI. k6 scripts are small text files,
+            the tool runs from the command line without a GUI, and thresholds give a clear pass or fail with an exit
+            code — which is what a pipeline needs.
+    analogy:
+      blocks:
+        - type: paragraph
+          text: >-
+            A script for an actor, and a casting agency. You write what one customer does (the default function); k6
+            hires as many identical actors as you ask for (VUs) and tells them when to arrive and leave (stages). The
+            director's notes — "nobody may wait more than 300 ms" — are the thresholds.
+    simple_explanation:
+      blocks:
+        - type: table
+          headers: [Concept, In the script]
+          rows:
+            - ['Default function', 'What one virtual user does in one iteration; repeated again and again']
+            - ['`options.scenarios` / `stages`', 'How many VUs, for how long, ramping up and down']
+            - ['`check(res, {...})`', 'Assertions on responses; failures are counted, the test does not stop']
+            - ['`group()`', 'Names a step of the journey; the summary reports it separately']
+            - ['`tags: { name: ... }`', 'Groups URLs with ids into one name, e.g. `GET /books/:id`']
+            - ['`thresholds`', 'Pass/fail rules on metrics; a failed threshold makes k6 exit with code 99']
+            - ['`sleep(1)`', 'Think time between user actions']
+        - type: code
+          language: bash
+          caption: Install and run
+          code: |
+            # macOS: brew install k6 · Windows: winget install k6 --source winget · Linux: see the install docs
+            k6 version
+
+            # Start the practice API (from the API Testing Fundamentals lesson), then:
+            k6 run k6/books-load.js
+            k6 run -e BASE_URL=http://localhost:3333 k6/books-load.js
+
+            # Or with Docker, no installation (host.docker.internal reaches your machine with Docker Desktop):
+            docker run --rm -v "$PWD/k6:/scripts" -e BASE_URL=http://host.docker.internal:3333 grafana/k6:2.4.0 run /scripts/books-load.js
+    practical_implementation:
+      blocks:
+        - type: code
+          language: javascript
+          caption: k6/books-load.js
+          code: |
+            import http from 'k6/http';
+            import { check, group, sleep } from 'k6';
+
+            const BASE_URL = __ENV.BASE_URL || 'http://localhost:3333';
+
+            export const options = {
+              scenarios: {
+                browse: {
+                  executor: 'ramping-vus', // virtual users go up, stay, go down
+                  startVUs: 0,
+                  stages: [
+                    { duration: '10s', target: 20 }, // ramp up to 20 users
+                    { duration: '30s', target: 20 }, // stay at 20 users
+                    { duration: '10s', target: 0 }, // ramp down
+                  ],
+                },
+              },
+              thresholds: {
+                http_req_failed: ['rate<0.01'], // fewer than 1% failed requests
+                http_req_duration: ['p(95)<300', 'p(99)<800'], // 95% under 300 ms, 99% under 800 ms
+                checks: ['rate>0.99'],
+              },
+            };
+
+            export default function () {
+              group('browse catalogue', () => {
+                const list = http.get(`${BASE_URL}/books?limit=10`, { tags: { name: 'GET /books' } });
+                check(list, {
+                  'list is 200': (r) => r.status === 200,
+                  'list has items': (r) => r.json('items').length > 0,
+                });
+
+                const id = list.json('items.0.id');
+                const book = http.get(`${BASE_URL}/books/${id}`, { tags: { name: 'GET /books/:id' } });
+                check(book, { 'book is 200': (r) => r.status === 200 });
+              });
+
+              sleep(1); // think time: a real user reads the page before the next click
+            }
+        - type: code
+          language: text
+          caption: End-of-test summary (shortened, from a real run)
+          code: |
+              █ THRESHOLDS
+
+                checks
+                ✓ 'rate>0.99' rate=100.00%
+
+                http_req_duration
+                ✓ 'p(95)<300' p(95)=6.77ms
+                ✓ 'p(99)<800' p(99)=15.53ms
+
+                http_req_failed
+                ✓ 'rate<0.01' rate=0.00%
+
+              █ TOTAL RESULTS
+
+                checks_succeeded...: 100.00% 2430 out of 2430
+                ✓ list is 200
+                ✓ list has items
+                ✓ book is 200
+
+                http_req_duration..: avg=2.9ms min=827.79µs med=1.94ms max=65.98ms p(90)=4.71ms p(95)=6.77ms
+                http_req_failed....: 0.00%  0 out of 1620
+                http_reqs..........: 1620   31.847718/s
+                iterations.........: 810    15.923859/s
+                vus_max............: 20     min=20        max=20
+        - type: list
+          items:
+            - '810 iterations × 2 requests = 1,620 requests; each iteration takes about 1 s because of `sleep(1)`.'
+            - 'Each iteration runs 3 checks: 810 × 3 = 2,430 checks.'
+            - '`http_req_duration` is the full request time; the thresholds use p95 and p99, not the average.'
+            - 'With every threshold green, k6 exits with code 0. When one fails, the summary marks it with ✗, k6 logs "thresholds on metrics … have been crossed" and exits with code 99.'
+    common_mistakes:
+      blocks:
+        - type: list
+          items:
+            - '**No checks** — k6 counts only network errors and HTTP status ≥ 400 as failed requests; a 200 with a wrong body passes unless you check it.'
+            - '**Unique URLs without a `name` tag** — every `/books/17`, `/books/18` becomes its own metric series.'
+            - '**No `sleep`** — each VU sends requests as fast as possible, far more load than real users.'
+            - '**Looking only at the average** in the summary.'
+    exercises_beginner:
+      blocks:
+        - type: exercise
+          prompt: 'Add a threshold so that only the GET /books/:id request must have p95 below 200 ms.'
+          solution: "Add `'http_req_duration{name:GET /books/:id}': ['p(95)<200']` to `thresholds`. The text in braces filters the metric by the tag `name` that the request sets."
+        - type: exercise
+          prompt: 'Run the test as a quick smoke run with 2 VUs for 10 seconds, without editing the file.'
+          solution: '`k6 run --vus 2 --duration 10s k6/books-load.js`. Command-line options have the highest priority: k6 warns *"cli" level configuration overrode scenarios configuration entirely* and runs 2 VUs for 10 s instead of the ramping scenario (20 iterations in a real run, because of the 1 s sleep). The thresholds still apply.'
+    interview_questions:
+      blocks:
+        - type: qa
+          items:
+            - q: What is the difference between a check and a threshold in k6?
+              a: >-
+                A check validates one response (status, body) and records pass or fail without stopping the test. A
+                threshold is a pass/fail rule on an aggregated metric for the whole run — for example `p(95)<300` on
+                `http_req_duration` or `rate>0.99` on `checks` — and decides the exit code: 99 when a threshold
+                fails.
+            - q: How do you make a load test fail a CI pipeline?
+              a: >-
+                Define thresholds for the targets (percentiles, error rate, check rate). k6 returns a non-zero exit code
+                when a threshold is crossed, which fails the CI step.
+    topic_assessment:
+      blocks:
+        - type: qa
+          items:
+            - q: What exit code does k6 use when a threshold fails?
+              a: '99.'
+            - q: Why does the script set a `name` tag on requests?
+              a: 'So requests to URLs with different ids are reported as one metric series, e.g. `GET /books/:id`.'
+  intermediate:
+    internals:
+      blocks:
+        - type: heading
+          text: Open model with an arrival rate
+        - type: code
+          language: javascript
+          caption: k6/books-arrival-rate.js
+          code: |
+            import http from 'k6/http';
+            import { check } from 'k6';
+
+            const BASE_URL = __ENV.BASE_URL || 'http://localhost:3333';
+
+            export const options = {
+              scenarios: {
+                public_api: {
+                  executor: 'constant-arrival-rate', // open model: new iterations at a fixed rate
+                  rate: 50, // 50 iterations…
+                  timeUnit: '1s', // …per second
+                  duration: '30s',
+                  preAllocatedVUs: 20, // VUs ready to run iterations
+                  maxVUs: 100, // k6 may add more if responses get slow
+                },
+              },
+              thresholds: {
+                http_req_failed: ['rate<0.01'],
+                'http_req_duration{name:GET /books}': ['p(95)<300'], // threshold for one request only
+                dropped_iterations: ['count<10'], // iterations k6 could not start in time
+              },
+            };
+
+            export default function () {
+              const res = http.get(`${BASE_URL}/books?limit=10`, { tags: { name: 'GET /books' } });
+              check(res, { 'status is 200': (r) => r.status === 200 });
+            }
+        - type: code
+          language: text
+          caption: Result (shortened)
+          code: |
+                dropped_iterations
+                ✓ 'count<10' count=0
+                ✓ 'p(95)<300' p(95)=2.38ms
+                ✓ 'rate<0.01' rate=0.00%
+                ✓ status is 200
+                http_reqs......................: 1501   50.027581/s
+                iterations.....................: 1501   50.027581/s
+                vus_max........................: 20     min=20        max=20
+        - type: list
+          items:
+            - '`constant-arrival-rate` starts 50 iterations per second no matter how long they take — the open model. `ramping-arrival-rate` changes the rate in stages.'
+            - 'If responses get slow, k6 needs more VUs to keep the rate; when it reaches `maxVUs` it cannot start iterations on time and counts them in `dropped_iterations` — a sign the system (or the load generator) cannot keep up.'
+            - 'Here 20 pre-allocated VUs were enough because each request took a few milliseconds.'
+        - type: table
+          headers: [Executor, Model, Use]
+          rows:
+            - ['`ramping-vus`', 'Closed', 'Ramp a number of users up and down']
+            - ['`constant-vus`', 'Closed', 'A fixed number of users for a duration']
+            - ['`per-vu-iterations` / `shared-iterations`', 'Closed', 'A fixed amount of work, e.g. create 1,000 orders']
+            - ['`constant-arrival-rate`', 'Open', 'A fixed request or session rate']
+            - ['`ramping-arrival-rate`', 'Open', 'A rate that changes in stages — spike and breakpoint tests']
+    practical_implementation:
+      blocks:
+        - type: code
+          language: yaml
+          caption: GitHub Actions steps
+          code: |
+            - name: Start the API under test
+              run: |
+                node practice-api.mjs > api.log 2>&1 &
+                curl -sf --retry 30 --retry-connrefused --retry-delay 1 http://localhost:3333/health
+
+            - name: Load smoke test
+              run: >-
+                docker run --rm --network host -v "$PWD/k6:/scripts"
+                -e BASE_URL=http://localhost:3333 grafana/k6:2.4.0 run /scripts/books-load.js
+        - type: list
+          items:
+            - 'On a Linux runner, `--network host` lets the container reach `localhost:3333`. The step fails when a threshold fails (exit code 99).'
+            - 'Keep CI runs short (a few minutes) with fixed thresholds — they catch big regressions. Run full load, stress and soak tests on a schedule against a production-like environment.'
+            - 'CI runners share hardware; treat their absolute timings as rough and compare trends rather than single runs.'
+    scenarios:
+      blocks:
+        - type: paragraph
+          text: >-
+            A team added a 2-minute k6 run with `p(95)<400` to every pull request of its search service. Two weeks
+            later a change that loaded all product reviews for each search result failed the threshold with p95 = 2.1 s.
+            The developer saw it before merging, added paging to the query, and the run passed again — the problem
+            never reached staging.
+    common_mistakes:
+      blocks:
+        - type: list
+          items:
+            - '**Load from the same machine as the system under test** for real measurements — both compete for CPU.'
+            - '**Only closed-model tests for public APIs** — slowdowns reduce the load and hide problems.'
+            - '**Ignoring `dropped_iterations`** — the planned load never happened.'
+            - '**All VUs using one account** — caches and locks distort results.'
+    exercises_intermediate:
+      blocks:
+        - type: exercise
+          prompt: 'Turn books-arrival-rate.js into a breakpoint test that increases from 10 to 500 iterations per second over 5 minutes and stops as soon as the error rate passes 5%.'
+          solution: "Use `executor: 'ramping-arrival-rate'` with `startRate: 10`, `timeUnit: '1s'`, `stages: [{ duration: '5m', target: 500 }]`, enough `preAllocatedVUs`/`maxVUs`, and a threshold with abort: `http_req_failed: [{ threshold: 'rate<0.05', abortOnFail: true }]`. The rate at which it aborts (and the p95 just before) is the breakpoint."
+        - type: exercise
+          prompt: 'Each virtual user should log in with its own account from a list of 100 users. How do you do that in k6?'
+          solution: 'Load the list once in the init context with `SharedArray` from `k6/data` (for example from a JSON file read with `open()`), then pick an entry by VU number — `users[(__VU - 1) % users.length]` — and log in with it. SharedArray keeps one read-only copy in memory for all VUs.'
+    interview_questions:
+      blocks:
+        - type: qa
+          items:
+            - q: When would you use an arrival-rate executor instead of virtual users?
+              a: >-
+                For systems with independent incoming traffic, such as public websites and APIs, where the requirement
+                is stated as requests or sessions per second. Arrival-rate executors keep starting iterations at that
+                rate even when the system slows down, so the test shows queueing and errors the way production would.
+            - q: How do you keep load tests maintainable?
+              a: >-
+                Scripts in the repository, configuration through environment variables, shared helpers as modules,
+                checks on every response, `name` tags for dynamic URLs, thresholds for every target, and short CI
+                scenarios kept separate from long scheduled ones.

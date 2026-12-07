@@ -1,0 +1,1051 @@
+slug: rest-assured-framework-end-to-end
+title: Building a REST Assured API Framework End to End
+summary: Build a complete, runnable API test framework in Java — configuration per environment, request and response specifications, a token provider, API client classes, Java records mapped with Jackson, test-data builders, JSON schema validation, Allure reporting, parallel-safe data and a GitHub Actions workflow — against the practice API.
+baseDifficulty: advanced
+estMinutes: 100
+technologies: [api-testing, java, junit, maven, allure, ci-cd]
+techVersionNote: REST Assured 7.0.0, Jackson 2.23.0, JUnit 6.1.3, Surefire 3.6.1, Allure Java 3.2.0 + AspectJ 1.9.27, Java 21 (release 17); practice API on port 3412.
+provenance:
+  authorKind: ai
+  model: claude-opus-5-5
+  promptVersion: java-fw-1
+prerequisites:
+  - { slug: rest-assured-api-testing, strength: required }
+  - { slug: junit-advanced, strength: required }
+  - { slug: java-json-with-jackson, strength: recommended }
+  - { slug: json-schema-validation, strength: recommended }
+  - { slug: design-patterns-for-test-frameworks, strength: recommended }
+  - { slug: allure-reporting, strength: recommended }
+objectives:
+  beginner:
+    - Lay out an API framework in layers — config, specifications, auth, clients, models, data, tests.
+    - Share request and response settings through specifications instead of repeating them.
+    - Map requests and responses to Java records with Jackson.
+  intermediate:
+    - Handle authentication with a thread-safe token provider and build per-user specifications.
+    - Generate unique test data with builders and validate responses against a JSON schema.
+    - Attach every HTTP exchange to Allure and log details only when a check fails.
+  advanced:
+    - Make tests independent of each other so the suite runs in parallel without resets.
+    - Run the suite in GitHub Actions against a configurable environment.
+    - Evolve the framework for token expiry, contract changes and several services.
+references:
+  - url: https://rest-assured.io/docs/usage/specification-reuse/
+    title: REST Assured — Specification re-use
+    publisher: REST Assured
+    isOfficial: true
+  - url: https://rest-assured.io/docs/usage/object-mapping/
+    title: REST Assured — Object mapping
+    publisher: REST Assured
+    isOfficial: true
+  - url: https://github.com/rest-assured/rest-assured/wiki/Usage
+    title: REST Assured usage guide (includes JSON Schema validation)
+    publisher: REST Assured
+    isOfficial: true
+  - url: https://allurereport.org/docs/restassured/
+    title: Allure REST Assured integration
+    publisher: Allure Report
+    isOfficial: true
+  - url: https://docs.junit.org/current/user-guide/#writing-tests-parallel-execution
+    title: JUnit User Guide — Parallel execution
+    publisher: JUnit
+    isOfficial: true
+
+levels:
+  beginner:
+    what_is:
+      blocks:
+        - type: paragraph
+          text: >-
+            The REST Assured lesson showed single test classes. A **framework** organises those tests so that a team of
+            testers can add hundreds of them without copying base URLs, logins and JSON strings everywhere. This lesson
+            builds one in layers and runs it against the practice API. Every file shown is part of one Maven project
+            that was built and run.
+        - type: code
+          language: text
+          caption: Project layout
+          code: |
+            books-api-tests/
+            ├── pom.xml
+            ├── .github/workflows/api-tests.yml
+            └── src/test/
+                ├── java/com/example/api/
+                │   ├── config/ApiConfig.java        settings per environment
+                │   ├── core/Specs.java              shared request and response specifications
+                │   ├── core/TokenProvider.java      logs in once per user, thread-safe
+                │   ├── clients/BooksClient.java     one method per endpoint
+                │   ├── models/Book.java, NewBook.java   records mapped by Jackson
+                │   ├── data/BookBuilder.java        unique, valid test data by default
+                │   └── tests/                       the tests only
+                └── resources/
+                    ├── config/local.properties
+                    ├── schemas/book.json
+                    ├── junit-platform.properties     parallel execution
+                    └── allure.properties
+    why_exists:
+      blocks:
+        - type: paragraph
+          text: >-
+            API suites grow fast because API tests are cheap to write. Without structure, a change to the login
+            endpoint or the base URL means editing every test, and JSON built from strings breaks silently. Layers keep
+            each concern in one place: tests describe behaviour, clients know endpoints, specifications know HTTP
+            settings, and models know the payload shapes.
+    analogy:
+      blocks:
+        - type: paragraph
+          text: >-
+            Think of a travel agency. Customers (tests) say where they want to go. Agents (clients) know each airline's
+            booking procedure. The office handbook (specifications) fixes the forms every booking uses, the key cabinet
+            (token provider) hands out the right access card, and standard itineraries (builders) mean nobody fills in
+            a blank form from scratch.
+    simple_explanation:
+      blocks:
+        - type: table
+          caption: The layers
+          headers: [Layer, Knows about, Never contains]
+          rows:
+            - ['Tests', 'Behaviour and expected results', 'URLs, headers, JSON strings, login calls']
+            - ['Clients (`BooksClient`)', 'Endpoints, methods, path and query parameters', 'Assertions on business rules']
+            - ['Specifications (`Specs`)', 'Base URI, content type, auth header, logging, filters, common response checks', 'Endpoint paths']
+            - ['Auth (`TokenProvider`)', 'How to get and cache a token per user', '-']
+            - ['Models (records)', 'Payload shapes; Jackson maps them to and from JSON', 'Logic']
+            - ['Data (`BookBuilder`)', 'Valid, unique defaults; one change per test', 'HTTP calls']
+            - ['Config (`ApiConfig`)', 'Environment values; secrets from environment variables', '-']
+        - type: callout
+          tone: tip
+          text: >-
+            Clients return REST Assured `Response` objects, so tests choose what to check — status, body, schema, or a
+            mapped record. A client that asserts "201 Created" internally could never be used for a negative test.
+    practical_implementation:
+      blocks:
+        - type: code
+          language: xml
+          caption: pom.xml
+          code: |
+            <?xml version="1.0" encoding="UTF-8"?>
+            <project xmlns="http://maven.apache.org/POM/4.0.0"
+                     xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+                     xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
+              <modelVersion>4.0.0</modelVersion>
+              <groupId>com.example</groupId>
+              <artifactId>books-api-tests</artifactId>
+              <version>1.0-SNAPSHOT</version>
+
+              <properties>
+                <maven.compiler.release>17</maven.compiler.release>
+                <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
+                <rest-assured.version>7.0.0</rest-assured.version>
+                <aspectj.version>1.9.27</aspectj.version>
+              </properties>
+
+              <dependencyManagement>
+                <dependencies>
+                  <dependency>
+                    <groupId>org.junit</groupId>
+                    <artifactId>junit-bom</artifactId>
+                    <version>6.1.3</version>
+                    <type>pom</type>
+                    <scope>import</scope>
+                  </dependency>
+                  <dependency>
+                    <groupId>io.qameta.allure</groupId>
+                    <artifactId>allure-bom</artifactId>
+                    <version>3.2.0</version>
+                    <type>pom</type>
+                    <scope>import</scope>
+                  </dependency>
+                  <!-- one Jackson version for every Jackson module on the classpath -->
+                  <dependency>
+                    <groupId>com.fasterxml.jackson</groupId>
+                    <artifactId>jackson-bom</artifactId>
+                    <version>2.23.0</version>
+                    <type>pom</type>
+                    <scope>import</scope>
+                  </dependency>
+                </dependencies>
+              </dependencyManagement>
+
+              <dependencies>
+                <dependency>
+                  <groupId>io.rest-assured</groupId>
+                  <artifactId>rest-assured</artifactId>
+                  <version>${rest-assured.version}</version>
+                  <scope>test</scope>
+                </dependency>
+                <dependency>
+                  <groupId>io.rest-assured</groupId>
+                  <artifactId>json-path-gpath</artifactId>
+                  <version>${rest-assured.version}</version>
+                  <scope>test</scope>
+                </dependency>
+                <dependency>
+                  <groupId>io.rest-assured</groupId>
+                  <artifactId>json-schema-validator</artifactId>
+                  <version>${rest-assured.version}</version>
+                  <scope>test</scope>
+                </dependency>
+                <dependency>
+                  <groupId>com.fasterxml.jackson.core</groupId>
+                  <artifactId>jackson-databind</artifactId>
+                  <scope>test</scope>
+                </dependency>
+                <dependency>
+                  <groupId>org.junit.jupiter</groupId>
+                  <artifactId>junit-jupiter</artifactId>
+                  <scope>test</scope>
+                </dependency>
+                <dependency>
+                  <groupId>org.assertj</groupId>
+                  <artifactId>assertj-core</artifactId>
+                  <version>3.27.7</version>
+                  <scope>test</scope>
+                </dependency>
+                <dependency>
+                  <groupId>io.qameta.allure</groupId>
+                  <artifactId>allure-jupiter</artifactId>
+                  <scope>test</scope>
+                </dependency>
+                <dependency>
+                  <groupId>io.qameta.allure</groupId>
+                  <artifactId>allure-rest-assured</artifactId>
+                  <scope>test</scope>
+                </dependency>
+              </dependencies>
+
+              <build>
+                <plugins>
+                  <plugin>
+                    <groupId>org.apache.maven.plugins</groupId>
+                    <artifactId>maven-surefire-plugin</artifactId>
+                    <version>3.6.1</version>
+                    <configuration>
+                      <!-- AspectJ weaves @Step methods so Allure records them -->
+                      <argLine>
+                        -javaagent:"${settings.localRepository}/org/aspectj/aspectjweaver/${aspectj.version}/aspectjweaver-${aspectj.version}.jar"
+                      </argLine>
+                    </configuration>
+                    <dependencies>
+                      <dependency>
+                        <groupId>org.aspectj</groupId>
+                        <artifactId>aspectjweaver</artifactId>
+                        <version>${aspectj.version}</version>
+                      </dependency>
+                    </dependencies>
+                  </plugin>
+                </plugins>
+              </build>
+            </project>
+        - type: callout
+          tone: note
+          text: >-
+            REST Assured 7 can map objects with Jackson 2 (`com.fasterxml.jackson`) or Jackson 3 (`tools.jackson`) —
+            both are optional dependencies, and it uses the one it finds. This framework uses Jackson 2, whose
+            annotations most existing code bases use; with Jackson 3 the annotations stay in `com.fasterxml.jackson.annotation`
+            but the databind package changes to `tools.jackson.databind`.
+        - type: code
+          language: properties
+          caption: src/test/resources/config/local.properties
+          code: |
+            base.url=http://localhost:3412
+            # Practice-API users only. Real passwords come from environment variables, e.g. USER_ADMIN_PASSWORD.
+            user.alice.password=alice-pass
+            user.bob.password=bob-pass
+            user.admin.password=admin-pass
+        - type: code
+          language: java
+          caption: src/test/java/com/example/api/config/ApiConfig.java
+          code: |
+            package com.example.api.config;
+
+            import java.io.IOException;
+            import java.io.InputStream;
+            import java.io.UncheckedIOException;
+            import java.util.Properties;
+
+            /** Settings for -Denv (default local): system property, then environment variable, then file. */
+            public final class ApiConfig {
+
+                private static final String ENV = System.getProperty("env", "local");
+                private static final Properties FILE = load();
+
+                private ApiConfig() {
+                }
+
+                private static Properties load() {
+                    String resource = "/config/" + ENV + ".properties";
+                    Properties properties = new Properties();
+                    try (InputStream in = ApiConfig.class.getResourceAsStream(resource)) {
+                        if (in == null) throw new IllegalStateException("No configuration file " + resource);
+                        properties.load(in);
+                    } catch (IOException e) {
+                        throw new UncheckedIOException(e);
+                    }
+                    return properties;
+                }
+
+                public static String get(String key) {
+                    String value = System.getProperty(key);
+                    if (isBlank(value)) value = System.getenv(key.toUpperCase().replace('.', '_'));
+                    if (isBlank(value)) value = FILE.getProperty(key);
+                    if (isBlank(value)) throw new IllegalStateException("Missing setting '" + key + "' for env " + ENV);
+                    return value;
+                }
+
+                private static boolean isBlank(String value) {
+                    return value == null || value.isBlank();
+                }
+
+                public static String baseUrl() { return get("base.url"); }
+                public static String passwordFor(String user) { return get("user." + user + ".password"); }
+            }
+        - type: code
+          language: java
+          caption: src/test/java/com/example/api/models/Book.java
+          code: |
+            package com.example.api.models;
+
+            import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
+
+            /** A book as the API returns it. Unknown new fields are ignored, so additions do not break tests. */
+            @JsonIgnoreProperties(ignoreUnknown = true)
+            public record Book(int id, String title, String author, int year, boolean available) {}
+        - type: code
+          language: java
+          caption: src/test/java/com/example/api/models/NewBook.java
+          code: |
+            package com.example.api.models;
+
+            import com.fasterxml.jackson.annotation.JsonInclude;
+
+            /** A book as the client sends it. Null fields are left out of the JSON, so tests can omit fields. */
+            @JsonInclude(JsonInclude.Include.NON_NULL)
+            public record NewBook(String title, String author, Integer year, Boolean available) {}
+        - type: code
+          language: java
+          caption: src/test/java/com/example/api/data/BookBuilder.java
+          code: |
+            package com.example.api.data;
+
+            import com.example.api.models.NewBook;
+            import java.util.UUID;
+
+            /** Valid, unique books by default; each test changes only what it is about. */
+            public final class BookBuilder {
+
+                private String title = "Test book " + UUID.randomUUID().toString().substring(0, 8);
+                private String author = "QA Author";
+                private Integer year = 2020;
+                private Boolean available;
+
+                private BookBuilder() {
+                }
+
+                public static BookBuilder aBook() {
+                    return new BookBuilder();
+                }
+
+                public BookBuilder withTitle(String value) { title = value; return this; }
+                public BookBuilder withAuthor(String value) { author = value; return this; }
+                public BookBuilder withYear(Integer value) { year = value; return this; }
+                public BookBuilder withAvailable(Boolean value) { available = value; return this; }
+
+                public NewBook build() {
+                    return new NewBook(title, author, year, available);
+                }
+            }
+        - type: code
+          language: java
+          caption: src/test/java/com/example/api/core/Specs.java
+          code: |
+            package com.example.api.core;
+
+            import static org.hamcrest.Matchers.lessThan;
+
+            import com.example.api.config.ApiConfig;
+            import io.qameta.allure.restassured.AllureRestAssured;
+            import io.restassured.builder.RequestSpecBuilder;
+            import io.restassured.builder.ResponseSpecBuilder;
+            import io.restassured.config.LogConfig;
+            import io.restassured.config.RestAssuredConfig;
+            import io.restassured.http.ContentType;
+            import io.restassured.specification.RequestSpecification;
+            import io.restassured.specification.ResponseSpecification;
+
+            /** Every HTTP setting in one place. Specifications are immutable once built: safe to share. */
+            public final class Specs {
+
+                private static final RequestSpecification BASE = new RequestSpecBuilder()
+                        .setBaseUri(ApiConfig.baseUrl())
+                        .setContentType(ContentType.JSON)
+                        .setAccept(ContentType.JSON)
+                        .setConfig(RestAssuredConfig.config().logConfig(
+                                LogConfig.logConfig().enableLoggingOfRequestAndResponseIfValidationFails()))
+                        .addFilter(new AllureRestAssured())   // every exchange becomes an Allure attachment
+                        .build();
+
+                private Specs() {
+                }
+
+                /** No authentication. */
+                public static RequestSpecification anonymous() {
+                    return BASE;
+                }
+
+                /** Authenticated as the given practice user. */
+                public static RequestSpecification as(String user) {
+                    return new RequestSpecBuilder()
+                            .addRequestSpecification(BASE)
+                            .addHeader("Authorization", "Bearer " + TokenProvider.tokenFor(user))
+                            .build();
+                }
+
+                /** Common checks for JSON responses with the given status. */
+                public static ResponseSpecification json(int status) {
+                    return new ResponseSpecBuilder()
+                            .expectStatusCode(status)
+                            .expectContentType(ContentType.JSON)
+                            .expectResponseTime(lessThan(3000L))
+                            .build();
+                }
+            }
+        - type: code
+          language: java
+          caption: src/test/java/com/example/api/core/TokenProvider.java
+          code: |
+            package com.example.api.core;
+
+            import static io.restassured.RestAssured.given;
+
+            import com.example.api.config.ApiConfig;
+            import java.util.Map;
+            import java.util.concurrent.ConcurrentHashMap;
+
+            /** Logs each user in once per run; safe when tests run in parallel. */
+            public final class TokenProvider {
+
+                private record Credentials(String username, String password) {}
+
+                private static final Map<String, String> TOKENS = new ConcurrentHashMap<>();
+
+                private TokenProvider() {
+                }
+
+                public static String tokenFor(String user) {
+                    return TOKENS.computeIfAbsent(user, TokenProvider::login);
+                }
+
+                private static String login(String user) {
+                    return given(Specs.anonymous())
+                            .body(new Credentials(user, ApiConfig.passwordFor(user)))
+                        .when()
+                            .post("/auth/login")
+                        .then()
+                            .statusCode(200)
+                            .extract().path("token");
+                }
+            }
+        - type: code
+          language: java
+          caption: src/test/java/com/example/api/clients/BooksClient.java
+          code: |
+            package com.example.api.clients;
+
+            import static io.restassured.RestAssured.given;
+
+            import com.example.api.core.Specs;
+            import com.example.api.models.Book;
+            import io.qameta.allure.Step;
+            import io.restassured.response.Response;
+            import io.restassured.specification.RequestSpecification;
+            import java.util.Map;
+
+            /** One method per endpoint. Returns responses: the tests decide what to check. */
+            public class BooksClient {
+
+                private final RequestSpecification spec;
+
+                private BooksClient(RequestSpecification spec) {
+                    this.spec = spec;
+                }
+
+                public static BooksClient anonymous() {
+                    return new BooksClient(Specs.anonymous());
+                }
+
+                public static BooksClient as(String user) {
+                    return new BooksClient(Specs.as(user));
+                }
+
+                @Step("GET /books {0}")
+                public Response list(Map<String, ?> query) {
+                    return given(spec).queryParams(query).get("/books");
+                }
+
+                @Step("GET /books/{0}")
+                public Response get(int id) {
+                    return given(spec).pathParam("id", id).get("/books/{id}");
+                }
+
+                @Step("POST /books")
+                public Response create(Object body) {
+                    return given(spec).body(body).post("/books");
+                }
+
+                @Step("PUT /books/{0}")
+                public Response update(int id, Object body) {
+                    return given(spec).pathParam("id", id).body(body).put("/books/{id}");
+                }
+
+                @Step("DELETE /books/{0}")
+                public Response delete(int id) {
+                    return given(spec).pathParam("id", id).delete("/books/{id}");
+                }
+
+                /** Convenience for setup: create a book and return it, failing fast if that does not work. */
+                public Book createdBook(Object body) {
+                    return create(body).then().spec(Specs.json(201)).extract().as(Book.class);
+                }
+            }
+        - type: code
+          language: java
+          caption: src/test/java/com/example/api/tests/BooksReadTest.java
+          code: |
+            package com.example.api.tests;
+
+            import static io.restassured.module.jsv.JsonSchemaValidator.matchesJsonSchemaInClasspath;
+            import static org.assertj.core.api.Assertions.assertThat;
+            import static org.hamcrest.Matchers.equalTo;
+            import static org.hamcrest.Matchers.hasSize;
+
+            import com.example.api.clients.BooksClient;
+            import com.example.api.core.Specs;
+            import com.example.api.models.Book;
+            import io.qameta.allure.Feature;
+            import java.util.Map;
+            import org.junit.jupiter.api.Test;
+
+            @Feature("Read books")
+            class BooksReadTest {
+
+                private final BooksClient books = BooksClient.anonymous();
+
+                @Test
+                void aSeedBookMatchesTheSchemaAndTheExpectedRecord() {
+                    Book book = books.get(1)
+                            .then().spec(Specs.json(200))
+                            .body(matchesJsonSchemaInClasspath("schemas/book.json"))
+                            .extract().as(Book.class);
+
+                    assertThat(book).isEqualTo(new Book(1, "Clean Code", "Robert C. Martin", 2008, true));
+                }
+
+                @Test
+                void listIsPagedWithLimitAndOffset() {
+                    books.list(Map.of("limit", 1, "offset", 1))
+                            .then().spec(Specs.json(200))
+                            .body("items", hasSize(1))
+                            .body("limit", equalTo(1))
+                            .body("offset", equalTo(1));
+                }
+
+                @Test
+                void unknownBookIs404WithAnError() {
+                    books.get(999_999)
+                            .then().spec(Specs.json(404))
+                            .body("error", equalTo("Book not found"));
+                }
+            }
+        - type: code
+          language: json
+          caption: src/test/resources/schemas/book.json
+          code: |
+            {
+              "$schema": "http://json-schema.org/draft-04/schema#",
+              "title": "Book",
+              "type": "object",
+              "required": ["id", "title", "author", "year", "available"],
+              "additionalProperties": false,
+              "properties": {
+                "id": { "type": "integer", "minimum": 1 },
+                "title": { "type": "string", "minLength": 1, "maxLength": 200 },
+                "author": { "type": "string", "minLength": 1, "maxLength": 100 },
+                "year": { "type": "integer", "minimum": 1450 },
+                "available": { "type": "boolean" }
+              }
+            }
+        - type: list
+          items:
+            - '`"additionalProperties": false` makes the schema fail if an internal field such as `ownerId` ever leaks into the response — a real security check, not just a shape check.'
+            - 'The tests contain no URLs, no headers and no JSON strings; they read like the API''s specification.'
+            - 'The AssertJ check compares the whole mapped record at once — five fields in one readable assertion.'
+    common_mistakes:
+      blocks:
+        - type: list
+          items:
+            - '**Assertions inside clients.** They make negative tests impossible; return the `Response`.'
+            - '**Building JSON with string concatenation.** Quotes and escaping break; send records or maps and let Jackson serialise them.'
+            - '**Strict models that fail on new fields.** Without `@JsonIgnoreProperties(ignoreUnknown = true)` a harmless new field in the API breaks every mapped test. Use the schema to decide deliberately which additions are allowed.'
+            - '**Logging every request in full.** Logs become unreadable; log on validation failure and keep full exchanges in the report.'
+            - '**A static `RestAssured.baseURI` set in some test class.** It is global state; specifications are explicit and safe in parallel.'
+    exercises_beginner:
+      blocks:
+        - type: exercise
+          prompt: Add a `BooksClient.byAuthor(String author)` method and a test that `alice` searching for "fowler" gets exactly one book, "Refactoring".
+          solution: |
+            ```java
+            // BooksClient
+            @Step("GET /books?author={0}")
+            public Response byAuthor(String author) {
+                return list(Map.of("author", author));
+            }
+
+            // test
+            @Test
+            void searchByAuthor() {
+                books.byAuthor("fowler")
+                        .then().spec(Specs.json(200))
+                        .body("items.title", contains("Refactoring"));
+            }
+            ```
+            (Import `org.hamcrest.Matchers.contains`.)
+        - type: exercise
+          prompt: Why does `NewBook` use `Integer` and `Boolean` instead of `int` and `boolean`?
+          solution: Wrapper types can be `null`, and with `@JsonInclude(NON_NULL)` a null field is left out of the JSON. That lets the builder create "missing year" or "no available flag" requests; a primitive `int` would always send 0.
+    interview_questions:
+      blocks:
+        - type: qa
+          items:
+            - q: How is your API automation framework structured?
+              a: >-
+                In layers: configuration per environment; shared request and response specifications with logging on
+                failure and the Allure filter; a thread-safe token provider; one client class per resource returning
+                responses; records for payloads mapped by Jackson; builders for unique test data; JSON schemas for
+                contracts; and tests that only express behaviour. JUnit runs it in parallel and CI publishes Allure.
+            - q: Why return Response from client methods instead of the mapped object?
+              a: >-
+                Because tests need to check different things — a 201 with a body in the happy path, a 400 with error
+                details or a 403 in negative tests. A helper such as `createdBook` can map and fail fast for setup, but
+                the basic methods stay neutral.
+    topic_assessment:
+      blocks:
+        - type: qa
+          items:
+            - q: Which layer adds the Authorization header?
+              a: 'The specifications (`Specs.as(user)`), using a token from `TokenProvider`.'
+            - q: What does `@JsonIgnoreProperties(ignoreUnknown = true)` change?
+              a: Jackson ignores fields in the JSON that the record does not declare, instead of failing the mapping.
+  intermediate:
+    internals:
+      blocks:
+        - type: heading
+          text: What happens in one authenticated request
+        - type: steps
+          items:
+            - title: The test asks for a client
+              text: '`BooksClient.as("alice")` calls `Specs.as("alice")`, which asks `TokenProvider` for a token.'
+            - title: Token provider
+              text: '`ConcurrentHashMap.computeIfAbsent` logs alice in only if no token is cached, even when several threads ask at once.'
+            - title: Specification merge
+              text: '`addRequestSpecification(BASE)` copies base URI, content type, logging config and the Allure filter, and the auth header is added on top.'
+            - title: The call
+              text: 'REST Assured serialises the record with Jackson, sends it, and the Allure filter records request and response as an attachment on the current test or step.'
+            - title: The checks
+              text: 'The test applies `Specs.json(201)` and its own checks. If any fails, REST Assured prints the request and response because of `enableLoggingOfRequestAndResponseIfValidationFails`.'
+    practical_implementation:
+      blocks:
+        - type: code
+          language: java
+          caption: src/test/java/com/example/api/tests/BooksWriteTest.java
+          code: |
+            package com.example.api.tests;
+
+            import static com.example.api.data.BookBuilder.aBook;
+            import static io.restassured.module.jsv.JsonSchemaValidator.matchesJsonSchemaInClasspath;
+            import static org.hamcrest.Matchers.equalTo;
+            import static org.hamcrest.Matchers.hasItem;
+            import static org.hamcrest.Matchers.matchesPattern;
+
+            import com.example.api.clients.BooksClient;
+            import com.example.api.core.Specs;
+            import com.example.api.models.Book;
+            import com.example.api.models.NewBook;
+            import io.qameta.allure.Feature;
+            import java.time.Year;
+            import java.util.Map;
+            import java.util.stream.Stream;
+            import org.junit.jupiter.api.Test;
+            import org.junit.jupiter.params.ParameterizedTest;
+            import org.junit.jupiter.params.provider.Arguments;
+            import org.junit.jupiter.params.provider.MethodSource;
+
+            @Feature("Write books")
+            class BooksWriteTest {
+
+                private final BooksClient alice = BooksClient.as("alice");
+                private final BooksClient bob = BooksClient.as("bob");
+                private final BooksClient admin = BooksClient.as("admin");
+
+                @Test
+                void createdBookCanBeReadBack() {
+                    NewBook request = aBook().withTitle("Testing Java Microservices").build();
+
+                    int id = alice.create(request)
+                            .then().spec(Specs.json(201))
+                            .header("Location", matchesPattern("/books/\\d+"))
+                            .body(matchesJsonSchemaInClasspath("schemas/book.json"))
+                            .body("available", equalTo(true))   // default when not sent
+                            .extract().path("id");
+
+                    alice.get(id).then().spec(Specs.json(200)).body("title", equalTo("Testing Java Microservices"));
+                }
+
+                @Test
+                void ownersCanUpdateTheirBooksButOthersCannot() {
+                    Book book = alice.createdBook(aBook().build());
+                    NewBook change = aBook().withTitle("Changed").withAvailable(false).build();
+
+                    bob.update(book.id(), change).then().spec(Specs.json(403));
+                    alice.update(book.id(), change).then().spec(Specs.json(200))
+                            .body("title", equalTo("Changed"))
+                            .body("available", equalTo(false));
+                }
+
+                @Test
+                void onlyAdminsCanDelete() {
+                    Book book = alice.createdBook(aBook().build());
+
+                    alice.delete(book.id()).then().spec(Specs.json(403));
+                    admin.delete(book.id()).then().statusCode(204);
+                    alice.get(book.id()).then().spec(Specs.json(404));
+                }
+
+                static Stream<Arguments> invalidBooks() {
+                    // The API accepts years up to the current one, so the message is computed, not hard-coded.
+                    String yearRule = "year must be an integer from 1450 to " + Year.now().getValue();
+                    return Stream.of(
+                            Arguments.of("blank title", aBook().withTitle(" ").build(),
+                                    "title must be a string of 1 to 200 characters"),
+                            Arguments.of("missing year", aBook().withYear(null).build(),
+                                    yearRule),
+                            Arguments.of("year before printing", aBook().withYear(1449).build(),
+                                    yearRule),
+                            Arguments.of("unknown field", Map.of("title", "T", "author", "A", "year", 2000, "isbn", "1"),
+                                    "unknown field: isbn"));
+                }
+
+                @ParameterizedTest(name = "{0}")
+                @MethodSource("invalidBooks")
+                void invalidBooksAreRejectedWithDetails(String description, Object body, String expectedDetail) {
+                    alice.create(body)
+                            .then().spec(Specs.json(400))
+                            .body("error", equalTo("Validation failed"))
+                            .body("details", hasItem(expectedDetail));
+                }
+            }
+        - type: code
+          language: java
+          caption: src/test/java/com/example/api/tests/AuthTest.java
+          code: |
+            package com.example.api.tests;
+
+            import static com.example.api.data.BookBuilder.aBook;
+            import static io.restassured.RestAssured.given;
+            import static org.hamcrest.Matchers.equalTo;
+
+            import com.example.api.clients.BooksClient;
+            import com.example.api.core.Specs;
+            import com.example.api.core.TokenProvider;
+            import io.qameta.allure.Feature;
+            import java.util.Map;
+            import org.junit.jupiter.api.Test;
+
+            @Feature("Authentication")
+            class AuthTest {
+
+                @Test
+                void writingWithoutATokenIs401() {
+                    BooksClient.anonymous().create(aBook().build())
+                            .then().spec(Specs.json(401))
+                            .header("WWW-Authenticate", "Bearer");
+                }
+
+                @Test
+                void aTamperedTokenIsRejected() {
+                    String token = TokenProvider.tokenFor("alice");
+                    String tampered = token.substring(0, token.length() - 2) + "xx";
+
+                    given(Specs.anonymous())
+                            .header("Authorization", "Bearer " + tampered)
+                            .body(aBook().build())
+                        .when()
+                            .post("/books")
+                        .then()
+                            .spec(Specs.json(401));
+                }
+
+                @Test
+                void wrongPasswordIs401() {
+                    given(Specs.anonymous())
+                            .body(Map.of("username", "alice", "password", "nope"))
+                        .when()
+                            .post("/auth/login")
+                        .then()
+                            .spec(Specs.json(401))
+                            .body("error", equalTo("Invalid username or password"));
+                }
+            }
+        - type: code
+          language: properties
+          caption: src/test/resources/allure.properties
+          code: |
+            allure.results.directory=target/allure-results
+        - type: code
+          language: text
+          caption: Output of mvn test (shortened)
+          code: |
+            [INFO] Running com.example.api.tests.BooksReadTest
+            [INFO] Running com.example.api.tests.AuthTest
+            [INFO] Running com.example.api.tests.BooksWriteTest
+            [INFO] Tests run: 3, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 3.526 s -- in com.example.api.tests.AuthTest
+            [INFO] Tests run: 3, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 4.051 s -- in com.example.api.tests.BooksReadTest
+            [INFO] Tests run: 7, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 4.343 s -- in com.example.api.tests.BooksWriteTest
+            [INFO] Tests run: 13, Failures: 0, Errors: 0, Skipped: 0
+            [INFO] BUILD SUCCESS
+        - type: list
+          items:
+            - 'All three classes started before any finished: they ran in parallel, as configured in `junit-platform.properties` (advanced level).'
+            - '`target/allure-results` holds one result per test plus one attachment per HTTP exchange recorded by the `AllureRestAssured` filter.'
+            - 'REST Assured logs through SLF4J; without a logging back end such as Logback on the classpath it prints a three-line "No SLF4J providers were found" warning, which is harmless.'
+        - type: callout
+          tone: warning
+          text: >-
+            The year rule's message contains the current year, because the practice API allows years up to the current
+            one. A hard-coded "…to 2026" would pass all December and fail on 1 January. Compute such values
+            (`Year.now()`) or match them with a pattern. This still assumes the test machine and the server agree on
+            the date.
+    scenarios:
+      blocks:
+        - type: paragraph
+          text: >-
+            **The leaked field.** A back-end refactoring started returning `ownerId` in every book. No functional test
+            failed — the values were all still right — but `matchesJsonSchemaInClasspath("schemas/book.json")` with
+            `additionalProperties: false` failed in every read test within minutes of the deployment. Schema checks
+            catch what value checks never look at.
+        - type: paragraph
+          text: >-
+            **One login per run instead of per test.** The first framework version logged in inside every test: 400
+            extra requests per run and a login rate limit hit in CI. The token cache cut it to three logins (one per
+            user) and made the suite noticeably faster.
+    common_mistakes:
+      blocks:
+        - type: list
+          items:
+            - '**A plain `HashMap` for the token cache.** In parallel runs two threads can corrupt it or log in twice; `ConcurrentHashMap.computeIfAbsent` is atomic.'
+            - '**Caching tokens forever.** Fine for a run shorter than the token lifetime (an hour here); longer runs need expiry handling (advanced level).'
+            - '**Expected values that depend on the date, time or data order.** Make them patterns or compute them.'
+            - '**Testing only the status code.** Check the body, the headers that matter (Location, WWW-Authenticate) and the side effect (read the resource back).'
+    exercises_intermediate:
+      blocks:
+        - type: exercise
+          prompt: 'Add a test that `bob` cannot update a book `alice` created, and that the book is unchanged afterwards.'
+          solution: |
+            ```java
+            @Test
+            void forbiddenUpdateChangesNothing() {
+                Book book = alice.createdBook(aBook().withTitle("Original").build());
+
+                bob.update(book.id(), aBook().withTitle("Hacked").build()).then().spec(Specs.json(403));
+
+                alice.get(book.id()).then().spec(Specs.json(200)).body("title", equalTo("Original"));
+            }
+            ```
+        - type: exercise
+          prompt: Add a schema `book-list.json` for `GET /books` that reuses the book schema for each item, and a test that applies it.
+          solution: |
+            ```json
+            {
+              "$schema": "http://json-schema.org/draft-04/schema#",
+              "type": "object",
+              "required": ["items", "total", "limit", "offset"],
+              "properties": {
+                "items": { "type": "array", "items": { "$ref": "book.json" } },
+                "total": { "type": "integer", "minimum": 0 },
+                "limit": { "type": "integer" },
+                "offset": { "type": "integer" }
+              }
+            }
+            ```
+            ```java
+            books.list(Map.of()).then().spec(Specs.json(200))
+                    .body(matchesJsonSchemaInClasspath("schemas/book-list.json"));
+            ```
+            Relative `$ref` resolution depends on how the validator loads the file; if it cannot resolve `book.json`, inline the book schema under `definitions` and use `"$ref": "#/definitions/book"`.
+    interview_questions:
+      blocks:
+        - type: qa
+          items:
+            - q: How do you handle authentication in an API framework?
+              a: >-
+                A token provider logs each user in once and caches the token in a thread-safe map; a request
+                specification per user adds the header. Credentials come from configuration, with real secrets only in
+                environment variables. Negative auth tests build requests by hand — no token, a tampered token, a wrong
+                password — so the happy-path helpers stay simple.
+            - q: Why validate against a JSON schema if you already check values?
+              a: >-
+                Value checks look at the fields a test cares about. A schema checks the whole contract — types, required
+                fields and, with `additionalProperties: false`, fields that should not be there — on every response,
+                catching leaks and breaking changes early.
+  advanced:
+    internals:
+      blocks:
+        - type: heading
+          text: Independence makes parallel runs free
+        - type: paragraph
+          text: >-
+            Notice what the tests do **not** do: they never call `/reset` and never assert the total number of books.
+            Every test that writes creates its own book with a unique title and only touches that book; read tests only
+            use seed data nobody changes. Because no test depends on global state, JUnit can run the classes at the same
+            time:
+        - type: code
+          language: properties
+          caption: src/test/resources/junit-platform.properties
+          code: |
+            junit.jupiter.execution.parallel.enabled = true
+            junit.jupiter.execution.parallel.mode.default = same_thread
+            junit.jupiter.execution.parallel.mode.classes.default = concurrent
+        - type: table
+          caption: Growing the framework
+          headers: [Need, Change]
+          rows:
+            - ['Token expiry during long runs', 'Store the token with its expiry (`expiresIn`) and refresh shortly before it runs out, or retry once on 401 with a fresh token']
+            - ['Several services', 'One client per resource and one base specification per service (`Specs.orders()`, `Specs.books()`), each with its own `base.url` key']
+            - ['Contract changes', 'Version schemas next to the tests (`schemas/v2/book.json`); review schema diffs like code']
+            - ['Clean-up', 'Delete what a test created in `@AfterEach`, or let the test environment expire test data by a naming convention such as the "Test book" prefix']
+            - ['Many environments', '`-Denv=staging` with `config/staging.properties`, secrets only from CI']
+    practical_implementation:
+      blocks:
+        - type: heading
+          text: Continuous integration
+        - type: code
+          language: yaml
+          caption: .github/workflows/api-tests.yml
+          code: |
+            name: api-tests
+
+            on:
+              pull_request:
+              push:
+                branches: [main]
+
+            jobs:
+              api-tests:
+                runs-on: ubuntu-latest
+                timeout-minutes: 20
+                steps:
+                  - uses: actions/checkout@v7
+
+                  - uses: actions/setup-java@v6
+                    with:
+                      distribution: temurin
+                      java-version: '21'
+                      cache: maven
+
+                  - uses: actions/setup-node@v7
+                    with:
+                      node-version: '24'
+
+                  # In a real project this step is a deployed test environment instead.
+                  - name: Start the practice API
+                    run: |
+                      PORT=3412 node practice-api.mjs &
+                      for i in $(seq 1 30); do curl -sf http://localhost:3412/health > /dev/null && break; sleep 1; done
+
+                  - name: Run API tests
+                    run: mvn -B test
+                    env:
+                      BASE_URL: http://localhost:3412
+                      USER_ADMIN_PASSWORD: ${{ secrets.USER_ADMIN_PASSWORD }}
+
+                  - name: Build the Allure report
+                    if: always()
+                    run: npx --yes allure@3.33.0 generate --clean target/allure-results
+
+                  - uses: actions/upload-artifact@v7
+                    if: always()
+                    with:
+                      name: api-test-results
+                      path: |
+                        allure-report/
+                        target/surefire-reports/
+        - type: list
+          items:
+            - '`BASE_URL` overrides `base.url` through `ApiConfig.get` (key upper-cased, dots to underscores).'
+            - 'If the `USER_ADMIN_PASSWORD` secret does not exist, the variable is empty; `ApiConfig.get` treats blank values as missing and falls back to the file, which suits the practice API.'
+            - 'Copy `practice-api.mjs` (from the API testing fundamentals lesson) into the repository root for this workflow.'
+        - type: callout
+          tone: warning
+          text: >-
+            Allure attaches every request and response — including `Authorization` headers and login bodies. That is
+            fine for practice users; for real environments, mask secrets in the filter or keep reports private.
+    scenarios:
+      blocks:
+        - type: paragraph
+          text: >-
+            **A reset that broke a parallel suite.** A team's first framework called `POST /reset` in `@BeforeEach`,
+            as single-class examples often do (the REST Assured lesson does too). With parallel classes switched on, one class's reset deleted
+            books another class had just created, and tests failed with random 404s. Removing the resets and making each
+            test own its data fixed it — and the suite no longer needed exclusive use of the environment.
+        - type: paragraph
+          text: >-
+            **Same tests, three environments.** The team added `config/staging.properties` and a scheduled workflow with
+            `-Denv=staging`. Because tests create their own uniquely named data, they could run against a shared staging
+            environment without disturbing manual testers, and a nightly job deleted leftover "Test book" records.
+    common_mistakes:
+      blocks:
+        - type: list
+          items:
+            - '**Global resets or shared fixtures in a shared environment.** They make tests interfere with each other and with people.'
+            - '**Assertions on counts or ordering of shared collections.** Assert on the records your test created.'
+            - '**Reports with production secrets.** Mask headers or keep reports internal.'
+            - '**Pipelines that skip reports on failure.** Use `if: always()`.'
+    exercises_advanced:
+      blocks:
+        - type: exercise
+          prompt: Change `TokenProvider` to refresh a token one minute before it expires, using the `expiresIn` field of the login response.
+          solution: |
+            ```java
+            private record Token(String value, Instant expiresAt) {}
+            private static final Map<String, Token> TOKENS = new ConcurrentHashMap<>();
+
+            public static String tokenFor(String user) {
+                return TOKENS.compute(user, (name, current) ->
+                        current != null && Instant.now().isBefore(current.expiresAt().minusSeconds(60))
+                                ? current
+                                : login(name)).value();
+            }
+
+            private static Token login(String user) {
+                JsonPath body = given(Specs.anonymous())
+                        .body(new Credentials(user, ApiConfig.passwordFor(user)))
+                        .post("/auth/login").then().statusCode(200).extract().jsonPath();
+                return new Token(body.getString("token"), Instant.now().plusSeconds(body.getLong("expiresIn")));
+            }
+            ```
+            `compute` holds the map entry's lock, so two threads cannot both refresh the same user.
+        - type: exercise
+          prompt: Add clean-up so every book a test creates is deleted after the test, even when the test fails.
+          solution: 'Give `BooksClient` (or a small JUnit extension) a list of created ids: record the id in `createdBook` and in tests that create directly, and in `@AfterEach` delete each id with the admin client, ignoring 404 for books the test already deleted. Keep clean-up best-effort — a failed clean-up should be logged, not fail the test.'
+    interview_questions:
+      blocks:
+        - type: qa
+          items:
+            - q: How do you make API tests safe to run in parallel?
+              a: >-
+                Each test creates and touches only its own uniquely named data; read tests use stable seed data; no global
+                resets; no assertions on shared counts; immutable specifications instead of static RestAssured settings;
+                and thread-safe caches for tokens. Then JUnit or TestNG parallelism is just configuration.
+            - q: What would you add to this framework for a microservices system?
+              a: >-
+                A base specification and client set per service, configuration keys per service URL, schema files per API
+                version, contract tests between consumers and providers, service virtualisation for third parties, and
+                tagging so each service's pipeline runs its own tests plus a small cross-service smoke suite.

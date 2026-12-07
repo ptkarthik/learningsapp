@@ -1,0 +1,745 @@
+slug: java-strings-and-text
+title: Java Strings and Text for Testers
+summary: Work with text the way test code needs to — the String API, comparing strings correctly, StringBuilder, formatting, text blocks and regular expressions — with QA examples such as parsing log lines, validating emails and order IDs, and masking card numbers.
+baseDifficulty: beginner
+estMinutes: 55
+technologies: [java]
+techVersionNote: Run on JDK 21.0.3 with Maven 3.9.9 and JUnit 6.1.3 (release 21). Text blocks need Java 15+, String.formatted Java 15+, isBlank/strip/repeat Java 11+.
+provenance:
+  authorKind: ai
+  model: claude-opus-5-5
+  promptVersion: java-core-1
+prerequisites:
+  - { slug: java-syntax-and-control-flow, strength: required }
+objectives:
+  beginner:
+    - Explain why Strings are immutable and compare them correctly with equals, not ==.
+    - Use the everyday String methods to search, cut, split, trim and change text.
+    - Build text with concatenation, StringBuilder, String.format and text blocks.
+    - Validate simple formats such as emails and order IDs with matches and a regular expression.
+  intermediate:
+    - Use Pattern and Matcher with groups and named groups to parse log lines and messages.
+    - Explain the string pool, interning and why == sometimes appears to work.
+    - Avoid split, Unicode and whitespace traps that make text assertions flaky.
+    - Write readable failure messages and normalise text before comparing it.
+references:
+  - url: https://docs.oracle.com/en/java/javase/21/docs/api/java.base/java/lang/String.html
+    title: java.lang.String (Java 21 API)
+    publisher: Oracle
+    isOfficial: true
+  - url: https://docs.oracle.com/en/java/javase/21/docs/api/java.base/java/util/regex/Pattern.html
+    title: java.util.regex.Pattern (Java 21 API)
+    publisher: Oracle
+    isOfficial: true
+  - url: https://docs.oracle.com/en/java/javase/21/text-blocks/index.html
+    title: Programmer's Guide to Text Blocks
+    publisher: Oracle
+    isOfficial: true
+  - url: https://docs.oracle.com/en/java/javase/21/docs/api/java.base/java/util/Formatter.html
+    title: java.util.Formatter — format string syntax (Java 21 API)
+    publisher: Oracle
+    isOfficial: true
+  - url: https://dev.java/learn/regex/
+    title: Regular Expressions
+    publisher: Oracle (dev.java)
+    isOfficial: true
+
+levels:
+  beginner:
+    what_is:
+      blocks:
+        - type: paragraph
+          text: >-
+            A **String** is an object that holds a sequence of characters — a page title, a JSON body, a log line, an
+            error message. `String` is a class in `java.lang`, so it is always available. Java Strings are
+            **immutable**: once created, a String never changes. Methods such as `toUpperCase()` or `replace()` return a
+            **new** String and leave the original untouched.
+        - type: code
+          language: java
+          caption: Strings in a typical UI test
+          code: |
+            String title = driver.getTitle();                       // "Checkout – Example Shop"
+            assertTrue(title.startsWith("Checkout"));
+            String total = totalLabel.getText().trim();             // " €42.50 " -> "€42.50"
+            assertEquals("€42.50", total);
+    why_exists:
+      blocks:
+        - type: paragraph
+          text: >-
+            Almost every check in test automation ends up comparing text: titles, labels, messages, response bodies,
+            file contents, logs. Many flaky or wrong tests come from text handling — comparing with `==`, forgetting
+            trailing spaces, splitting a CSV line wrongly or writing a regular expression that matches too much. Solid
+            String skills make assertions both strict and stable.
+    analogy:
+      blocks:
+        - type: paragraph
+          text: >-
+            A String is like a printed label: you cannot change the letters on it, you can only print a new label. A
+            **StringBuilder** is a whiteboard — you keep writing, erasing and adding, and when you are done you print the
+            final label with `toString()`.
+    simple_explanation:
+      blocks:
+        - type: heading
+          text: Comparing strings
+        - type: list
+          items:
+            - '`a.equals(b)` compares the **characters** — this is what you almost always want.'
+            - '`a == b` compares **references**: whether both variables point to the very same object. Two Strings with the same text can be different objects.'
+            - '`a.equalsIgnoreCase(b)` ignores upper/lower case; `a.compareTo(b)` gives the alphabetical order (negative, zero or positive).'
+            - 'Call `equals` on the value you know is not null: `"admin".equals(role)` is safe even when `role` is null.'
+        - type: table
+          caption: The String methods testers use most
+          headers: [Method, Example, Result]
+          rows:
+            - ['`length()`', '`"Login".length()`', '`5`']
+            - ['`contains`, `startsWith`, `endsWith`', '`"Order 42 shipped".contains("42")`', '`true`']
+            - ['`indexOf`', '`"user@test.com".indexOf("@")`', '`4` (or `-1` if absent)']
+            - ['`substring(begin, end)`', '`"ORD-123456".substring(4)`', '`"123456"` — end index is exclusive']
+            - ['`trim()` / `strip()`', '`"  ok \n".strip()`', '`"ok"`']
+            - ['`isEmpty()` / `isBlank()`', '`"   ".isBlank()`', '`true` (isEmpty would be false)']
+            - ['`toUpperCase()`, `toLowerCase()`', '`"Chrome".toLowerCase()`', '`"chrome"`']
+            - ['`replace(a, b)`', '`"1,234.50".replace(",", "")`', '`"1234.50"`']
+            - ['`split(regex)`', '`"a,b,c".split(",")`', 'array `["a", "b", "c"]`']
+            - ['`String.join`', '`String.join(", ", list)`', '`"a, b, c"`']
+            - ['`repeat(n)`', '`"-".repeat(5)`', '`"-----"`']
+            - ['`charAt(i)`', '`"QA".charAt(1)`', '`''A''`']
+        - type: heading
+          text: Building text
+        - type: list
+          items:
+            - '`+` joins Strings and turns other values into text: `"Tests: " + 12` → `"Tests: 12"`.'
+            - '`String.format("%s took %d ms", name, ms)` or `"%s took %d ms".formatted(name, ms)` fill placeholders: `%s` text, `%d` whole number, `%.2f` decimal with two places, `%n` new line.'
+            - '`StringBuilder` builds text in many steps (for example in a loop) without creating a new String each time.'
+            - 'A **text block** — three double quotes, a new line, then the text — keeps multi-line JSON or SQL readable without `\n` and escaped quotes.'
+        - type: heading
+          text: Regular expressions in one minute
+        - type: table
+          headers: [Pattern, Matches]
+          rows:
+            - ['`\d`', 'One digit; `\d{6}` exactly six digits']
+            - ['`[A-Z]`', 'One upper-case letter; `[A-Za-z0-9._%+-]` one of the listed characters']
+            - ['`+`, `*`, `?`', 'One or more, zero or more, zero or one of the previous item']
+            - ['`^` and `$`', 'Start and end of the text']
+            - ['`(...)`', 'A group you can read back later']
+            - ['`\s`', 'Whitespace (space, tab, new line)']
+        - type: callout
+          tone: warning
+          text: >-
+            In Java source code a backslash must be doubled inside a normal string literal: the regex `\d+` is written
+            `"\\d+"`. `String.matches` checks the **whole** string, as if the pattern had `^` and `$`.
+    practical_implementation:
+      blocks:
+        - type: code
+          language: xml
+          caption: pom.xml
+          code: |
+            <?xml version="1.0" encoding="UTF-8"?>
+            <project xmlns="http://maven.apache.org/POM/4.0.0"
+                     xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+                     xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
+              <modelVersion>4.0.0</modelVersion>
+              <groupId>com.example</groupId>
+              <artifactId>java-strings</artifactId>
+              <version>1.0-SNAPSHOT</version>
+
+              <properties>
+                <maven.compiler.release>21</maven.compiler.release>
+                <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
+              </properties>
+
+              <dependencies>
+                <dependency>
+                  <groupId>org.junit.jupiter</groupId>
+                  <artifactId>junit-jupiter</artifactId>
+                  <version>6.1.3</version>
+                  <scope>test</scope>
+                </dependency>
+              </dependencies>
+
+              <build>
+                <plugins>
+                  <plugin>
+                    <groupId>org.apache.maven.plugins</groupId>
+                    <artifactId>maven-compiler-plugin</artifactId>
+                    <version>3.16.0</version>
+                  </plugin>
+                  <plugin>
+                    <groupId>org.apache.maven.plugins</groupId>
+                    <artifactId>maven-surefire-plugin</artifactId>
+                    <version>3.6.1</version>
+                  </plugin>
+                </plugins>
+              </build>
+            </project>
+        - type: code
+          language: java
+          caption: src/main/java/com/example/text/Validators.java
+          code: |
+            package com.example.text;
+
+            public class Validators {
+
+                // Deliberately simple: one "@", something before it, a dot in the domain, no spaces.
+                private static final String EMAIL = "[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(\\.[A-Za-z0-9-]+)*\\.[A-Za-z]{2,}";
+                private static final String ORDER_ID = "ORD-\\d{6}";
+
+                public static boolean isValidEmail(String email) {
+                    return email != null && email.matches(EMAIL);
+                }
+
+                public static boolean isValidOrderId(String id) {
+                    return id != null && id.matches(ORDER_ID);
+                }
+
+                /** "4111 1111 1111 1234" -> "************1234" (only the last four digits stay visible). */
+                public static String maskCardNumber(String cardNumber) {
+                    String digits = cardNumber.replaceAll("\\D", "");   // \D = any non-digit
+                    if (digits.length() < 4) {
+                        throw new IllegalArgumentException("card number too short");
+                    }
+                    String lastFour = digits.substring(digits.length() - 4);
+                    return "*".repeat(digits.length() - 4) + lastFour;
+                }
+
+                /** "  Checkout   –  Example Shop " -> "Checkout – Example Shop" */
+                public static String normaliseSpaces(String text) {
+                    return text.strip().replaceAll("\\s+", " ");
+                }
+            }
+        - type: code
+          language: java
+          caption: src/test/java/com/example/text/ValidatorsTest.java
+          code: |
+            package com.example.text;
+
+            import static org.junit.jupiter.api.Assertions.assertEquals;
+            import static org.junit.jupiter.api.Assertions.assertFalse;
+            import static org.junit.jupiter.api.Assertions.assertTrue;
+
+            import org.junit.jupiter.params.ParameterizedTest;
+            import org.junit.jupiter.params.provider.ValueSource;
+            import org.junit.jupiter.api.Test;
+
+            class ValidatorsTest {
+
+                @ParameterizedTest
+                @ValueSource(strings = {"alice@example.com", "qa.lead+tests@shop.co.uk", "x_1@test-env.io"})
+                void acceptsValidEmails(String email) {
+                    assertTrue(Validators.isValidEmail(email), email);
+                }
+
+                @ParameterizedTest
+                @ValueSource(strings = {"", "alice", "alice@", "@example.com", "alice@example", "al ice@example.com", "alice@@example.com"})
+                void rejectsInvalidEmails(String email) {
+                    assertFalse(Validators.isValidEmail(email), email);
+                }
+
+                @Test
+                void orderIdsAreORDDashSixDigits() {
+                    assertTrue(Validators.isValidOrderId("ORD-123456"));
+                    assertFalse(Validators.isValidOrderId("ORD-12345"));    // too short
+                    assertFalse(Validators.isValidOrderId("ord-123456"));   // case matters
+                    assertFalse(Validators.isValidOrderId("ORD-123456 "));  // matches() checks the whole string
+                    assertFalse(Validators.isValidOrderId(null));
+                }
+
+                @Test
+                void masksAllButTheLastFourDigits() {
+                    assertEquals("************1234", Validators.maskCardNumber("4111 1111 1111 1234"));
+                    assertEquals("************1234", Validators.maskCardNumber("4111-1111-1111-1234"));
+                }
+
+                @Test
+                void normalisesWhitespaceBeforeComparing() {
+                    assertEquals("Checkout – Example Shop", Validators.normaliseSpaces("  Checkout   –  Example Shop \n"));
+                }
+            }
+        - type: paragraph
+          text: >-
+            The learning tests below show the String behaviour from this lesson. Every assertion passed on JDK 21.
+        - type: code
+          language: java
+          caption: src/test/java/com/example/text/StringBasicsLearningTest.java
+          code: |
+            package com.example.text;
+
+            import static org.junit.jupiter.api.Assertions.assertArrayEquals;
+            import static org.junit.jupiter.api.Assertions.assertEquals;
+            import static org.junit.jupiter.api.Assertions.assertFalse;
+            import static org.junit.jupiter.api.Assertions.assertNotSame;
+            import static org.junit.jupiter.api.Assertions.assertTrue;
+
+            import java.util.List;
+            import java.util.Locale;
+            import org.junit.jupiter.api.Test;
+
+            class StringBasicsLearningTest {
+
+                @Test
+                void equalsComparesTextButDoubleEqualsComparesObjects() {
+                    String typed = new String("admin");   // forces a new object, like text read from a page or file
+                    assertTrue("admin".equals(typed));
+                    assertFalse("admin" == typed);
+                    assertNotSame("admin", typed);
+                    assertTrue("ADMIN".equalsIgnoreCase(typed));
+
+                    String role = null;
+                    assertFalse("admin".equals(role));   // no NullPointerException
+                }
+
+                @Test
+                void stringsAreImmutable() {
+                    String status = "passed";
+                    status.toUpperCase();                 // result thrown away!
+                    assertEquals("passed", status);
+                    status = status.toUpperCase();        // keep the new String
+                    assertEquals("PASSED", status);
+                }
+
+                @Test
+                void searchingAndCutting() {
+                    String message = "Order ORD-123456 shipped to alice@example.com";
+                    assertTrue(message.contains("shipped"));
+                    assertEquals(6, message.indexOf("ORD-"));
+                    assertEquals("ORD-123456", message.substring(6, 16));
+                    String email = message.substring(message.lastIndexOf(' ') + 1);
+                    assertEquals("alice@example.com", email);
+                    assertEquals("example.com", email.substring(email.indexOf('@') + 1));
+                }
+
+                @Test
+                void trimmingAndBlankChecks() {
+                    assertEquals("ok", "  ok \t\n".strip());
+                    assertTrue("   ".isBlank());
+                    assertFalse("   ".isEmpty());
+                    assertTrue("".isEmpty());
+                }
+
+                @Test
+                void splittingAndJoining() {
+                    String csvLine = "TC-101,Login works,PASSED";
+                    String[] parts = csvLine.split(",");
+                    assertArrayEquals(new String[] {"TC-101", "Login works", "PASSED"}, parts);
+                    assertEquals("chrome | firefox | edge", String.join(" | ", List.of("chrome", "firefox", "edge")));
+                    assertArrayEquals(new String[] {"a", "b", "c"}, "a  b\tc".split("\\s+"));
+                }
+
+                @Test
+                void formattingNumbersAndPadding() {
+                    assertEquals("Login took 1250 ms", String.format("%s took %d ms", "Login", 1250));
+                    // %.2f uses the default locale (a comma in German or French); fix it for stable tests
+                    assertEquals("Pass rate: 92.31%", String.format(Locale.ROOT, "Pass rate: %.2f%%", 92.3077));
+                    assertEquals("|TC-1      |PASS|", String.format("|%-10s|%4s|", "TC-1", "PASS"));
+                    assertEquals("007", String.format("%03d", 7));
+                }
+
+                @Test
+                void stringBuilderForStepByStepText() {
+                    StringBuilder report = new StringBuilder();
+                    String[] results = {"PASS", "FAIL", "PASS"};
+                    for (int i = 0; i < results.length; i++) {
+                        report.append("Test ").append(i + 1).append(": ").append(results[i]).append('\n');
+                    }
+                    report.setLength(report.length() - 1);   // remove the last new line
+                    assertEquals("Test 1: PASS\nTest 2: FAIL\nTest 3: PASS", report.toString());
+                    assertEquals("SSAP", new StringBuilder("PASS").reverse().toString());
+                }
+
+                @Test
+                void textBlocksKeepJsonReadable() {
+                    String json = """
+                        {
+                          "username": "alice",
+                          "roles": ["tester"]
+                        }
+                        """;
+                    // Indentation common to all lines is removed; the text ends with a new line.
+                    assertTrue(json.startsWith("{\n  \"username\""));
+                    assertTrue(json.endsWith("}\n"));
+                    assertEquals(4, json.lines().count());
+                }
+            }
+        - type: code
+          language: text
+          caption: mvn test (summary)
+          code: |
+            [INFO] Tests run: 8, Failures: 0, Errors: 0, Skipped: 0 -- in com.example.text.StringBasicsLearningTest
+            [INFO] Tests run: 13, Failures: 0, Errors: 0, Skipped: 0 -- in com.example.text.ValidatorsTest
+            [INFO] Tests run: 21, Failures: 0, Errors: 0, Skipped: 0
+            [INFO] BUILD SUCCESS
+        - type: callout
+          tone: note
+          text: >-
+            The email pattern is intentionally simple. Real email syntax (RFC 5322) is very permissive, so a test
+            framework usually checks "looks like an email" and leaves full validation to the product. Test the
+            product's own validator with boundary cases instead of copying a giant regex into your tests.
+    common_mistakes:
+      blocks:
+        - type: list
+          items:
+            - '**`==` to compare text.** It may pass with literals and fail with text read from a page, a file or an API. Always use `equals`.'
+            - '**Ignoring the return value** of `trim()`, `replace()` or `toUpperCase()`. Strings never change in place.'
+            - '**`role.equals("admin")` when role can be null** — a NullPointerException. Write `"admin".equals(role)` or use `Objects.equals(a, b)`.'
+            - '**Single backslash in a regex literal.** `"\d"` does not compile; write `"\\d"`.'
+            - '**`split(".")` or `split("|")`.** The argument is a regex, where `.` and `|` are special. Use `split("\\.")`, `split("\\|")` or `Pattern.quote(".")`.'
+            - '**Asserting on text with invisible differences** — non-breaking spaces, trailing new lines, different dash characters. Normalise whitespace or print the text with `[` `]` around it to see it.'
+            - '**`substring` end index confusion.** The end index is exclusive: `"ABCDE".substring(1, 3)` is `"BC"`.'
+    exercises_beginner:
+      blocks:
+        - type: exercise
+          prompt: 'Write `extractOrderId(String message)` that returns the first "ORD-" followed by six digits in a message such as "Your order ORD-654321 is confirmed", or null if there is none. Use indexOf and substring (no regex).'
+          solution: |
+            ```java
+            public static String extractOrderId(String message) {
+                int start = message.indexOf("ORD-");
+                if (start < 0 || start + 10 > message.length()) {
+                    return null;
+                }
+                String candidate = message.substring(start, start + 10);   // "ORD-" + 6 characters
+                return Validators.isValidOrderId(candidate) ? candidate : null;
+            }
+            ```
+            `extractOrderId("Your order ORD-654321 is confirmed")` returns `"ORD-654321"`.
+        - type: exercise
+          prompt: Using String.format, produce the line `TC-7      | FAIL |  1.25s` from the values "TC-7", "FAIL" and 1.25 (test id left-aligned in 10 characters, status, duration with two decimals in 5 characters).
+          solution: |
+            ```java
+            String line = String.format("%-10s| %s | %5.2fs", "TC-7", "FAIL", 1.25);
+            ```
+            `%-10s` pads on the right to 10 characters, `%5.2f` right-aligns the number in 5 characters with two decimals.
+        - type: exercise
+          prompt: Why does this assertion sometimes fail even though the page shows "Welcome, Alice"? `assertTrue(header.getText() == "Welcome, Alice");`
+          solution: >-
+            `getText()` returns a new String object, and `==` compares references, not text. Use
+            `assertEquals("Welcome, Alice", header.getText())` — it compares the characters and shows both values when
+            it fails.
+    interview_questions:
+      blocks:
+        - type: qa
+          items:
+            - q: What is the difference between == and equals() for Strings?
+              a: >-
+                `==` checks whether two references point to the same object. `equals()` compares the character
+                sequences. Two Strings with the same text can be different objects (for example text read from a web
+                page), so always use `equals()` for text.
+            - q: Why are Strings immutable in Java?
+              a: >-
+                So they can be safely shared: the string pool can reuse one object for equal literals, Strings are safe
+                as HashMap keys (their hash code never changes), they are thread-safe without locking, and security
+                checks on file names or URLs cannot be bypassed by changing the text afterwards.
+            - q: When do you use StringBuilder instead of +?
+              a: >-
+                When text is built in many steps, especially in loops. Each `+` on a String creates a new object;
+                StringBuilder appends to one growable buffer. For a single expression like `"a" + b + "c"` the compiler
+                already optimises, so `+` is fine there.
+            - q: What is the difference between String, StringBuilder and StringBuffer?
+              a: >-
+                String is immutable. StringBuilder is mutable and not synchronised — the normal choice. StringBuffer is
+                the older mutable class whose methods are synchronised; it is rarely needed today.
+            - q: What is the difference between trim() and strip()?
+              a: >-
+                `trim()` removes characters with code up to U+0020 (ASCII spaces and control characters). `strip()`
+                (Java 11) removes all Unicode whitespace, so it also handles characters such as the em space.
+    topic_assessment:
+      blocks:
+        - type: qa
+          items:
+            - q: What does `"ORD-123456".substring(4, 7)` return?
+              a: '`"123"` — characters at index 4, 5 and 6.'
+            - q: Does `"ORD-123456 ".matches("ORD-\\d{6}")` return true?
+              a: No. `matches` must match the whole string, and the trailing space is not part of the pattern.
+            - q: How do you write a JSON body over several lines without escaping every quote?
+              a: With a text block, which starts with three double quotes followed by a line break.
+  intermediate:
+    internals:
+      blocks:
+        - type: heading
+          text: The string pool and why == sometimes "works"
+        - type: paragraph
+          text: >-
+            String literals in your code are stored once in the **string pool**. Two identical literals — even in
+            different classes — refer to the same pooled object, so `"admin" == "admin"` is true. Constant expressions
+            such as `"ad" + "min"` are joined at compile time and also pooled. But Strings created at run time — read
+            from a file, a web element, an HTTP response, or concatenated with a variable — are new objects, so `==`
+            fails. `intern()` returns the pooled copy, but the right fix is simply `equals()`.
+        - type: heading
+          text: Pattern and Matcher
+        - type: paragraph
+          text: >-
+            `String.matches` compiles the regex on every call and only answers yes or no. For repeated use or to
+            **extract** parts, compile a `Pattern` once (a `static final` field) and use a `Matcher`. Groups in
+            parentheses capture text; **named groups** `(?<name>...)` make the code self-explaining.
+        - type: table
+          headers: [Matcher method, Use]
+          rows:
+            - ['`matches()`', 'The whole input must match']
+            - ['`find()`', 'Finds the next match anywhere in the input; call it in a loop to find all']
+            - ['`group(n)` / `group("name")`', 'Text captured by a group of the last match']
+            - ['`lookingAt()`', 'The match must start at the beginning, but need not cover all of it']
+        - type: heading
+          text: Characters, code points and Unicode
+        - type: paragraph
+          text: >-
+            A Java `char` is a UTF-16 code unit. Most characters are one `char`, but emoji and some rare characters
+            need two (a surrogate pair), so `length()` counts code units, not what a user sees as characters. Different
+            byte sequences can also look identical — for example "é" as one code point or as "e" plus a combining accent.
+            `java.text.Normalizer` brings both to the same form before comparing.
+    practical_implementation:
+      blocks:
+        - type: paragraph
+          text: >-
+            A parser for application log lines, the kind of helper used to assert that "no ERROR was logged during the
+            test" or to collect error codes from a log file. It returns a small **record** — a compact class that just
+            holds data; records are explained in the classes lesson.
+        - type: code
+          language: java
+          caption: src/main/java/com/example/text/LogLineParser.java
+          code: |
+            package com.example.text;
+
+            import java.util.ArrayList;
+            import java.util.List;
+            import java.util.regex.Matcher;
+            import java.util.regex.Pattern;
+
+            public class LogLineParser {
+
+                /** A parsed log line. */
+                public record LogEntry(String timestamp, String level, String component, String message) {}
+
+                // 2026-12-07 10:15:32.418 ERROR [checkout] Payment declined code=E402
+                private static final Pattern LINE = Pattern.compile(
+                    "^(?<timestamp>\\d{4}-\\d{2}-\\d{2} \\d{2}:\\d{2}:\\d{2}\\.\\d{3}) "
+                    + "(?<level>TRACE|DEBUG|INFO|WARN|ERROR) "
+                    + "\\[(?<component>[\\w-]+)] "
+                    + "(?<message>.*)$");
+
+                private static final Pattern ERROR_CODE = Pattern.compile("code=(E\\d{3})");
+
+                /** Returns null for lines that are not in the expected format (stack trace lines, for example). */
+                public static LogEntry parse(String line) {
+                    Matcher m = LINE.matcher(line);
+                    if (!m.matches()) {
+                        return null;
+                    }
+                    return new LogEntry(m.group("timestamp"), m.group("level"), m.group("component"), m.group("message"));
+                }
+
+                /** All error codes such as E402 in a text, in order of appearance. */
+                public static List<String> errorCodes(String text) {
+                    List<String> codes = new ArrayList<>();
+                    Matcher m = ERROR_CODE.matcher(text);
+                    while (m.find()) {
+                        codes.add(m.group(1));
+                    }
+                    return codes;
+                }
+            }
+        - type: code
+          language: java
+          caption: src/test/java/com/example/text/LogLineParserTest.java
+          code: |
+            package com.example.text;
+
+            import static org.junit.jupiter.api.Assertions.assertArrayEquals;
+            import static org.junit.jupiter.api.Assertions.assertEquals;
+            import static org.junit.jupiter.api.Assertions.assertFalse;
+            import static org.junit.jupiter.api.Assertions.assertNull;
+            import static org.junit.jupiter.api.Assertions.assertTrue;
+
+            import com.example.text.LogLineParser.LogEntry;
+            import java.text.Normalizer;
+            import java.util.List;
+            import java.util.regex.Pattern;
+            import org.junit.jupiter.api.Test;
+
+            class LogLineParserTest {
+
+                private static final String LOG = """
+                    2026-12-07 10:15:31.002 INFO [checkout] Cart loaded items=3
+                    2026-12-07 10:15:32.418 ERROR [checkout] Payment declined code=E402
+                        at com.shop.Payment.charge(Payment.java:88)
+                    2026-12-07 10:15:33.950 WARN [payment-gw] Retrying code=E503 then code=E504
+                    """;
+
+                @Test
+                void parsesAValidLine() {
+                    LogEntry entry = LogLineParser.parse("2026-12-07 10:15:32.418 ERROR [checkout] Payment declined code=E402");
+                    assertEquals(new LogEntry("2026-12-07 10:15:32.418", "ERROR", "checkout", "Payment declined code=E402"), entry);
+                }
+
+                @Test
+                void ignoresLinesInOtherFormats() {
+                    assertNull(LogLineParser.parse("    at com.shop.Payment.charge(Payment.java:88)"));
+                }
+
+                @Test
+                void countsErrorLinesInALog() {
+                    long errors = LOG.lines()
+                        .map(LogLineParser::parse)
+                        .filter(entry -> entry != null && entry.level().equals("ERROR"))
+                        .count();
+                    assertEquals(1, errors);
+                }
+
+                @Test
+                void findsEveryErrorCode() {
+                    assertEquals(List.of("E402", "E503", "E504"), LogLineParser.errorCodes(LOG));
+                }
+
+                @Test
+                void stringPoolExplainsWhyDoubleEqualsSometimesWorks() {
+                    String literal = "admin";
+                    String constant = "ad" + "min";               // joined at compile time
+                    String suffix = "min";
+                    String runtime = "ad" + suffix;               // joined at run time: a new object
+                    assertTrue(literal == constant);
+                    assertFalse(literal == runtime);
+                    assertTrue(literal == runtime.intern());
+                    assertTrue(literal.equals(runtime));          // the only check you should use
+                }
+
+                @Test
+                void splitTrapsWithCsvAndSpecialCharacters() {
+                    assertEquals(2, "a,b,,".split(",").length);       // trailing empty strings are dropped
+                    assertEquals(4, "a,b,,".split(",", -1).length);   // limit -1 keeps them
+                    assertArrayEquals(new String[] {"1", "2", "3"}, "1.2.3".split(Pattern.quote(".")));
+                    assertEquals(0, "1.2.3".split(".").length);       // "." means any character!
+                }
+
+                @Test
+                void unicodeLengthAndNormalisation() {
+                    String thumbsUp = "👍";                    // one emoji
+                    assertEquals(2, thumbsUp.length());               // two UTF-16 chars
+                    assertEquals(1, thumbsUp.codePointCount(0, thumbsUp.length()));
+
+                    String composed = "café";                    // é as one code point
+                    String decomposed = "café";                 // e + combining accent
+                    assertFalse(composed.equals(decomposed));         // look the same, are not equal
+                    assertEquals(
+                        Normalizer.normalize(composed, Normalizer.Form.NFC),
+                        Normalizer.normalize(decomposed, Normalizer.Form.NFC));
+                }
+            }
+        - type: list
+          items:
+            - '`Pattern.compile` runs once because the pattern is a `static final` field; `matcher(line)` is cheap.'
+            - '`\\[(?<component>[\\w-]+)]` — the opening `[` is escaped because it starts a character class in regex; a lone `]` needs no escape.'
+            - '`LOG.lines()` splits text into a stream of lines — streams get their own lesson; here it simply loops over the lines.'
+            - 'In `"a,b,,".split(",")` the trailing empty fields disappear — a classic bug when a CSV row ends with empty columns.'
+        - type: code
+          language: text
+          caption: mvn test (summary)
+          code: |
+            [INFO] Tests run: 7, Failures: 0, Errors: 0, Skipped: 0 -- in com.example.text.LogLineParserTest
+            [INFO] Tests run: 8, Failures: 0, Errors: 0, Skipped: 0 -- in com.example.text.StringBasicsLearningTest
+            [INFO] Tests run: 13, Failures: 0, Errors: 0, Skipped: 0 -- in com.example.text.ValidatorsTest
+            [INFO] Tests run: 28, Failures: 0, Errors: 0, Skipped: 0
+            [INFO] BUILD SUCCESS
+    scenarios:
+      blocks:
+        - type: paragraph
+          text: >-
+            **The test that failed only on Windows.** A test compared a generated report with an expected text block. On
+            Windows the report used `\r\n` line endings, the text block uses `\n`, and the assertion failed with two
+            outputs that looked identical. Normalising line endings (`actual.replace("\r\n", "\n")`) — or comparing
+            `actual.lines().toList()` — fixed it.
+        - type: paragraph
+          text: >-
+            **A price that would not match.** The UI showed "1 234,50 €" and the assertion with a normal space failed.
+            The page used a non-breaking space (U+00A0) as the thousands separator, as many locales do. The team
+            replaced ` ` with a space before comparing and added a helper that prints unusual characters as
+            `\uXXXX` in failure messages.
+        - type: paragraph
+          text: >-
+            **A regex that matched too much.** `".*ERROR.*"` was used to fail tests when an error was logged, and it
+            also matched `"ERROR_RATE=0"` in a metrics line. Parsing the level as its own field (as `LogLineParser` does)
+            made the check precise.
+    common_mistakes:
+      blocks:
+        - type: list
+          items:
+            - '**Compiling the same Pattern in a loop** (or calling `String.matches` thousands of times). Keep it in a `static final Pattern`.'
+            - '**Greedy `.*` grabbing too much.** In `"<b>(.*)</b>"` the group spans from the first `<b>` to the last `</b>`; use `.*?` (lazy) or a narrower class like `[^<]*`.'
+            - '**Forgetting `find()` before `group()`.** `group()` throws IllegalStateException if no match was attempted.'
+            - '**Comparing whole HTML or JSON as Strings.** Attribute or key order and whitespace change; parse and compare the parts (see the JSON lesson).'
+            - '**Locale-dependent formatting.** `String.format("%.2f", 2.5)` prints `2,50` on a machine with a German locale. Pass `Locale.ROOT` (or a specific locale) when the output is asserted.'
+            - '**Platform line endings and default charsets** in expected text. Compare lines, and read files with an explicit `UTF_8` charset.'
+    exercises_intermediate:
+      blocks:
+        - type: exercise
+          prompt: 'Write a Pattern with named groups that parses "HTTP/1.1 404 Not Found" into version "1.1", status 404 and reason "Not Found". Return the status as an int.'
+          solution: |
+            ```java
+            private static final Pattern STATUS_LINE =
+                Pattern.compile("^HTTP/(?<version>\\d(?:\\.\\d)?) (?<status>\\d{3}) (?<reason>.*)$");
+
+            public static int statusOf(String statusLine) {
+                Matcher m = STATUS_LINE.matcher(statusLine);
+                if (!m.matches()) {
+                    throw new IllegalArgumentException("not a status line: " + statusLine);
+                }
+                return Integer.parseInt(m.group("status"));
+            }
+            ```
+            `(?:...)` is a non-capturing group: it groups without creating a group number.
+        - type: exercise
+          prompt: Write a helper `visible(String s)` for failure messages that wraps the text in [ ] and shows tabs, new lines and non-breaking spaces as \t, \n and  . Use StringBuilder.
+          solution: |
+            ```java
+            public static String visible(String s) {
+                StringBuilder out = new StringBuilder("[");
+                for (char c : s.toCharArray()) {
+                    switch (c) {
+                        case '\t' -> out.append("\\t");
+                        case '\n' -> out.append("\\n");
+                        case '\r' -> out.append("\\r");
+                        case ' ' -> out.append("\\u00A0");
+                        default -> out.append(c);
+                    }
+                }
+                return out.append(']').toString();
+            }
+            ```
+            `visible("1 234 €\n")` returns `[1 234 €\n]` with the escapes written out, so the difference is obvious in a report.
+        - type: exercise
+          prompt: Using find() in a loop, collect every email address from a text such as "Contact alice@example.com or bob@test.io".
+          solution: |
+            ```java
+            private static final Pattern EMAIL = Pattern.compile("[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}");
+
+            public static List<String> emails(String text) {
+                List<String> found = new ArrayList<>();
+                Matcher m = EMAIL.matcher(text);
+                while (m.find()) {
+                    found.add(m.group());   // group() = the whole match
+                }
+                return found;
+            }
+            ```
+    interview_questions:
+      blocks:
+        - type: qa
+          items:
+            - q: What is the string pool?
+              a: >-
+                A JVM-wide table of String objects for literals and compile-time constants. Equal literals share one
+                object, which saves memory. Strings created at run time are not pooled unless you call `intern()`.
+            - q: What is the difference between matches(), find() and lookingAt()?
+              a: >-
+                `matches()` requires the whole input to match; `lookingAt()` requires a match starting at the beginning;
+                `find()` searches for the next match anywhere and can be called repeatedly to find all matches.
+            - q: Why can split(".") return an empty array?
+              a: >-
+                The argument is a regex and `.` matches any character, so every character is a separator and all
+                resulting pieces are empty; trailing empty strings are removed, leaving nothing. Escape it as `"\\."`
+                or use `Pattern.quote(".")`.
+            - q: How would you make text assertions robust without hiding real bugs?
+              a: >-
+                Normalise only what is irrelevant to the requirement — line endings, repeated whitespace, Unicode form —
+                in one helper, and keep the rest exact. Prefer structured comparisons for JSON or HTML, and use failure
+                messages that make invisible characters visible.
+            - q: Is String thread-safe? Is StringBuilder?
+              a: >-
+                String is immutable and therefore thread-safe. StringBuilder is not; do not share one between threads
+                (use one per thread, or StringBuffer if you really must share).

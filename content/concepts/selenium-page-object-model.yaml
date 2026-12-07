@@ -1,0 +1,785 @@
+slug: selenium-page-object-model
+title: Page Object Model with Selenium
+summary: Organise Selenium tests with page objects — one class per page that owns its locators and actions — so tests read like user journeys and a UI change is fixed in one place. Python and Java.
+baseDifficulty: intermediate
+estMinutes: 50
+technologies: [selenium]
+techVersionNote: Selenium 4.54 (Python and Java), pytest 9, JUnit 6.
+provenance:
+  authorKind: ai
+  model: claude-opus-5-5
+  promptVersion: batch6-1
+prerequisites:
+  - { slug: selenium-interactions, strength: required }
+objectives:
+  beginner:
+    - Explain what a page object is and why it makes tests easier to maintain.
+    - Write page objects with locators, actions and a base class for shared waits.
+    - Write tests that use page objects and contain no locators.
+  intermediate:
+    - Return the next page object from actions to model user journeys.
+    - Use components for parts that repeat across pages.
+    - Decide where assertions belong and avoid common page-object anti-patterns.
+references:
+  - url: https://www.selenium.dev/documentation/test_practices/encouraged/page_object_models/
+    title: Page object models
+    publisher: Selenium
+    isOfficial: true
+  - url: https://martinfowler.com/bliki/PageObject.html
+    title: PageObject
+    publisher: Martin Fowler
+    isOfficial: false
+  - url: https://www.selenium.dev/documentation/test_practices/design_strategies/
+    title: Design patterns and development strategies
+    publisher: Selenium
+    isOfficial: true
+
+levels:
+  beginner:
+    what_is:
+      blocks:
+        - type: paragraph
+          text: >-
+            The **Page Object Model (POM)** is a design pattern where each page (or major part of a page) gets a class.
+            The class knows the page's locators and offers methods for what a user can do there — `login(user,
+            password)`, `add_to_cart(product)`. Tests call those methods and never touch locators directly.
+    why_exists:
+      blocks:
+        - type: paragraph
+          text: >-
+            Without page objects, the same locators are copied into dozens of tests. When a developer renames a button,
+            every one of those tests breaks and must be fixed separately. With page objects the locator lives in one
+            place, so one change fixes all tests — and the tests themselves read like the user's steps.
+    analogy:
+      blocks:
+        - type: paragraph
+          text: >-
+            A TV remote. You press "volume up" without knowing which infrared code the TV expects. If the manufacturer
+            changes the code, they update the remote, not your habits. Page objects are the remote: tests press
+            buttons; the page object knows the codes (locators).
+    simple_explanation:
+      blocks:
+        - type: table
+          headers: [Part, Contains, Example]
+          rows:
+            - ['Base page', 'The driver, a wait and helpers shared by every page', '`click(locator)`, `type(locator, text)`']
+            - ['Page object', 'Locators (private) and user actions (public)', '`LoginPage.login("alice", "alice-pass")`']
+            - ['Test', 'The scenario and the assertions', '`assert secure_page.message == "Welcome, alice!"`']
+            - ['Fixture / base test', 'Starting and stopping the browser', 'pytest `conftest.py`, JUnit `BaseTest`']
+        - type: callout
+          tone: tip
+          text: >-
+            A good rule from the Selenium documentation: page objects expose the services a page offers, and should not
+            expose the page's internals. If a test needs `find_element`, a method is missing from the page object.
+    practical_implementation:
+      blocks:
+        - type: paragraph
+          text: >-
+            The project below tests the practice website's login. Python uses a `pages` folder and a `conftest.py`;
+            Java uses a `pages` package and an abstract `BaseTest`. Run Python with `pytest`, Java with `mvn test`.
+        - type: code_variants
+          caption: pages/base_page.py / BasePage.java
+          variants:
+            python: |
+              from selenium.webdriver.support import expected_conditions as EC
+              from selenium.webdriver.support.ui import WebDriverWait
+
+              BASE_URL = "http://localhost:3334"
+
+
+              class BasePage:
+                  path = "/"
+
+                  def __init__(self, driver):
+                      self.driver = driver
+                      self.wait = WebDriverWait(driver, 10)
+
+                  def open(self):
+                      self.driver.get(BASE_URL + self.path)
+                      return self
+
+                  def find(self, locator):
+                      return self.wait.until(EC.visibility_of_element_located(locator))
+
+                  def click(self, locator):
+                      self.wait.until(EC.element_to_be_clickable(locator)).click()
+
+                  def type(self, locator, text):
+                      element = self.find(locator)
+                      element.clear()
+                      element.send_keys(text)
+
+                  def text_of(self, locator):
+                      return self.find(locator).text
+            java: |
+              package com.example.ui.pages;
+
+              import java.time.Duration;
+              import org.openqa.selenium.By;
+              import org.openqa.selenium.WebDriver;
+              import org.openqa.selenium.WebElement;
+              import org.openqa.selenium.support.ui.ExpectedConditions;
+              import org.openqa.selenium.support.ui.WebDriverWait;
+
+              public abstract class BasePage {
+
+                  public static final String BASE_URL = "http://localhost:3334";
+                  protected final WebDriver driver;
+                  protected final WebDriverWait wait;
+
+                  protected BasePage(WebDriver driver) {
+                      this.driver = driver;
+                      this.wait = new WebDriverWait(driver, Duration.ofSeconds(10));
+                  }
+
+                  protected WebElement find(By locator) {
+                      return wait.until(ExpectedConditions.visibilityOfElementLocated(locator));
+                  }
+
+                  protected void click(By locator) {
+                      wait.until(ExpectedConditions.elementToBeClickable(locator)).click();
+                  }
+
+                  protected void type(By locator, String text) {
+                      WebElement element = find(locator);
+                      element.clear();
+                      element.sendKeys(text);
+                  }
+
+                  protected String textOf(By locator) {
+                      return find(locator).getText();
+                  }
+              }
+        - type: code_variants
+          caption: pages/login_page.py / LoginPage.java
+          variants:
+            python: |
+              from selenium.webdriver.common.by import By
+              from selenium.webdriver.support import expected_conditions as EC
+
+              from pages.base_page import BasePage
+              from pages.secure_page import SecurePage
+
+
+              class LoginPage(BasePage):
+                  path = "/login"
+                  _username = (By.ID, "username")
+                  _password = (By.ID, "password")
+                  _submit = (By.CSS_SELECTOR, "[data-testid='login-button']")
+                  _flash = (By.ID, "flash")
+
+                  def login(self, username, password):
+                      """Logs in with valid details and returns the page that follows."""
+                      self._submit_form(username, password)
+                      self.wait.until(EC.url_contains("/secure"))
+                      return SecurePage(self.driver)
+
+                  def login_expecting_error(self, username, password):
+                      """Logs in with invalid details and stays on the login page."""
+                      self._submit_form(username, password)
+                      self.wait.until(EC.url_contains("error=1"))
+                      return self
+
+                  @property
+                  def message(self):
+                      return self.text_of(self._flash)
+
+                  def _submit_form(self, username, password):
+                      self.type(self._username, username)
+                      self.type(self._password, password)
+                      self.click(self._submit)
+            java: |
+              package com.example.ui.pages;
+
+              import org.openqa.selenium.By;
+              import org.openqa.selenium.WebDriver;
+              import org.openqa.selenium.support.ui.ExpectedConditions;
+
+              public class LoginPage extends BasePage {
+
+                  private final By username = By.id("username");
+                  private final By password = By.id("password");
+                  private final By submit = By.cssSelector("[data-testid='login-button']");
+                  private final By flash = By.id("flash");
+
+                  public LoginPage(WebDriver driver) {
+                      super(driver);
+                  }
+
+                  public LoginPage open() {
+                      driver.get(BASE_URL + "/login");
+                      return this;
+                  }
+
+                  /** Logs in with valid details and returns the page that follows. */
+                  public SecurePage login(String user, String pass) {
+                      submitForm(user, pass);
+                      wait.until(ExpectedConditions.urlContains("/secure"));
+                      return new SecurePage(driver);
+                  }
+
+                  /** Logs in with invalid details and stays on the login page. */
+                  public LoginPage loginExpectingError(String user, String pass) {
+                      submitForm(user, pass);
+                      wait.until(ExpectedConditions.urlContains("error=1"));
+                      return this;
+                  }
+
+                  public String message() {
+                      return textOf(flash);
+                  }
+
+                  private void submitForm(String user, String pass) {
+                      type(username, user);
+                      type(password, pass);
+                      click(submit);
+                  }
+              }
+        - type: code_variants
+          caption: pages/secure_page.py / SecurePage.java
+          variants:
+            python: |
+              from selenium.webdriver.common.by import By
+              from selenium.webdriver.support import expected_conditions as EC
+
+              from pages.base_page import BasePage
+
+
+              class SecurePage(BasePage):
+                  path = "/secure"
+                  _flash = (By.ID, "flash")
+                  _logout = (By.XPATH, "//button[text()='Log out']")
+
+                  @property
+                  def message(self):
+                      return self.text_of(self._flash)
+
+                  def logout(self):
+                      from pages.login_page import LoginPage  # imported here to avoid a circular import
+
+                      self.click(self._logout)
+                      self.wait.until(EC.url_contains("loggedout=1"))
+                      return LoginPage(self.driver)
+            java: |
+              package com.example.ui.pages;
+
+              import org.openqa.selenium.By;
+              import org.openqa.selenium.WebDriver;
+              import org.openqa.selenium.support.ui.ExpectedConditions;
+
+              public class SecurePage extends BasePage {
+
+                  private final By flash = By.id("flash");
+                  private final By logout = By.xpath("//button[text()='Log out']");
+
+                  public SecurePage(WebDriver driver) {
+                      super(driver);
+                  }
+
+                  public String message() {
+                      return textOf(flash);
+                  }
+
+                  public LoginPage logout() {
+                      click(logout);
+                      wait.until(ExpectedConditions.urlContains("loggedout=1"));
+                      return new LoginPage(driver);
+                  }
+              }
+        - type: code_variants
+          caption: conftest.py / BaseTest.java
+          variants:
+            python: |
+              import pytest
+              from selenium import webdriver
+
+
+              @pytest.fixture
+              def driver():
+                  options = webdriver.ChromeOptions()
+                  options.add_argument("--headless=new")
+                  options.add_argument("--window-size=1280,800")
+                  driver = webdriver.Chrome(options=options)
+                  yield driver
+                  driver.quit()
+            java: |
+              package com.example.ui;
+
+              import org.junit.jupiter.api.AfterEach;
+              import org.junit.jupiter.api.BeforeEach;
+              import org.openqa.selenium.WebDriver;
+              import org.openqa.selenium.chrome.ChromeDriver;
+              import org.openqa.selenium.chrome.ChromeOptions;
+
+              public abstract class BaseTest {
+
+                  protected WebDriver driver;
+
+                  @BeforeEach
+                  void startBrowser() {
+                      driver = new ChromeDriver(new ChromeOptions().addArguments("--headless=new", "--window-size=1280,800"));
+                  }
+
+                  @AfterEach
+                  void quitBrowser() {
+                      driver.quit();
+                  }
+              }
+        - type: code_variants
+          caption: test_login_pom.py / LoginPomTest.java
+          variants:
+            python: |
+              from pages.login_page import LoginPage
+
+
+              def test_valid_user_can_log_in_and_out(driver):
+                  secure = LoginPage(driver).open().login("alice", "alice-pass")
+                  assert secure.message == "Welcome, alice!"
+
+                  login = secure.logout()
+                  assert login.message == "You have logged out"
+
+
+              def test_wrong_password_shows_an_error(driver):
+                  login = LoginPage(driver).open().login_expecting_error("alice", "wrong")
+                  assert login.message == "Invalid username or password"
+            java: |
+              package com.example.ui;
+
+              import static org.junit.jupiter.api.Assertions.assertEquals;
+
+              import com.example.ui.pages.LoginPage;
+              import com.example.ui.pages.SecurePage;
+              import org.junit.jupiter.api.Test;
+
+              class LoginPomTest extends BaseTest {
+
+                  @Test
+                  void validUserCanLogInAndOut() {
+                      SecurePage secure = new LoginPage(driver).open().login("alice", "alice-pass");
+                      assertEquals("Welcome, alice!", secure.message());
+
+                      LoginPage login = secure.logout();
+                      assertEquals("You have logged out", login.message());
+                  }
+
+                  @Test
+                  void wrongPasswordShowsAnError() {
+                      LoginPage login = new LoginPage(driver).open().loginExpectingError("alice", "wrong");
+                      assertEquals("Invalid username or password", login.message());
+                  }
+              }
+        - type: list
+          items:
+            - 'The tests contain no locators and no waits — only the user''s steps and the checks.'
+            - 'Locators are private (`_username`, `private final By`), so tests cannot depend on them.'
+            - 'Two methods, `login` and `login_expecting_error`, make each outcome explicit: one returns the next page, the other stays.'
+    common_mistakes:
+      blocks:
+        - type: list
+          items:
+            - '**Locators in tests** — the whole point of the pattern is lost.'
+            - '**One giant page object for the whole site** — split by page or by component.'
+            - '**Methods for every element** (`click_username_field`) instead of user actions (`login`).'
+            - '**Creating a new driver inside a page object** — pages receive the driver; fixtures own its life cycle.'
+    exercises_beginner:
+      blocks:
+        - type: exercise
+          prompt: 'The login button''s `data-testid` changes to `sign-in`. Which files must change?'
+          solution: 'Only `pages/login_page.py` (Java `LoginPage.java`) — the `_submit` locator. No test changes, which is exactly what the pattern is for.'
+        - type: exercise
+          prompt: 'Add a test that user "bob" with password "bob-pass" sees "Welcome, bob!".'
+          solution: '`def test_bob_can_log_in(driver): assert LoginPage(driver).open().login("bob", "bob-pass").message == "Welcome, bob!"` — no new page code needed.'
+    interview_questions:
+      blocks:
+        - type: qa
+          items:
+            - q: What is the Page Object Model and what are its benefits?
+              a: >-
+                A design pattern where each page or component has a class that holds its locators and exposes user
+                actions as methods. Benefits: locators are kept in one place, so UI changes are fixed once; tests are
+                shorter and read like user journeys; code is reused across tests.
+            - q: Should a page object contain assertions?
+              a: >-
+                Generally no. The Selenium documentation recommends keeping verification in tests, so page objects stay
+                reusable for different checks. A page may check that it loaded correctly (for example in its constructor
+                or an `is_loaded` method), which is the common exception.
+    topic_assessment:
+      blocks:
+        - type: qa
+          items:
+            - q: Where should the browser be started and stopped in a POM project?
+              a: 'In a fixture (pytest `conftest.py`) or a base test class (`@BeforeEach`/`@AfterEach`), not in page objects.'
+            - q: What should `login` return when it succeeds?
+              a: 'The page object for the page that follows — here `SecurePage`.'
+  intermediate:
+    internals:
+      blocks:
+        - type: heading
+          text: Fluent journeys and components
+        - type: paragraph
+          text: >-
+            When each action returns the next page object, a whole user journey can be written as a chain, and the
+            types (or names) make it impossible to call a method on the wrong page. Parts that appear on several pages
+            — a header, a cart badge, a product card — become **components**: small objects that page objects contain.
+        - type: code_variants
+          caption: pages/shop.py / ShopPages.java
+          variants:
+            python: |
+              from selenium.webdriver.common.by import By
+              from selenium.webdriver.support import expected_conditions as EC
+
+              from pages.base_page import BasePage
+
+
+              class ProductCard:
+                  """A component: one product in the list, found inside its own <li>."""
+
+                  def __init__(self, root):
+                      self.root = root
+
+                  @property
+                  def name(self):
+                      return self.root.find_element(By.CSS_SELECTOR, ".name").text
+
+                  @property
+                  def price(self):
+                      return float(self.root.find_element(By.CSS_SELECTOR, ".price").text.lstrip("£"))
+
+                  def add_to_cart(self):
+                      self.root.find_element(By.CSS_SELECTOR, "button.add").click()
+
+
+              class ShopPage(BasePage):
+                  path = "/shop"
+                  _products = (By.CSS_SELECTOR, "[data-testid='product']")
+                  _cart_count = (By.ID, "cart-count")
+                  _cart_link = (By.ID, "cart-link")
+
+                  def products(self):
+                      return [ProductCard(li) for li in self.driver.find_elements(*self._products)]
+
+                  def product(self, name):
+                      return next(card for card in self.products() if card.name == name)
+
+                  def add(self, *names):
+                      for name in names:
+                          before = int(self.text_of(self._cart_count))
+                          self.product(name).add_to_cart()
+                          self.wait.until(EC.text_to_be_present_in_element(self._cart_count, str(before + 1)))
+                      return self
+
+                  @property
+                  def cart_count(self):
+                      return int(self.text_of(self._cart_count))
+
+                  def go_to_cart(self):
+                      self.click(self._cart_link)
+                      self.wait.until(EC.url_contains("/cart"))
+                      return CartPage(self.driver)
+
+
+              class CartPage(BasePage):
+                  path = "/cart"
+                  _items = (By.CSS_SELECTOR, ".cart-item")
+                  _total = (By.ID, "total")
+                  _checkout = (By.ID, "checkout")
+
+                  @property
+                  def item_names(self):
+                      return [item.text for item in self.driver.find_elements(*self._items)]
+
+                  @property
+                  def total(self):
+                      return self.text_of(self._total)
+
+                  def checkout(self):
+                      self.click(self._checkout)
+                      self.wait.until(EC.url_contains("/checkout"))
+                      return CheckoutPage(self.driver)
+
+
+              class CheckoutPage(BasePage):
+                  path = "/checkout"
+                  _first_name = (By.ID, "first-name")
+                  _last_name = (By.ID, "last-name")
+                  _postcode = (By.ID, "postcode")
+                  _place_order = (By.ID, "continue")
+                  _error = (By.ID, "error")
+                  _complete = (By.ID, "complete")
+
+                  def fill_in(self, first_name="", last_name="", postcode=""):
+                      self.type(self._first_name, first_name)
+                      self.type(self._last_name, last_name)
+                      self.type(self._postcode, postcode)
+                      return self
+
+                  def place_order(self):
+                      self.click(self._place_order)
+                      return self.text_of(self._complete)  # waits for the confirmation page
+
+                  def place_order_expecting_error(self):
+                      self.click(self._place_order)
+                      return self.text_of(self._error)
+            java: |
+              package com.example.ui.pages;
+
+              import java.util.List;
+              import org.openqa.selenium.By;
+              import org.openqa.selenium.WebDriver;
+              import org.openqa.selenium.WebElement;
+              import org.openqa.selenium.support.ui.ExpectedConditions;
+
+              /** Shop, cart and checkout pages, with a ProductCard component. Normally one public class per file. */
+              public final class ShopPages {
+
+                  private ShopPages() {}
+
+                  /** A component: one product in the list, found inside its own li element. */
+                  public record ProductCard(WebElement root) {
+                      public String name() {
+                          return root.findElement(By.cssSelector(".name")).getText();
+                      }
+
+                      public double price() {
+                          return Double.parseDouble(root.findElement(By.cssSelector(".price")).getText().replace("£", ""));
+                      }
+
+                      public void addToCart() {
+                          root.findElement(By.cssSelector("button.add")).click();
+                      }
+                  }
+
+                  public static class ShopPage extends BasePage {
+                      private final By products = By.cssSelector("[data-testid='product']");
+                      private final By cartCount = By.id("cart-count");
+                      private final By cartLink = By.id("cart-link");
+
+                      public ShopPage(WebDriver driver) {
+                          super(driver);
+                      }
+
+                      public ShopPage open() {
+                          driver.get(BASE_URL + "/shop");
+                          return this;
+                      }
+
+                      public List<ProductCard> products() {
+                          return driver.findElements(products).stream().map(ProductCard::new).toList();
+                      }
+
+                      public ProductCard product(String name) {
+                          return products().stream().filter(p -> p.name().equals(name)).findFirst().orElseThrow();
+                      }
+
+                      public ShopPage add(String... names) {
+                          for (String name : names) {
+                              int before = cartCount();
+                              product(name).addToCart();
+                              wait.until(ExpectedConditions.textToBe(cartCount, String.valueOf(before + 1)));
+                          }
+                          return this;
+                      }
+
+                      public int cartCount() {
+                          return Integer.parseInt(textOf(cartCount));
+                      }
+
+                      public CartPage goToCart() {
+                          click(cartLink);
+                          wait.until(ExpectedConditions.urlContains("/cart"));
+                          return new CartPage(driver);
+                      }
+                  }
+
+                  public static class CartPage extends BasePage {
+                      private final By items = By.cssSelector(".cart-item");
+                      private final By total = By.id("total");
+                      private final By checkout = By.id("checkout");
+
+                      public CartPage(WebDriver driver) {
+                          super(driver);
+                      }
+
+                      public List<String> itemNames() {
+                          return driver.findElements(items).stream().map(WebElement::getText).toList();
+                      }
+
+                      public String total() {
+                          return textOf(total);
+                      }
+
+                      public CheckoutPage checkout() {
+                          click(checkout);
+                          wait.until(ExpectedConditions.urlContains("/checkout"));
+                          return new CheckoutPage(driver);
+                      }
+                  }
+
+                  public static class CheckoutPage extends BasePage {
+                      private final By firstName = By.id("first-name");
+                      private final By lastName = By.id("last-name");
+                      private final By postcode = By.id("postcode");
+                      private final By placeOrder = By.id("continue");
+                      private final By error = By.id("error");
+                      private final By complete = By.id("complete");
+
+                      public CheckoutPage(WebDriver driver) {
+                          super(driver);
+                      }
+
+                      public CheckoutPage fillIn(String first, String last, String code) {
+                          type(firstName, first);
+                          type(lastName, last);
+                          type(postcode, code);
+                          return this;
+                      }
+
+                      public String placeOrder() {
+                          click(placeOrder);
+                          return textOf(complete); // waits for the confirmation page
+                      }
+
+                      public String placeOrderExpectingError() {
+                          click(placeOrder);
+                          return textOf(error);
+                      }
+                  }
+              }
+        - type: code_variants
+          caption: test_shop_pom.py / ShopPomTest.java
+          variants:
+            python: |
+              from pages.shop import ShopPage
+
+
+              def test_buy_two_products(driver):
+                  shop = ShopPage(driver).open()
+                  assert [p.name for p in shop.products()] == [
+                      "Testing Mug",
+                      "Bug Hunter T-Shirt",
+                      "Automation Sticker Pack",
+                  ]
+
+                  cart = shop.add("Testing Mug", "Automation Sticker Pack").go_to_cart()
+                  assert cart.item_names == ["Testing Mug", "Automation Sticker Pack"]
+                  assert cart.total == "£17.49"
+
+                  confirmation = cart.checkout().fill_in("Asha", "Rao", "560001").place_order()
+                  assert confirmation == "Thank you for your order!"
+
+
+              def test_checkout_requires_a_postcode(driver):
+                  checkout = ShopPage(driver).open().add("Testing Mug").go_to_cart().checkout()
+
+                  error = checkout.fill_in("Asha", "Rao", "").place_order_expecting_error()
+
+                  assert error == "Postcode is required"
+
+
+              def test_prices_come_from_the_product_cards(driver):
+                  shop = ShopPage(driver).open()
+                  assert shop.product("Bug Hunter T-Shirt").price == 20.0
+            java: |
+              package com.example.ui;
+
+              import static org.junit.jupiter.api.Assertions.assertEquals;
+
+              import com.example.ui.pages.ShopPages.CartPage;
+              import com.example.ui.pages.ShopPages.CheckoutPage;
+              import com.example.ui.pages.ShopPages.ProductCard;
+              import com.example.ui.pages.ShopPages.ShopPage;
+              import java.util.List;
+              import org.junit.jupiter.api.Test;
+
+              class ShopPomTest extends BaseTest {
+
+                  @Test
+                  void buyTwoProducts() {
+                      ShopPage shop = new ShopPage(driver).open();
+                      assertEquals(List.of("Testing Mug", "Bug Hunter T-Shirt", "Automation Sticker Pack"),
+                          shop.products().stream().map(ProductCard::name).toList());
+
+                      CartPage cart = shop.add("Testing Mug", "Automation Sticker Pack").goToCart();
+                      assertEquals(List.of("Testing Mug", "Automation Sticker Pack"), cart.itemNames());
+                      assertEquals("£17.49", cart.total());
+
+                      String confirmation = cart.checkout().fillIn("Asha", "Rao", "560001").placeOrder();
+                      assertEquals("Thank you for your order!", confirmation);
+                  }
+
+                  @Test
+                  void checkoutRequiresAPostcode() {
+                      CheckoutPage checkout = new ShopPage(driver).open().add("Testing Mug").goToCart().checkout();
+
+                      String error = checkout.fillIn("Asha", "Rao", "").placeOrderExpectingError();
+
+                      assertEquals("Postcode is required", error);
+                  }
+
+                  @Test
+                  void pricesComeFromTheProductCards() {
+                      assertEquals(20.0, new ShopPage(driver).open().product("Bug Hunter T-Shirt").price());
+                  }
+              }
+        - type: callout
+          tone: note
+          text: >-
+            Each test starts a new browser, so the cart (kept in the browser's localStorage) starts empty every time.
+            Tests that share a browser would need to clear state first — independent tests are easier to trust.
+    practical_implementation:
+      blocks:
+        - type: heading
+          text: PageFactory and other choices
+        - type: table
+          headers: [Choice, Notes]
+          rows:
+            - ['`By` locators (used here)', 'Elements are found fresh each time they are used, so no stale references. Works the same in every language.']
+            - ['Java PageFactory (`@FindBy` + `PageFactory.initElements`)', 'Creates lazy proxies for fields. Still available in the Selenium 4 Java bindings, but it does not wait by itself; the Selenium documentation lists it under Legacy (Selenium 2), and its page-object examples use plain `By` locators.']
+            - ['Screenplay pattern', 'Models actors, tasks and questions instead of pages. Useful for very large suites; more structure to learn.']
+            - ['Loadable components', 'Pages that know how to check they are loaded and load themselves if not.']
+        - type: heading
+          text: Where things belong
+        - type: list
+          items:
+            - '**Page objects:** locators, actions, waits that belong to an action, reading values.'
+            - '**Tests:** scenario, test data and assertions.'
+            - '**Fixtures/base test:** browser start and stop, configuration such as base URL and headless mode.'
+            - '**Components:** repeated parts such as headers, menus, product cards or table rows.'
+    scenarios:
+      blocks:
+        - type: paragraph
+          text: >-
+            A team had 300 Selenium tests written without page objects. A redesign of the checkout form changed six
+            ids, and 140 tests failed. Fixing them took two days. They introduced page objects for the five busiest
+            pages over the next sprint; the next redesign changed eight locators and was fixed in under an hour, all in
+            page classes.
+    common_mistakes:
+      blocks:
+        - type: list
+          items:
+            - '**Page objects that return `void` (`None`) for navigation**, so the test must create the next page itself and can get it wrong.'
+            - '**Hard-coded sleeps inside page methods** — use waits tied to the result of the action.'
+            - '**Assertions hidden inside page methods**, which makes failures harder to read and pages harder to reuse.'
+            - '**Deep inheritance chains of pages** — prefer composition with components.'
+    exercises_intermediate:
+      blocks:
+        - type: exercise
+          prompt: 'Add a `remove`-style capability: write a ShopPage method that returns the names of products whose button says "Added".'
+          solution: '`def added_products(self): return [card.name for card in self.products() if card.root.find_element(By.CSS_SELECTOR, "button.add").text == "Added"]` — better still, add an `is_added` property to `ProductCard` and use it here, keeping the locator inside the component.'
+        - type: exercise
+          prompt: 'Write a test (using the page objects) that checking out with an empty first name shows "First name is required".'
+          solution: '`checkout = ShopPage(driver).open().add("Testing Mug").go_to_cart().checkout()` then `assert checkout.fill_in("", "Rao", "560001").place_order_expecting_error() == "First name is required"`.'
+    interview_questions:
+      blocks:
+        - type: qa
+          items:
+            - q: What is the difference between the Page Object Model and PageFactory?
+              a: >-
+                POM is the design pattern (a class per page with locators and actions). PageFactory is a Java support
+                class that initialises `@FindBy`-annotated `WebElement` fields as lazy proxies. You can do POM without
+                PageFactory; the current Selenium documentation shows page objects with plain `By` locators and lists PageFactory under Legacy.
+            - q: How do you handle a part of the page that appears on many pages, like a header?
+              a: >-
+                Make it a component object (for example `Header`) and give each page object a header field or
+                property. The header's locators and actions are then written once and reused.

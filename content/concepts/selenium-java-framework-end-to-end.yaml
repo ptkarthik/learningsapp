@@ -1,0 +1,1458 @@
+slug: selenium-java-framework-end-to-end
+title: Building a Selenium Java Framework End to End
+summary: Build a complete, runnable Selenium framework in Java — Maven, per-environment configuration, a ThreadLocal driver factory, page objects with built-in waits, TestNG suites, screenshots on failure, Allure steps and attachments, retries, parallel runs, logging and a GitHub Actions workflow — against the practice web shop.
+baseDifficulty: advanced
+estMinutes: 120
+technologies: [selenium, java, testng, maven, allure, ci-cd]
+techVersionNote: Selenium 4.54.0, TestNG 7.12.0, Surefire 3.5.6, Allure Java 3.2.0 + AspectJ 1.9.27, Allure Report 3.33.0, Logback 1.6.8, Java 21 (release 17), headless Chrome.
+provenance:
+  authorKind: ai
+  model: claude-opus-5-5
+  promptVersion: java-fw-1
+prerequisites:
+  - { slug: design-patterns-for-test-frameworks, strength: required }
+  - { slug: testng-in-depth, strength: required }
+  - { slug: maven-for-testers, strength: required }
+  - { slug: selenium-waits, strength: required }
+  - { slug: allure-reporting, strength: recommended }
+  - { slug: java-concurrency-for-testers, strength: recommended }
+  - { slug: java-debugging-and-logging, strength: recommended }
+objectives:
+  beginner:
+    - Lay out a Maven Selenium project and explain what each package is responsible for.
+    - Load configuration per environment with overrides from system properties and environment variables.
+    - Write page objects and tests on top of a ThreadLocal driver manager and a base test class.
+  intermediate:
+    - Capture screenshots on failure and attach them, with steps, to an Allure report.
+    - Organise smoke and regression suites in testng.xml and run tests in parallel safely.
+    - Add retries and logging without hiding real failures.
+  advanced:
+    - Run the framework in GitHub Actions and publish reports and screenshots as artifacts.
+    - Diagnose parallel-run and CI-only failures and decide on thread counts and retry policy.
+    - Extend the framework to remote browsers and new environments without changing tests.
+references:
+  - url: https://www.selenium.dev/documentation/webdriver/
+    title: WebDriver documentation
+    publisher: Selenium
+    isOfficial: true
+  - url: https://testng.org/
+    title: TestNG documentation
+    publisher: TestNG
+    isOfficial: true
+  - url: https://allurereport.org/docs/testng/
+    title: Getting started with Allure TestNG
+    publisher: Allure Report
+    isOfficial: true
+  - url: https://logback.qos.ch/manual/configuration.html
+    title: Logback configuration
+    publisher: QOS.ch
+    isOfficial: true
+  - url: https://docs.github.com/en/actions/use-cases-and-examples/building-and-testing/building-and-testing-java-with-maven
+    title: Building and testing Java with Maven
+    publisher: GitHub
+    isOfficial: true
+
+levels:
+  beginner:
+    what_is:
+      blocks:
+        - type: paragraph
+          text: >-
+            A **test framework** is the code around your tests: how browsers are created, where configuration comes
+            from, how pages are modelled, how failures are recorded and how the suite runs in CI. In this lesson you build
+            a complete one — the kind you would describe in an SDET interview or hand over to a team — and run it against
+            the practice web shop. Every file shown is part of one Maven project that was built and run.
+        - type: code
+          language: text
+          caption: Project layout
+          code: |
+            shop-ui-tests/
+            ├── pom.xml
+            ├── testng.xml                      full regression suite (parallel)
+            ├── testng-smoke.xml                smoke suite
+            ├── .github/workflows/ui-tests.yml  CI pipeline
+            └── src/test/
+                ├── java/com/example/shop/
+                │   ├── config/Config.java              per-environment settings
+                │   ├── driver/DriverFactory.java       builds browsers (Factory)
+                │   ├── driver/DriverManager.java       one browser per thread (ThreadLocal)
+                │   ├── pages/                          page objects with waits and Allure steps
+                │   ├── data/CheckoutDetails.java       test data builder
+                │   ├── listeners/                      logging, retry, screenshots
+                │   └── tests/                          BaseTest and the test classes
+                └── resources/
+                    ├── config/local.properties, ci.properties
+                    ├── logback-test.xml
+                    └── allure.properties
+    why_exists:
+      blocks:
+        - type: paragraph
+          text: >-
+            Selenium only drives a browser. Everything else — "run against staging", "four browsers at once", "show me
+            what the page looked like when it failed", "the smoke suite on every pull request" — is framework work. Teams
+            that skip it end up with scripts that break whenever a URL, a timeout or a browser changes. A small, clear
+            framework keeps each concern in one place, so tests stay short and read like user journeys.
+    analogy:
+      blocks:
+        - type: paragraph
+          text: >-
+            The tests are the actors; the framework is the theatre. It provides the stage (browser), the script binder
+            (page objects), the lighting plan per venue (environment configuration), the CCTV that records anything that
+            goes wrong (screenshots, logs, Allure) and the touring schedule (suites and CI). Actors should never have to
+            build the stage themselves.
+    simple_explanation:
+      blocks:
+        - type: table
+          caption: Responsibilities
+          headers: [Part, Responsible for, Pattern]
+          rows:
+            - ['`Config`', 'Values per environment; overrides from `-D` and environment variables; secrets only from the environment', 'Single source of truth']
+            - ['`DriverFactory`', 'Creating Chrome/Firefox/Edge with the right options', Factory]
+            - ['`DriverManager`', 'Holding one driver per thread; `quit()` + `remove()`', 'ThreadLocal singleton']
+            - ['`BasePage` + pages', 'Locators, waits and user-level actions; no assertions', 'Page Object, fluent interface']
+            - ['`BaseTest`', 'Start and stop a browser around each test; screenshot when a test fails', 'Template method']
+            - ['Listeners', 'Logging results, applying retries', 'Observer']
+            - ['testng.xml', 'Which tests, which groups, how parallel', '-']
+        - type: heading
+          text: Configuration per environment
+        - type: paragraph
+          text: >-
+            `-Denv=ci` selects `config/ci.properties`; any key can be overridden by a system property (`-Dbrowser=firefox`)
+            or an environment variable (`BROWSER=firefox`, the key in upper case with dots replaced by underscores). The
+            order — system property, then environment variable, then file — lets CI change one value without a new file.
+            Real passwords never go in these files: in a real project the `user.*.password` keys would only come from CI
+            secrets as environment variables.
+    practical_implementation:
+      blocks:
+        - type: heading
+          text: Build file and configuration
+        - type: code
+          language: xml
+          caption: pom.xml
+          code: |
+            <?xml version="1.0" encoding="UTF-8"?>
+            <project xmlns="http://maven.apache.org/POM/4.0.0"
+                     xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+                     xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
+              <modelVersion>4.0.0</modelVersion>
+              <groupId>com.example</groupId>
+              <artifactId>shop-ui-tests</artifactId>
+              <version>1.0-SNAPSHOT</version>
+
+              <properties>
+                <maven.compiler.release>17</maven.compiler.release>
+                <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
+                <aspectj.version>1.9.27</aspectj.version>
+                <suiteXml>testng.xml</suiteXml>
+              </properties>
+
+              <dependencyManagement>
+                <dependencies>
+                  <dependency>
+                    <groupId>io.qameta.allure</groupId>
+                    <artifactId>allure-bom</artifactId>
+                    <version>3.2.0</version>
+                    <type>pom</type>
+                    <scope>import</scope>
+                  </dependency>
+                </dependencies>
+              </dependencyManagement>
+
+              <dependencies>
+                <dependency>
+                  <groupId>org.seleniumhq.selenium</groupId>
+                  <artifactId>selenium-java</artifactId>
+                  <version>4.54.0</version>
+                  <scope>test</scope>
+                </dependency>
+                <dependency>
+                  <groupId>org.testng</groupId>
+                  <artifactId>testng</artifactId>
+                  <version>7.12.0</version>
+                  <scope>test</scope>
+                </dependency>
+                <dependency>
+                  <groupId>io.qameta.allure</groupId>
+                  <artifactId>allure-testng</artifactId>
+                  <scope>test</scope>
+                </dependency>
+                <dependency>
+                  <groupId>ch.qos.logback</groupId>
+                  <artifactId>logback-classic</artifactId>
+                  <version>1.6.8</version>
+                  <scope>test</scope>
+                </dependency>
+              </dependencies>
+
+              <build>
+                <plugins>
+                  <plugin>
+                    <groupId>org.apache.maven.plugins</groupId>
+                    <artifactId>maven-surefire-plugin</artifactId>
+                    <!-- 3.5.x runs testng.xml suites; 3.6 dropped suiteXmlFiles (see the TestNG lesson) -->
+                    <version>3.5.6</version>
+                    <configuration>
+                      <suiteXmlFiles>
+                        <suiteXmlFile>${suiteXml}</suiteXmlFile>
+                      </suiteXmlFiles>
+                      <!-- AspectJ weaves @Step methods so Allure records them -->
+                      <argLine>
+                        -javaagent:"${settings.localRepository}/org/aspectj/aspectjweaver/${aspectj.version}/aspectjweaver-${aspectj.version}.jar"
+                      </argLine>
+                    </configuration>
+                    <dependencies>
+                      <dependency>
+                        <groupId>org.aspectj</groupId>
+                        <artifactId>aspectjweaver</artifactId>
+                        <version>${aspectj.version}</version>
+                      </dependency>
+                    </dependencies>
+                  </plugin>
+                </plugins>
+              </build>
+            </project>
+        - type: code
+          language: properties
+          caption: src/test/resources/config/local.properties
+          code: |
+            # Your machine: watch the browser, fail fast, no retries.
+            base.url=http://localhost:3413
+            browser=chrome
+            headless=false
+            timeout.seconds=5
+            retry.count=0
+            # Practice-site users only. Real passwords come from environment variables (USER_ALICE_PASSWORD).
+            user.alice.password=alice-pass
+        - type: code
+          language: properties
+          caption: src/test/resources/config/ci.properties
+          code: |
+            # CI runners: no screen, slower machines, one retry for environment hiccups.
+            base.url=http://localhost:3413
+            browser=chrome
+            headless=true
+            timeout.seconds=10
+            retry.count=1
+            user.alice.password=alice-pass
+        - type: code
+          language: java
+          caption: src/test/java/com/example/shop/config/Config.java
+          code: |
+            package com.example.shop.config;
+
+            import java.io.IOException;
+            import java.io.InputStream;
+            import java.io.UncheckedIOException;
+            import java.util.Properties;
+
+            /** Settings for the environment chosen with -Denv (default: local). */
+            public final class Config {
+
+                private static final String ENV = System.getProperty("env", "local");
+                private static final Properties FILE = load(ENV);
+
+                private Config() {
+                }
+
+                private static Properties load(String env) {
+                    String resource = "/config/" + env + ".properties";
+                    Properties properties = new Properties();
+                    try (InputStream in = Config.class.getResourceAsStream(resource)) {
+                        if (in == null) {
+                            throw new IllegalStateException("No configuration file " + resource + " on the classpath");
+                        }
+                        properties.load(in);
+                    } catch (IOException e) {
+                        throw new UncheckedIOException(e);
+                    }
+                    return properties;
+                }
+
+                /** System property, then environment variable (BASE_URL for base.url), then the file. */
+                public static String get(String key) {
+                    String value = System.getProperty(key);
+                    if (value == null) value = System.getenv(key.toUpperCase().replace('.', '_'));
+                    if (value == null) value = FILE.getProperty(key);
+                    if (value == null) throw new IllegalStateException("Missing setting '" + key + "' for env " + ENV);
+                    return value;
+                }
+
+                public static String env() { return ENV; }
+                public static String baseUrl() { return get("base.url"); }
+                public static String browser() { return get("browser"); }
+                public static boolean headless() { return Boolean.parseBoolean(get("headless")); }
+                public static int timeoutSeconds() { return Integer.parseInt(get("timeout.seconds")); }
+                public static int retryCount() { return Integer.parseInt(get("retry.count")); }
+                public static String passwordFor(String user) { return get("user." + user + ".password"); }
+            }
+        - type: heading
+          text: Browsers
+        - type: code
+          language: java
+          caption: src/test/java/com/example/shop/driver/DriverFactory.java
+          code: |
+            package com.example.shop.driver;
+
+            import org.openqa.selenium.WebDriver;
+            import org.openqa.selenium.chrome.ChromeDriver;
+            import org.openqa.selenium.chrome.ChromeOptions;
+            import org.openqa.selenium.edge.EdgeDriver;
+            import org.openqa.selenium.edge.EdgeOptions;
+            import org.openqa.selenium.firefox.FirefoxDriver;
+            import org.openqa.selenium.firefox.FirefoxOptions;
+
+            public final class DriverFactory {
+
+                private DriverFactory() {
+                }
+
+                public static WebDriver create(String browser, boolean headless) {
+                    return switch (browser.toLowerCase()) {
+                        case "chrome" -> {
+                            ChromeOptions options = new ChromeOptions();
+                            if (headless) options.addArguments("--headless=new");
+                            options.addArguments("--window-size=1366,900");
+                            yield new ChromeDriver(options);
+                        }
+                        case "firefox" -> {
+                            FirefoxOptions options = new FirefoxOptions();
+                            if (headless) options.addArguments("-headless");
+                            yield new FirefoxDriver(options);
+                        }
+                        case "edge" -> {
+                            EdgeOptions options = new EdgeOptions();
+                            if (headless) options.addArguments("--headless=new");
+                            yield new EdgeDriver(options);
+                        }
+                        default -> throw new IllegalArgumentException("Unsupported browser: " + browser);
+                    };
+                }
+            }
+        - type: code
+          language: java
+          caption: src/test/java/com/example/shop/driver/DriverManager.java
+          code: |
+            package com.example.shop.driver;
+
+            import com.example.shop.config.Config;
+            import org.openqa.selenium.WebDriver;
+            import org.slf4j.Logger;
+            import org.slf4j.LoggerFactory;
+
+            /** One browser per thread, so tests can run in parallel. */
+            public final class DriverManager {
+
+                private static final Logger log = LoggerFactory.getLogger(DriverManager.class);
+                private static final ThreadLocal<WebDriver> DRIVER = new ThreadLocal<>();
+
+                private DriverManager() {
+                }
+
+                public static void start() {
+                    log.info("Starting {} (headless={}) for env {}", Config.browser(), Config.headless(), Config.env());
+                    DRIVER.set(DriverFactory.create(Config.browser(), Config.headless()));
+                }
+
+                public static WebDriver driver() {
+                    WebDriver driver = DRIVER.get();
+                    if (driver == null) {
+                        throw new IllegalStateException("No browser for this thread - was DriverManager.start() called?");
+                    }
+                    return driver;
+                }
+
+                public static boolean hasDriver() {
+                    return DRIVER.get() != null;
+                }
+
+                public static void quit() {
+                    WebDriver driver = DRIVER.get();
+                    if (driver != null) {
+                        try {
+                            driver.quit();
+                        } finally {
+                            DRIVER.remove();
+                        }
+                    }
+                }
+            }
+        - type: heading
+          text: Pages
+        - type: code
+          language: java
+          caption: src/test/java/com/example/shop/pages/BasePage.java
+          code: |
+            package com.example.shop.pages;
+
+            import com.example.shop.config.Config;
+            import java.time.Duration;
+            import org.openqa.selenium.By;
+            import org.openqa.selenium.WebDriver;
+            import org.openqa.selenium.WebElement;
+            import org.openqa.selenium.support.ui.ExpectedConditions;
+            import org.openqa.selenium.support.ui.WebDriverWait;
+            import org.slf4j.Logger;
+            import org.slf4j.LoggerFactory;
+
+            public abstract class BasePage {
+
+                protected final Logger log = LoggerFactory.getLogger(getClass());
+                protected final WebDriver driver;
+                protected final WebDriverWait wait;
+
+                protected BasePage(WebDriver driver) {
+                    this.driver = driver;
+                    this.wait = new WebDriverWait(driver, Duration.ofSeconds(Config.timeoutSeconds()));
+                }
+
+                protected void open(String path) {
+                    log.info("Open {}", path);
+                    driver.get(Config.baseUrl() + path);
+                }
+
+                protected WebElement visible(By locator) {
+                    return wait.until(ExpectedConditions.visibilityOfElementLocated(locator));
+                }
+
+                protected void click(By locator) {
+                    wait.until(ExpectedConditions.elementToBeClickable(locator)).click();
+                }
+
+                protected void type(By locator, String text) {
+                    WebElement field = visible(locator);
+                    field.clear();
+                    field.sendKeys(text);
+                }
+
+                protected String text(By locator) {
+                    return visible(locator).getText();
+                }
+            }
+        - type: code
+          language: java
+          caption: src/test/java/com/example/shop/pages/LoginPage.java
+          code: |
+            package com.example.shop.pages;
+
+            import io.qameta.allure.Step;
+            import org.openqa.selenium.By;
+            import org.openqa.selenium.WebDriver;
+
+            public class LoginPage extends BasePage {
+
+                private static final By USERNAME = By.id("username");
+                private static final By PASSWORD = By.id("password");
+                private static final By LOG_IN = By.cssSelector("[data-testid='login-button']");
+                private static final By FLASH = By.id("flash");
+
+                public LoginPage(WebDriver driver) {
+                    super(driver);
+                }
+
+                @Step("Open the login page")
+                public LoginPage open() {
+                    open("/login");
+                    return this;
+                }
+
+                @Step("Log in as {0}")
+                public SecurePage loginAs(String username, String password) {
+                    submit(username, password);
+                    return new SecurePage(driver);
+                }
+
+                @Step("Try to log in as {0}")
+                public LoginPage loginExpectingError(String username, String password) {
+                    submit(username, password);
+                    return this;
+                }
+
+                public String flashMessage() {
+                    return text(FLASH);
+                }
+
+                private void submit(String username, String password) {
+                    type(USERNAME, username);
+                    type(PASSWORD, password);
+                    click(LOG_IN);
+                }
+            }
+        - type: code
+          language: java
+          caption: src/test/java/com/example/shop/pages/SecurePage.java
+          code: |
+            package com.example.shop.pages;
+
+            import org.openqa.selenium.By;
+            import org.openqa.selenium.WebDriver;
+
+            public class SecurePage extends BasePage {
+
+                private static final By FLASH = By.id("flash");
+
+                public SecurePage(WebDriver driver) {
+                    super(driver);
+                }
+
+                public String welcomeMessage() {
+                    return text(FLASH);
+                }
+            }
+        - type: code
+          language: java
+          caption: src/test/java/com/example/shop/pages/ShopPage.java
+          code: |
+            package com.example.shop.pages;
+
+            import io.qameta.allure.Step;
+            import org.openqa.selenium.By;
+            import org.openqa.selenium.WebDriver;
+            import org.openqa.selenium.WebElement;
+            import org.openqa.selenium.support.ui.ExpectedConditions;
+
+            public class ShopPage extends BasePage {
+
+                private static final By CART_COUNT = By.id("cart-count");
+                private static final By CART_LINK = By.id("cart-link");
+
+                public ShopPage(WebDriver driver) {
+                    super(driver);
+                }
+
+                @Step("Open the shop")
+                public ShopPage open() {
+                    open("/shop");
+                    return this;
+                }
+
+                @Step("Add {0} to the cart")
+                public ShopPage addToCart(String productName) {
+                    By product = By.xpath("//li[@data-testid='product'][span[@class='name' and text()='"
+                            + productName + "']]");
+                    WebElement button = visible(product).findElement(By.cssSelector("button.add"));
+                    button.click();
+                    wait.until(ExpectedConditions.textToBePresentInElement(button, "Added"));
+                    return this;
+                }
+
+                public int cartCount() {
+                    return Integer.parseInt(text(CART_COUNT));
+                }
+
+                @Step("Open the cart")
+                public CartPage openCart() {
+                    click(CART_LINK);
+                    return new CartPage(driver);
+                }
+            }
+        - type: code
+          language: java
+          caption: src/test/java/com/example/shop/pages/CartPage.java
+          code: |
+            package com.example.shop.pages;
+
+            import io.qameta.allure.Step;
+            import java.util.List;
+            import org.openqa.selenium.By;
+            import org.openqa.selenium.WebDriver;
+            import org.openqa.selenium.WebElement;
+
+            public class CartPage extends BasePage {
+
+                private static final By ITEMS = By.cssSelector("#cart-items .cart-item");
+                private static final By TOTAL = By.id("total");
+                private static final By CHECKOUT = By.id("checkout");
+
+                public CartPage(WebDriver driver) {
+                    super(driver);
+                }
+
+                public List<String> itemNames() {
+                    visible(TOTAL);
+                    return driver.findElements(ITEMS).stream().map(WebElement::getText).toList();
+                }
+
+                public String total() {
+                    return text(TOTAL);
+                }
+
+                @Step("Go to checkout")
+                public CheckoutPage checkout() {
+                    click(CHECKOUT);
+                    return new CheckoutPage(driver);
+                }
+            }
+        - type: code
+          language: java
+          caption: src/test/java/com/example/shop/pages/CheckoutPage.java
+          code: |
+            package com.example.shop.pages;
+
+            import com.example.shop.data.CheckoutDetails;
+            import io.qameta.allure.Step;
+            import org.openqa.selenium.By;
+            import org.openqa.selenium.WebDriver;
+
+            public class CheckoutPage extends BasePage {
+
+                private static final By FIRST_NAME = By.id("first-name");
+                private static final By LAST_NAME = By.id("last-name");
+                private static final By POSTCODE = By.id("postcode");
+                private static final By PLACE_ORDER = By.id("continue");
+                private static final By ERROR = By.id("error");
+
+                public CheckoutPage(WebDriver driver) {
+                    super(driver);
+                }
+
+                @Step("Open the checkout page directly")
+                public CheckoutPage open() {
+                    open("/checkout");
+                    return this;
+                }
+
+                @Step("Enter checkout details {0}")
+                public CheckoutPage enter(CheckoutDetails details) {
+                    type(FIRST_NAME, details.firstName());
+                    type(LAST_NAME, details.lastName());
+                    type(POSTCODE, details.postcode());
+                    return this;
+                }
+
+                @Step("Place the order")
+                public OrderCompletePage placeOrder() {
+                    click(PLACE_ORDER);
+                    return new OrderCompletePage(driver);
+                }
+
+                @Step("Place the order, expecting an error")
+                public String placeOrderExpectingError() {
+                    click(PLACE_ORDER);
+                    return text(ERROR);
+                }
+            }
+        - type: code
+          language: java
+          caption: src/test/java/com/example/shop/pages/OrderCompletePage.java
+          code: |
+            package com.example.shop.pages;
+
+            import org.openqa.selenium.By;
+            import org.openqa.selenium.WebDriver;
+
+            public class OrderCompletePage extends BasePage {
+
+                private static final By HEADING = By.id("complete");
+
+                public OrderCompletePage(WebDriver driver) {
+                    super(driver);
+                }
+
+                public String heading() {
+                    return text(HEADING);
+                }
+            }
+        - type: code
+          language: java
+          caption: src/test/java/com/example/shop/data/CheckoutDetails.java
+          code: |
+            package com.example.shop.data;
+
+            public record CheckoutDetails(String firstName, String lastName, String postcode) {
+
+                public static Builder aCustomer() {
+                    return new Builder();
+                }
+
+                public static final class Builder {
+                    private String firstName = "Alice";
+                    private String lastName = "Tester";
+                    private String postcode = "AB1 2CD";
+
+                    public Builder withFirstName(String value) { firstName = value; return this; }
+                    public Builder withLastName(String value) { lastName = value; return this; }
+                    public Builder withPostcode(String value) { postcode = value; return this; }
+
+                    public CheckoutDetails build() {
+                        return new CheckoutDetails(firstName, lastName, postcode);
+                    }
+                }
+            }
+        - type: heading
+          text: Base test and the tests
+        - type: code
+          language: java
+          caption: src/test/java/com/example/shop/tests/BaseTest.java
+          code: |
+            package com.example.shop.tests;
+
+            import com.example.shop.driver.DriverManager;
+            import com.example.shop.listeners.Screenshots;
+            import java.lang.reflect.Method;
+            import org.openqa.selenium.WebDriver;
+            import org.slf4j.Logger;
+            import org.slf4j.LoggerFactory;
+            import org.testng.ITestResult;
+            import org.testng.annotations.AfterMethod;
+            import org.testng.annotations.BeforeMethod;
+
+            public abstract class BaseTest {
+
+                private static final Logger log = LoggerFactory.getLogger(BaseTest.class);
+
+                @BeforeMethod(alwaysRun = true)
+                public void startBrowser(Method method) {
+                    log.info("START {}", method.getName());
+                    DriverManager.start();
+                }
+
+                /** Runs after every test: screenshot first (the browser is still open), then quit. */
+                @AfterMethod(alwaysRun = true)
+                public void stopBrowser(ITestResult result) {
+                    try {
+                        // A retried attempt is already marked SKIP here, so check wasRetried() as well.
+                        boolean failed = result.getStatus() == ITestResult.FAILURE || result.wasRetried();
+                        if (failed && DriverManager.hasDriver()) {
+                            Screenshots.capture(result.getMethod().getMethodName());
+                        }
+                    } finally {
+                        DriverManager.quit();
+                    }
+                }
+
+                protected WebDriver driver() {
+                    return DriverManager.driver();
+                }
+            }
+        - type: code
+          language: java
+          caption: src/test/java/com/example/shop/tests/LoginTest.java
+          code: |
+            package com.example.shop.tests;
+
+            import static org.testng.Assert.assertEquals;
+
+            import com.example.shop.config.Config;
+            import com.example.shop.pages.LoginPage;
+            import io.qameta.allure.Feature;
+            import io.qameta.allure.Severity;
+            import io.qameta.allure.SeverityLevel;
+            import org.testng.annotations.DataProvider;
+            import org.testng.annotations.Test;
+
+            @Feature("Login")
+            public class LoginTest extends BaseTest {
+
+                @Test(groups = {"smoke", "regression"}, description = "A registered user can log in")
+                @Severity(SeverityLevel.BLOCKER)
+                public void validUserIsWelcomed() {
+                    String welcome = new LoginPage(driver()).open()
+                            .loginAs("alice", Config.passwordFor("alice"))
+                            .welcomeMessage();
+
+                    assertEquals(welcome, "Welcome, alice!");
+                }
+
+                @DataProvider(name = "badCredentials")
+                public Object[][] badCredentials() {
+                    return new Object[][] {
+                        {"alice", "wrong-pass"},
+                        {"mallory", "alice-pass"},
+                        {"", ""},
+                    };
+                }
+
+                @Test(groups = "regression", dataProvider = "badCredentials",
+                      description = "Wrong credentials show one generic error")
+                public void badCredentialsAreRejected(String username, String password) {
+                    String error = new LoginPage(driver()).open()
+                            .loginExpectingError(username, password)
+                            .flashMessage();
+
+                    assertEquals(error, "Invalid username or password");
+                }
+            }
+        - type: code
+          language: java
+          caption: src/test/java/com/example/shop/tests/ShopTest.java
+          code: |
+            package com.example.shop.tests;
+
+            import static org.testng.Assert.assertEquals;
+
+            import com.example.shop.pages.CartPage;
+            import com.example.shop.pages.ShopPage;
+            import io.qameta.allure.Feature;
+            import java.util.List;
+            import org.testng.annotations.Test;
+
+            @Feature("Cart")
+            public class ShopTest extends BaseTest {
+
+                @Test(groups = {"smoke", "regression"}, description = "Adding a product updates the cart count")
+                public void addingUpdatesTheCount() {
+                    ShopPage shop = new ShopPage(driver()).open().addToCart("Testing Mug");
+
+                    assertEquals(shop.cartCount(), 1);
+                }
+
+                @Test(groups = "regression", description = "The cart lists products and totals their prices")
+                public void cartTotalsPrices() {
+                    CartPage cart = new ShopPage(driver()).open()
+                            .addToCart("Testing Mug")
+                            .addToCart("Bug Hunter T-Shirt")
+                            .openCart();
+
+                    assertEquals(cart.itemNames(), List.of("Testing Mug", "Bug Hunter T-Shirt"));
+                    assertEquals(cart.total(), "£32.50");
+                }
+            }
+        - type: code
+          language: java
+          caption: src/test/java/com/example/shop/tests/CheckoutTest.java
+          code: |
+            package com.example.shop.tests;
+
+            import static org.testng.Assert.assertEquals;
+
+            import com.example.shop.data.CheckoutDetails;
+            import com.example.shop.pages.CheckoutPage;
+            import com.example.shop.pages.ShopPage;
+            import io.qameta.allure.Feature;
+            import io.qameta.allure.Severity;
+            import io.qameta.allure.SeverityLevel;
+            import org.testng.annotations.DataProvider;
+            import org.testng.annotations.Test;
+
+            @Feature("Checkout")
+            public class CheckoutTest extends BaseTest {
+
+                @Test(groups = {"smoke", "regression"}, description = "A customer can buy a product")
+                @Severity(SeverityLevel.CRITICAL)
+                public void customerCompletesAnOrder() {
+                    String heading = new ShopPage(driver()).open()
+                            .addToCart("Automation Sticker Pack")
+                            .openCart()
+                            .checkout()
+                            .enter(CheckoutDetails.aCustomer().build())
+                            .placeOrder()
+                            .heading();
+
+                    assertEquals(heading, "Thank you for your order!");
+                }
+
+                @DataProvider(name = "missingFields")
+                public Object[][] missingFields() {
+                    return new Object[][] {
+                        {CheckoutDetails.aCustomer().withFirstName("").build(), "First name is required"},
+                        {CheckoutDetails.aCustomer().withLastName(" ").build(), "Last name is required"},
+                        {CheckoutDetails.aCustomer().withPostcode("").build(), "Postcode is required"},
+                    };
+                }
+
+                @Test(groups = "regression", dataProvider = "missingFields",
+                      description = "Every checkout field is required")
+                public void missingFieldsAreReported(CheckoutDetails details, String expectedError) {
+                    String error = new ShopPage(driver()).open()
+                            .addToCart("Testing Mug")
+                            .openCart()
+                            .checkout()
+                            .enter(details)
+                            .placeOrderExpectingError();
+
+                    assertEquals(error, expectedError);
+                }
+
+                @Test(groups = "regression", description = "An empty cart cannot be checked out")
+                public void emptyCartCannotBeCheckedOut() {
+                    String error = new CheckoutPage(driver()).open()
+                            .enter(CheckoutDetails.aCustomer().build())
+                            .placeOrderExpectingError();
+
+                    assertEquals(error, "Your cart is empty");
+                }
+            }
+        - type: code
+          language: xml
+          caption: testng-smoke.xml
+          code: |
+            <!DOCTYPE suite SYSTEM "https://testng.org/testng-1.0.dtd">
+            <suite name="Shop smoke">
+              <listeners>
+                <listener class-name="com.example.shop.listeners.LoggingListener"/>
+              </listeners>
+              <test name="Smoke">
+                <groups>
+                  <run>
+                    <include name="smoke"/>
+                  </run>
+                </groups>
+                <packages>
+                  <package name="com.example.shop.tests"/>
+                </packages>
+              </test>
+            </suite>
+        - type: code
+          language: text
+          caption: Output of mvn test -DsuiteXml=testng-smoke.xml -Dheadless=true
+          code: |
+            12:02:52.624 [main] INFO  BaseTest - START customerCompletesAnOrder
+            12:02:52.636 [main] INFO  DriverManager - Starting chrome (headless=true) for env local
+            12:02:55.275 [main] INFO  ShopPage - Open /shop
+            12:02:56.107 [main] INFO  LoggingListener - PASS customerCompletesAnOrder
+            12:02:56.422 [main] INFO  BaseTest - START validUserIsWelcomed
+            12:02:56.422 [main] INFO  DriverManager - Starting chrome (headless=true) for env local
+            12:02:57.573 [main] INFO  LoginPage - Open /login
+            12:02:58.509 [main] INFO  LoggingListener - PASS validUserIsWelcomed
+            12:02:58.795 [main] INFO  BaseTest - START addingUpdatesTheCount
+            ...
+            [INFO] Tests run: 3, Failures: 0, Errors: 0, Skipped: 0
+            [INFO] BUILD SUCCESS
+    common_mistakes:
+      blocks:
+        - type: list
+          items:
+            - '**Configuration scattered as constants in tests.** Every URL, timeout and browser name belongs in `Config`; tests ask for meaning (`Config.baseUrl()`), not values.'
+            - '**Creating drivers inside page objects or tests.** Only `DriverManager` creates and quits browsers; page objects receive the driver.'
+            - '**Assertions in page objects** — they return data; tests assert.'
+            - '**Committing real passwords in properties files.** Read them from environment variables filled by CI secrets.'
+            - '**Static `WebDriver` fields "for convenience".** They break the moment tests run in parallel.'
+    exercises_beginner:
+      blocks:
+        - type: exercise
+          prompt: Add a `staging.properties` file for `https://staging.shop.example.test` that runs Firefox headless, and write the command to run the smoke suite against it.
+          solution: |
+            ```properties
+            base.url=https://staging.shop.example.test
+            browser=firefox
+            headless=true
+            timeout.seconds=10
+            retry.count=1
+            ```
+            Save it as `src/test/resources/config/staging.properties` (no password line — set `USER_ALICE_PASSWORD` in the environment) and run `mvn test -Denv=staging -DsuiteXml=testng-smoke.xml`.
+        - type: exercise
+          prompt: Write a test that adds all three products and checks the cart total is £37.49.
+          solution: |
+            ```java
+            @Test(groups = "regression")
+            public void cartTotalForAllProducts() {
+                CartPage cart = new ShopPage(driver()).open()
+                        .addToCart("Testing Mug")
+                        .addToCart("Bug Hunter T-Shirt")
+                        .addToCart("Automation Sticker Pack")
+                        .openCart();
+                assertEquals(cart.total(), "£37.49");
+            }
+            ```
+        - type: exercise
+          prompt: 'With `BASE_URL=http://localhost:9999` in the environment and `-Dbase.url=http://localhost:3413` on the command line, which URL do the tests use, and why?'
+          solution: '`http://localhost:3413`. `Config.get` checks the system property first, then the environment variable, then the file.'
+    interview_questions:
+      blocks:
+        - type: qa
+          items:
+            - q: Walk me through the architecture of your Selenium framework.
+              a: >-
+                Maven project with TestNG. A `Config` class loads per-environment properties selected with `-Denv` and
+                lets system properties and environment variables override them; secrets come only from the environment.
+                A `DriverFactory` builds browsers from configuration and a `DriverManager` keeps one per thread in a
+                ThreadLocal. Page objects extend a `BasePage` with explicit waits, return the next page and never assert.
+                A `BaseTest` starts and quits the browser and takes a screenshot on failure. Listeners log results and
+                apply a limited retry. testng.xml files define smoke and regression suites and parallelism. Allure
+                collects steps and screenshots, and GitHub Actions runs the suites and publishes the report.
+            - q: How do you run the same tests against different environments?
+              a: >-
+                One properties file per environment, chosen with `-Denv=…`, with system properties and environment
+                variables taking precedence so CI can override single values. Tests only call `Config`, so nothing in
+                the tests changes.
+    topic_assessment:
+      blocks:
+        - type: qa
+          items:
+            - q: Which class is the only one allowed to create and quit browsers?
+              a: '`DriverManager` (using `DriverFactory`).'
+            - q: Why does `BaseTest.stopBrowser` take the screenshot before calling `quit()`?
+              a: Because after `quit()` the browser session is gone and no screenshot can be taken.
+  intermediate:
+    internals:
+      blocks:
+        - type: heading
+          text: What happens when a test fails
+        - type: steps
+          items:
+            - title: The assertion throws
+              text: 'TestNG marks the result as FAILURE. The browser is still open on the page where it happened.'
+            - title: '@AfterMethod runs'
+              text: '`BaseTest.stopBrowser` sees `ITestResult.FAILURE` (or, for an attempt that will be retried, `SKIP` with `wasRetried()` true), calls `Screenshots.capture`, which saves `target/screenshots/<test>-<time>.png` and attaches the same bytes to the Allure result; then the driver quits.'
+            - title: Retry analyzer
+              text: 'If `retry.count` allows, `RetryAnalyzer` asks TestNG to run the test again. The failed attempt is reported as skipped; the next attempt gets a fresh browser through `@BeforeMethod`.'
+            - title: Listeners and Allure
+              text: '`LoggingListener` logs the outcome. The Allure TestNG listener (registered automatically through Java''s service loader) writes a JSON result with steps and attachments to `target/allure-results`.'
+        - type: callout
+          tone: note
+          text: >-
+            Why not take the screenshot in `ITestListener.onTestFailure`? The order in which TestNG calls listeners and
+            `@AfterMethod` is easy to get wrong, and if the browser is already quit the screenshot fails. Taking it in the
+            same `@AfterMethod` that quits the browser guarantees the order.
+        - type: heading
+          text: Parallel safety
+        - type: paragraph
+          text: >-
+            testng.xml runs **methods** in parallel on three threads. That is safe here because every piece of mutable
+            state is per thread or per test: the driver lives in a ThreadLocal, page objects are created inside the
+            test, the cart lives in each browser's own local storage, and data providers build new objects per row.
+            Logback's `[%thread]` in the log pattern shows which thread did what — invaluable when reading a parallel
+            log.
+    practical_implementation:
+      blocks:
+        - type: code
+          language: java
+          caption: src/test/java/com/example/shop/listeners/Screenshots.java
+          code: |
+            package com.example.shop.listeners;
+
+            import com.example.shop.driver.DriverManager;
+            import io.qameta.allure.Allure;
+            import io.qameta.allure.AttachmentOptions;
+            import java.io.ByteArrayInputStream;
+            import java.io.IOException;
+            import java.nio.file.Files;
+            import java.nio.file.Path;
+            import org.openqa.selenium.OutputType;
+            import org.openqa.selenium.TakesScreenshot;
+            import org.slf4j.Logger;
+            import org.slf4j.LoggerFactory;
+
+            public final class Screenshots {
+
+                private static final Logger log = LoggerFactory.getLogger(Screenshots.class);
+
+                private Screenshots() {
+                }
+
+                public static void capture(String testName) {
+                    try {
+                        byte[] png = ((TakesScreenshot) DriverManager.driver()).getScreenshotAs(OutputType.BYTES);
+                        Path file = Path.of("target", "screenshots", testName + "-" + System.currentTimeMillis() + ".png");
+                        Files.createDirectories(file.getParent());
+                        Files.write(file, png);
+                        Allure.attachment("Screenshot on failure", "image/png", new ByteArrayInputStream(png),
+                                AttachmentOptions.withFileExtension(".png"));
+                        log.warn("Saved screenshot {}", file);
+                    } catch (IOException | RuntimeException e) {
+                        // A broken screenshot must never hide the real test failure.
+                        log.error("Could not take a screenshot for {}", testName, e);
+                    }
+                }
+            }
+        - type: code
+          language: java
+          caption: src/test/java/com/example/shop/listeners/LoggingListener.java
+          code: |
+            package com.example.shop.listeners;
+
+            import org.slf4j.Logger;
+            import org.slf4j.LoggerFactory;
+            import org.testng.ITestListener;
+            import org.testng.ITestResult;
+
+            public class LoggingListener implements ITestListener {
+
+                private static final Logger log = LoggerFactory.getLogger(LoggingListener.class);
+
+                @Override
+                public void onTestSuccess(ITestResult result) {
+                    log.info("PASS {}", result.getMethod().getMethodName());
+                }
+
+                @Override
+                public void onTestFailure(ITestResult result) {
+                    log.error("FAIL {}: {}", result.getMethod().getMethodName(), result.getThrowable().toString());
+                }
+
+                @Override
+                public void onTestSkipped(ITestResult result) {
+                    log.warn("SKIP {}{}", result.getMethod().getMethodName(),
+                            result.wasRetried() ? " (failed attempt, will be retried)" : "");
+                }
+            }
+        - type: code
+          language: java
+          caption: src/test/java/com/example/shop/listeners/RetryAnalyzer.java
+          code: |
+            package com.example.shop.listeners;
+
+            import com.example.shop.config.Config;
+            import org.slf4j.Logger;
+            import org.slf4j.LoggerFactory;
+            import org.testng.IRetryAnalyzer;
+            import org.testng.ITestResult;
+
+            /** Retries a failed test retry.count times (0 locally, 1 in CI). */
+            public class RetryAnalyzer implements IRetryAnalyzer {
+
+                private static final Logger log = LoggerFactory.getLogger(RetryAnalyzer.class);
+                private int attempts = 0;
+
+                @Override
+                public boolean retry(ITestResult result) {
+                    if (attempts < Config.retryCount()) {
+                        attempts++;
+                        log.warn("Retrying {} (retry {} of {})", result.getMethod().getMethodName(),
+                                attempts, Config.retryCount());
+                        return true;
+                    }
+                    return false;
+                }
+            }
+        - type: code
+          language: java
+          caption: src/test/java/com/example/shop/listeners/RetryTransformer.java
+          code: |
+            package com.example.shop.listeners;
+
+            import java.lang.reflect.Constructor;
+            import java.lang.reflect.Method;
+            import org.testng.IAnnotationTransformer;
+            import org.testng.annotations.ITestAnnotation;
+
+            public class RetryTransformer implements IAnnotationTransformer {
+
+                @Override
+                public void transform(ITestAnnotation annotation, Class testClass,
+                                      Constructor testConstructor, Method testMethod) {
+                    annotation.setRetryAnalyzer(RetryAnalyzer.class);
+                }
+            }
+        - type: code
+          language: xml
+          caption: testng.xml
+          code: |
+            <!DOCTYPE suite SYSTEM "https://testng.org/testng-1.0.dtd">
+            <suite name="Shop regression" parallel="methods" thread-count="3">
+              <listeners>
+                <listener class-name="com.example.shop.listeners.LoggingListener"/>
+                <listener class-name="com.example.shop.listeners.RetryTransformer"/>
+              </listeners>
+              <test name="Regression">
+                <groups>
+                  <run>
+                    <include name="regression"/>
+                  </run>
+                </groups>
+                <packages>
+                  <package name="com.example.shop.tests"/>
+                </packages>
+              </test>
+            </suite>
+        - type: code
+          language: xml
+          caption: src/test/resources/logback-test.xml
+          code: |
+            <configuration>
+              <property name="PATTERN" value="%d{HH:mm:ss.SSS} [%thread] %-5level %logger{0} - %msg%n"/>
+
+              <appender name="CONSOLE" class="ch.qos.logback.core.ConsoleAppender">
+                <encoder>
+                  <pattern>${PATTERN}</pattern>
+                </encoder>
+              </appender>
+
+              <appender name="FILE" class="ch.qos.logback.core.FileAppender">
+                <file>target/logs/tests.log</file>
+                <append>false</append>
+                <encoder>
+                  <pattern>${PATTERN}</pattern>
+                </encoder>
+              </appender>
+
+              <!-- our framework at INFO, libraries only when something is wrong -->
+              <logger name="com.example.shop" level="INFO"/>
+              <root level="WARN">
+                <appender-ref ref="CONSOLE"/>
+                <appender-ref ref="FILE"/>
+              </root>
+            </configuration>
+        - type: code
+          language: properties
+          caption: src/test/resources/allure.properties
+          code: |
+            allure.results.directory=target/allure-results
+        - type: code
+          language: text
+          caption: Output of mvn test -Denv=ci (shortened)
+          code: |
+            12:02:25.435 [TestNG-test-Regression-2] INFO  BaseTest - START emptyCartCannotBeCheckedOut
+            12:02:25.435 [TestNG-test-Regression-3] INFO  BaseTest - START missingFieldsAreReported
+            12:02:25.435 [TestNG-test-Regression-1] INFO  BaseTest - START customerCompletesAnOrder
+            12:02:25.450 [TestNG-test-Regression-3] INFO  DriverManager - Starting chrome (headless=true) for env ci
+            12:02:25.450 [TestNG-test-Regression-2] INFO  DriverManager - Starting chrome (headless=true) for env ci
+            12:02:25.450 [TestNG-test-Regression-1] INFO  DriverManager - Starting chrome (headless=true) for env ci
+            12:02:28.765 [TestNG-test-Regression-3] INFO  ShopPage - Open /shop
+            12:02:28.765 [TestNG-test-Regression-1] INFO  ShopPage - Open /shop
+            12:02:29.722 [TestNG-test-Regression-2] INFO  LoggingListener - PASS emptyCartCannotBeCheckedOut
+            12:02:30.048 [TestNG-test-Regression-1] INFO  LoggingListener - PASS customerCompletesAnOrder
+            12:02:30.075 [TestNG-test-Regression-3] INFO  LoggingListener - PASS missingFieldsAreReported
+            ...
+            [INFO] Tests run: 11, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 15.32 s -- in TestSuite
+            [INFO] BUILD SUCCESS
+        - type: paragraph
+          text: >-
+            Generate and open the Allure report with the Allure Report command-line tool from npm (see the Allure
+            lesson): `npx allure generate --clean target/allure-results`, then `npx allure open`. In this run the results
+            folder held one `…-result.json` per test with steps such as "Add Testing Mug to the cart", and a failed test
+            produced a `…-attachment.png` next to them. Each test shows its
+            `@Step` calls — "Log in as alice", "Add Testing Mug to the cart" — and failed tests carry the screenshot.
+        - type: paragraph
+          text: >-
+            To check the failure path, a deliberately wrong test (expecting a cart count of 5) was added temporarily and
+            the suite run with `-Denv=ci`. The log showed the full story, and `target/screenshots/` held one PNG per
+            attempt:
+        - type: code
+          language: text
+          caption: Log of a deliberately failing test with one retry (shortened)
+          code: |
+            [TestNG-test-Regression-2] INFO  BaseTest - START deliberatelyWrong
+            [TestNG-test-Regression-2] WARN  RetryAnalyzer - Retrying deliberatelyWrong (retry 1 of 1)
+            [TestNG-test-Regression-2] WARN  LoggingListener - SKIP deliberatelyWrong (failed attempt, will be retried)
+            [TestNG-test-Regression-2] WARN  Screenshots - Saved screenshot target\screenshots\deliberatelyWrong-….png
+            [TestNG-test-Regression-2] INFO  BaseTest - START deliberatelyWrong
+            [TestNG-test-Regression-2] ERROR LoggingListener - FAIL deliberatelyWrong: java.lang.AssertionError: expected [5] but found [0]
+            [TestNG-test-Regression-2] WARN  Screenshots - Saved screenshot target\screenshots\deliberatelyWrong-….png
+            [ERROR] Tests run: 13, Failures: 1, Errors: 0, Skipped: 1
+        - type: callout
+          tone: warning
+          text: >-
+            The first version of `BaseTest` checked only `ITestResult.FAILURE`, and the run above then produced a
+            screenshot for the second attempt only: by the time `@AfterMethod` runs, TestNG has already re-labelled an
+            attempt that will be retried as SKIP. Checking `result.wasRetried()` as well captures every failed attempt.
+    scenarios:
+      blocks:
+        - type: paragraph
+          text: >-
+            **A failure with evidence.** A pull request changed the checkout button's id. The CI run failed in
+            `customerCompletesAnOrder` with a `TimeoutException` waiting for `By.id: continue`. The Allure report showed
+            the last successful step ("Enter checkout details …"), the screenshot showed the button on the page, and the
+            log showed which thread and test it was. The fix was one locator constant in `CheckoutPage`; no test changed.
+        - type: paragraph
+          text: >-
+            **A retry that hid a bug.** Locally `retry.count` is 0; in CI it is 1. For two weeks `cartTotalsPrices` failed
+            on its first attempt about one run in five and passed on retry, so the pipeline stayed green. The Allure
+            report's retries tab made it visible: the cart total was rendered before the cart script finished. The team
+            fixed the page (and could have waited for the total instead). Retries should buy time to investigate, not
+            replace investigation.
+    common_mistakes:
+      blocks:
+        - type: list
+          items:
+            - '**Screenshots that throw.** If taking a screenshot fails, the original failure must still be reported — hence the `catch` in `Screenshots.capture`.'
+            - '**Setting `parallel="methods"` with a non-ThreadLocal driver.** Always check every static and instance field before raising the thread count.'
+            - '**Logging at DEBUG for everything.** Parallel logs become unreadable; log user-level actions at INFO and use the thread name.'
+            - '**Forgetting the AspectJ agent.** Without `-javaagent:…aspectjweaver…jar` the tests pass, but Allure shows no steps.'
+            - '**Data providers that share objects between rows.** A mutable object reused across rows becomes shared state as soon as rows run in parallel.'
+    exercises_intermediate:
+      blocks:
+        - type: exercise
+          prompt: Attach the current page URL to every failed test's Allure result, next to the screenshot.
+          solution: |
+            ```java
+            // in Screenshots.capture, after the screenshot attachment
+            Allure.attachment("URL at failure", DriverManager.driver().getCurrentUrl());
+            ```
+            `Allure.attachment(name, content)` attaches plain text (Allure Java 3 renamed the Allure 2 method `addAttachment` to `attachment`). Add more context the same way (page title, a cookie) — but never secrets.
+        - type: exercise
+          prompt: Two tests pass alone but fail together when the suite runs in parallel. What do you check, in order?
+          solution: |
+            1. Static or shared instance fields: a driver, page object, test-data object or counter that is not per thread.
+            2. Shared test data: the same user, cart or order used by both tests — give each test its own data.
+            3. Shared external state: a setting or feature flag one test changes and the other reads (`@Test(singleThreaded…)`, a lock, or a separate account).
+            4. `ThreadLocal` hygiene: `remove()` after `quit()` so a reused thread does not see an old driver.
+            5. Resource limits: too many browsers for the machine, causing timeouts that look like logic failures.
+            Run the two tests together with `thread-count="2"` and read the log by thread name to confirm the cause.
+    interview_questions:
+      blocks:
+        - type: qa
+          items:
+            - q: How do you capture screenshots on failure in parallel runs?
+              a: >-
+                In the `@AfterMethod(alwaysRun = true)` of the base test I check `ITestResult` for FAILURE, take the
+                screenshot from the ThreadLocal driver of the current thread, save it with the test name and a timestamp,
+                attach it to Allure, and only then quit the driver. Because each thread has its own driver, the
+                screenshot always belongs to the failing test.
+            - q: What is your retry policy?
+              a: >-
+                No retries locally; at most one in CI for UI tests, applied globally through an annotation transformer.
+                Retries are visible in reports and logs, and any test that needs a retry repeatedly gets a ticket. API and
+                unit tests are never retried.
+  advanced:
+    internals:
+      blocks:
+        - type: heading
+          text: Scaling the framework
+        - type: table
+          headers: [Decision, Guidance]
+          rows:
+            - ['Thread count', 'Start at the number of CPU cores on the runner (a GitHub-hosted Linux runner has a few). Each headless Chrome needs a few hundred MB of memory; measure, then raise. More threads than the application can serve only produces timeouts.']
+            - ['Grid or cloud', 'Add a `remote` branch to `DriverFactory` that creates a `RemoteWebDriver` from `Config.get("grid.url")`; tests do not change.']
+            - ['Test data', 'Each test creates its own data (users, carts) through the API; parallel tests must never share a mutable account.']
+            - ['Suites', 'Smoke on every pull request (minutes), regression nightly or before release, cross-browser weekly.']
+            - ['Flaky tests', 'Quarantine with a `quarantine` group excluded from the gating suite, tracked in a ticket; never delete silently.']
+            - ['Reports', 'Allure for humans, Surefire JUnit XML for CI dashboards; keep screenshots and logs as artifacts for at least a week.']
+        - type: paragraph
+          text: >-
+            A framework is never finished, but its boundaries should be stable: tests talk to page objects and
+            configuration; page objects talk to `BasePage`; only `DriverManager` talks to `DriverFactory`. As long as
+            those boundaries hold, adding browsers, environments or a Grid is a change in one class.
+    practical_implementation:
+      blocks:
+        - type: heading
+          text: The GitHub Actions workflow
+        - type: paragraph
+          text: >-
+            The workflow below starts the practice shop (copy `practice-web.mjs` into the project root), runs the chosen
+            suite with the `ci` environment, builds the Allure report even when tests fail, and uploads the report,
+            screenshots and logs as one artifact. GitHub-hosted Ubuntu runners come with Chrome installed, and Selenium
+            Manager fetches the matching driver.
+        - type: code
+          language: yaml
+          caption: .github/workflows/ui-tests.yml
+          code: |
+            name: ui-tests
+
+            on:
+              pull_request:
+              push:
+                branches: [main]
+              workflow_dispatch:
+                inputs:
+                  suite:
+                    description: TestNG suite file
+                    default: testng-smoke.xml
+
+            jobs:
+              ui-tests:
+                runs-on: ubuntu-latest
+                timeout-minutes: 30
+                steps:
+                  - uses: actions/checkout@v7
+
+                  - uses: actions/setup-java@v6
+                    with:
+                      distribution: temurin
+                      java-version: '21'
+                      cache: maven
+
+                  - uses: actions/setup-node@v7
+                    with:
+                      node-version: '24'
+
+                  - name: Start the practice shop
+                    run: |
+                      PORT=3413 node practice-web.mjs &
+                      for i in $(seq 1 30); do curl -sf http://localhost:3413/shop > /dev/null && break; sleep 1; done
+
+                  - name: Run UI tests
+                    run: mvn -B test -Denv=ci -DsuiteXml=${{ github.event.inputs.suite || 'testng.xml' }}
+                    env:
+                      USER_ALICE_PASSWORD: ${{ secrets.USER_ALICE_PASSWORD }}
+
+                  - name: Build the Allure report
+                    if: always()
+                    run: npx --yes allure@3.33.0 generate --clean target/allure-results
+
+                  - uses: actions/upload-artifact@v7
+                    if: always()
+                    with:
+                      name: ui-test-results
+                      path: |
+                        allure-report/
+                        target/screenshots/
+                        target/logs/
+                        target/surefire-reports/
+                      retention-days: 14
+        - type: list
+          items:
+            - '`if: always()` makes the report and upload steps run even when the test step failed — exactly when you need them.'
+            - '`USER_ALICE_PASSWORD` comes from repository secrets and overrides the properties file through `Config.get`. If the secret is not defined, the expression is empty and the file''s practice value is used.'
+            - 'Pull requests and pushes run the full regression file; a manual run (`workflow_dispatch`) defaults to the smoke suite.'
+        - type: callout
+          tone: warning
+          text: >-
+            An empty environment variable is still a value. If `USER_ALICE_PASSWORD` is set to an empty string, `System.getenv`
+            returns `""`, not null, and `Config.get` would use it. In a real project make `Config.get` treat blank values
+            as missing, or only export the variable when the secret exists.
+    scenarios:
+      blocks:
+        - type: paragraph
+          text: >-
+            **Green locally, red in CI.** Tests passed on laptops but timed out in CI at `elementToBeClickable`. The
+            Allure screenshot showed a cookie banner covering the button — CI's fresh browser profile had no consent
+            cookie, while developers had clicked it months ago. The team added a consent cookie in the login strategy
+            for test environments and a dedicated test for the banner itself.
+        - type: paragraph
+          text: >-
+            **Six threads, slower suite.** Raising `thread-count` from 3 to 6 on a two-core runner made the suite slower
+            and flakier: browsers competed for CPU and page loads hit the 10-second timeout. Measuring showed 3 threads
+            was the sweet spot; for more speed the team split the suite across two CI jobs instead.
+    common_mistakes:
+      blocks:
+        - type: list
+          items:
+            - '**Raising timeouts to hide slowness.** A 60-second timeout makes every real failure take a minute; fix the wait condition or the environment.'
+            - '**Artifacts only on success.** Upload reports with `if: always()`.'
+            - '**Tests that depend on the state left by other tests.** They fail randomly in parallel and cannot be retried in isolation.'
+            - '**One giant suite for everything.** Separate fast gating suites from long regression runs.'
+    exercises_advanced:
+      blocks:
+        - type: exercise
+          prompt: Add Grid support so `mvn test -Dbrowser=remote -Dgrid.url=http://localhost:4444` runs Chrome on a Selenium Grid, without changing any test.
+          solution: |
+            ```java
+            // DriverFactory.create
+            case "remote" -> {
+                ChromeOptions options = new ChromeOptions();
+                if (headless) options.addArguments("--headless=new");
+                try {
+                    yield new RemoteWebDriver(URI.create(Config.get("grid.url")).toURL(), options);
+                } catch (MalformedURLException e) {
+                    throw new IllegalArgumentException("Bad grid.url", e);
+                }
+            }
+            ```
+            Only `DriverFactory` changes; the Selenium Grid lesson shows how to start a Grid with Docker.
+        - type: exercise
+          prompt: Add a `quarantine` group that the regression suite excludes, and a separate nightly job that runs only quarantined tests with `retry.count=0`.
+          solution: |
+            In testng.xml add `<exclude name="quarantine"/>` under `<run>`. Create `testng-quarantine.xml` that includes only `quarantine`. In a scheduled workflow run `mvn -B test -Denv=ci -Dretry.count=0 -DsuiteXml=testng-quarantine.xml` (the system property overrides the file value). Tag a flaky test with `groups = {"regression", "quarantine"}` and link the ticket in its `description`.
+        - type: exercise
+          prompt: Make `Config.get` treat blank environment variables and system properties as missing.
+          solution: |
+            ```java
+            public static String get(String key) {
+                String value = System.getProperty(key);
+                if (isBlank(value)) value = System.getenv(key.toUpperCase().replace('.', '_'));
+                if (isBlank(value)) value = FILE.getProperty(key);
+                if (isBlank(value)) throw new IllegalStateException("Missing setting '" + key + "' for env " + ENV);
+                return value;
+            }
+
+            private static boolean isBlank(String value) {
+                return value == null || value.isBlank();
+            }
+            ```
+    interview_questions:
+      blocks:
+        - type: qa
+          items:
+            - q: Your UI suite takes 90 minutes. How do you make it faster?
+              a: >-
+                Measure first. Move checks that do not need a browser to API or component tests; replace UI login and data
+                setup with API calls or cookies; run in parallel with a ThreadLocal driver and independent data; tune the
+                thread count to the runner; split long suites across CI jobs or a Grid; and keep a small smoke suite for
+                pull requests with the full regression nightly.
+            - q: How do you keep a framework maintainable as the team grows?
+              a: >-
+                Clear boundaries — tests use page objects and config, only the driver manager creates browsers — code
+                review for test code, a short contributing guide (naming, where waits live, no assertions in pages),
+                static analysis, and reports that make failures cheap to diagnose. Patterns are introduced when a real
+                duplication or variation appears, not in advance.

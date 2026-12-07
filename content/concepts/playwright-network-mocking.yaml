@@ -1,0 +1,335 @@
+slug: playwright-network-mocking
+title: Network Mocking and Interception in Playwright
+summary: Control what the browser receives — mock API responses with page.route, test loading, empty and error states, change real responses, block requests, wait for and inspect network calls, and record and replay traffic with HAR files.
+baseDifficulty: intermediate
+estMinutes: 50
+technologies: [playwright]
+techVersionNote: Playwright 1.65 (TypeScript), tested with Chromium.
+provenance:
+  authorKind: ai
+  model: claude-opus-5-5
+  promptVersion: batch7-1
+prerequisites:
+  - { slug: playwright-configuration-and-projects, strength: required }
+  - { slug: api-testing-fundamentals, strength: recommended }
+objectives:
+  beginner:
+    - Explain when to mock the network in UI tests and when not to.
+    - Replace an API response with page.route and route.fulfill.
+    - Test empty, error and loading states that are hard to reach with real data.
+  intermediate:
+    - Change real responses, block requests and check what the page sends.
+    - Record and replay API traffic with HAR files.
+    - Combine mocked and real tests into a sensible strategy.
+references:
+  - url: https://playwright.dev/docs/mock
+    title: Mock APIs
+    publisher: Playwright
+    isOfficial: true
+  - url: https://playwright.dev/docs/network
+    title: Network
+    publisher: Playwright
+    isOfficial: true
+  - url: https://playwright.dev/docs/api/class-route
+    title: Route
+    publisher: Playwright
+    isOfficial: true
+  - url: https://playwright.dev/docs/api/class-page#page-route-from-har
+    title: page.routeFromHAR()
+    publisher: Playwright
+    isOfficial: true
+
+levels:
+  beginner:
+    what_is:
+      blocks:
+        - type: paragraph
+          text: >-
+            **Network mocking** means intercepting the requests a page makes and deciding the answer yourself.
+            `page.route(pattern, handler)` catches matching requests; the handler can **fulfill** them with your own
+            response, **continue** them to the real server (optionally changed), or **abort** them as if the network
+            failed.
+    why_exists:
+      blocks:
+        - type: paragraph
+          text: >-
+            Some screens are hard to reach with real data: an empty list, a server error, a slow response, a product
+            with a 200-character name. Mocking makes those states appear on demand, fast and repeatably, without
+            changing the backend or its database. It also isolates UI tests from a backend that is slow, unstable or
+            not built yet.
+    analogy:
+      blocks:
+        - type: paragraph
+          text: >-
+            A film set. Instead of filming in a real storm, the crew uses a rain machine: they choose exactly when it
+            rains, how hard and for how long. Mocking is the rain machine for API responses — but you still need some
+            scenes shot on location (real end-to-end tests) to know the real weather works.
+    simple_explanation:
+      blocks:
+        - type: table
+          headers: [Handler call, Effect]
+          rows:
+            - ['`route.fulfill({ json })`', 'Answer with your own JSON (status 200 by default)']
+            - ['`route.fulfill({ status: 500, body })`', 'Simulate a server error']
+            - ['`route.continue()`', 'Let the request go to the real server (headers, method or post data can be changed)']
+            - ['`route.abort()`', 'Fail the request like a network error']
+            - ['`route.fetch()` then `route.fulfill({ response, json })`', 'Get the real response, change it, pass it on']
+        - type: paragraph
+          text: >-
+            The examples use the `/catalog` page of the practice website (from the Selenium Introduction lesson). It
+            loads products with `fetch('/api/products?q=…')` and shows "N products", "No products found", or "Could not
+            load products" with a Retry button.
+    practical_implementation:
+      blocks:
+        - type: code
+          language: typescript
+          caption: tests/catalog.spec.ts
+          code: |
+            import { test, expect } from '@playwright/test';
+
+            const API = '**/api/products*'; // glob: also matches ?q=...
+
+            test('shows products from the real API', async ({ page }) => {
+              await page.goto('/catalog');
+              await expect(page.getByRole('status')).toHaveText('3 products');
+              await expect(page.getByTestId('catalog-item')).toHaveCount(3);
+            });
+
+            test('shows mocked products', async ({ page }) => {
+              await page.route(API, (route) =>
+                route.fulfill({
+                  json: [
+                    { id: 101, name: 'Mocked Keyboard', price: 49.99 },
+                    { id: 102, name: 'Mocked Mouse', price: 19.5 },
+                  ],
+                }),
+              );
+
+              await page.goto('/catalog');
+
+              await expect(page.getByTestId('catalog-item')).toHaveText(['Mocked Keyboard £49.99', 'Mocked Mouse £19.50']);
+              await expect(page.getByRole('status')).toHaveText('2 products');
+            });
+
+            test('shows the empty state', async ({ page }) => {
+              await page.route(API, (route) => route.fulfill({ json: [] }));
+              await page.goto('/catalog');
+              await expect(page.getByRole('status')).toHaveText('No products found');
+            });
+
+            test('recovers from a server error with Retry', async ({ page }) => {
+              let calls = 0;
+              await page.route(API, (route) =>
+                ++calls === 1 ? route.fulfill({ status: 500, body: 'Internal Server Error' }) : route.continue(),
+              );
+
+              await page.goto('/catalog');
+              await expect(page.getByRole('status')).toHaveText('Could not load products');
+
+              await page.getByRole('button', { name: 'Retry' }).click();
+
+              await expect(page.getByRole('status')).toHaveText('3 products');
+              expect(calls).toBe(2);
+            });
+
+            test('handles a network failure', async ({ page }) => {
+              await page.route(API, (route) => route.abort('connectionrefused'));
+              await page.goto('/catalog');
+              await expect(page.getByRole('status')).toHaveText('Could not load products');
+              await expect(page.getByRole('button', { name: 'Retry' })).toBeVisible();
+            });
+
+            test('shows the loading state while the API is slow', async ({ page }) => {
+              let release!: () => void;
+              const responseAllowed = new Promise<void>((resolve) => (release = resolve));
+              await page.route(API, async (route) => {
+                await responseAllowed; // hold the request until the test says so
+                await route.continue();
+              });
+
+              await page.goto('/catalog');
+              await expect(page.getByRole('status')).toHaveText('Loading…');
+
+              release();
+              await expect(page.getByRole('status')).toHaveText('3 products');
+            });
+        - type: list
+          items:
+            - 'Register routes **before** the action that sends the request — here before `page.goto`.'
+            - 'The page cannot tell a fulfilled response from a real one, so the test checks the UI, not the mock.'
+            - 'Holding a request on a promise gives a reliable loading state without sleeps or timers.'
+            - 'Routes registered on `page` apply to that page; `context.route()` applies to every page in the context, including pop-ups.'
+    common_mistakes:
+      blocks:
+        - type: list
+          items:
+            - '**Routing after `goto`**, so the first request already went to the real server.'
+            - '**A pattern that does not match**, e.g. `''/api/products''` without `**` or the query string — check with `page.on(''request'')` or the trace.'
+            - '**Mocking everything** — the suite passes while the real frontend and backend no longer fit together. Keep some unmocked end-to-end tests.'
+            - '**Mocks that drift from the real API** (old field names), so tests pass against data the server never sends.'
+    exercises_beginner:
+      blocks:
+        - type: exercise
+          prompt: 'Write a test that mocks one product called "A very long product name that keeps going and going" priced 1000 and checks it is shown.'
+          solution: '`await page.route(''**/api/products*'', (r) => r.fulfill({ json: [{ id: 1, name: ''A very long product name that keeps going and going'', price: 1000 }] }))`, then `await page.goto(''/catalog'')` and `await expect(page.getByTestId(''catalog-item'')).toHaveText(''A very long product name that keeps going and going £1000.00'')`.'
+        - type: exercise
+          prompt: 'How would you test that the page shows the error state for a 404 response?'
+          solution: '`route.fulfill({ status: 404, json: { error: ''Not found'' } })` — the page checks `res.ok`, which is false for 404, so the status must be "Could not load products".'
+    interview_questions:
+      blocks:
+        - type: qa
+          items:
+            - q: Why and when would you mock APIs in UI tests?
+              a: >-
+                To reach states that are hard to create with real data (empty, errors, slow responses, edge-case
+                values), to make tests fast and deterministic, and to test the frontend before or without the backend.
+                Not for everything: some end-to-end tests must use the real API so integration problems are found.
+            - q: What is the difference between route.fulfill, route.continue and route.abort?
+              a: >-
+                `fulfill` answers the request with a response you provide; `continue` sends it on to the server,
+                optionally modified; `abort` fails it with a network error such as "failed" or "connectionrefused".
+    topic_assessment:
+      blocks:
+        - type: qa
+          items:
+            - q: When must page.route be called?
+              a: 'Before the page sends the request you want to intercept.'
+            - q: How do you make only the first call fail and later calls succeed?
+              a: 'Count calls in the handler: fulfill with an error on the first call and `route.continue()` afterwards (or `page.unroute` after the first failure).'
+  intermediate:
+    internals:
+      blocks:
+        - type: heading
+          text: Changing real responses and checking requests
+        - type: code
+          language: typescript
+          caption: tests/network-advanced.spec.ts
+          code: |
+            import { test, expect } from '@playwright/test';
+
+            test('changes the real response: everything half price', async ({ page }) => {
+              await page.route('**/api/products*', async (route) => {
+                const response = await route.fetch(); // the real server's answer
+                const products: { name: string; price: number }[] = await response.json();
+                await route.fulfill({ response, json: products.map((p) => ({ ...p, price: p.price / 2 })) });
+              });
+
+              await page.goto('/catalog');
+
+              await expect(page.getByTestId('catalog-item').first()).toHaveText('Testing Mug £6.25');
+            });
+
+            test('sends the search text to the API', async ({ page }) => {
+              await page.goto('/catalog');
+              await expect(page.getByRole('status')).toHaveText('3 products');
+
+              const requestPromise = page.waitForRequest((r) => r.url().includes('/api/products?q=mug'));
+              const responsePromise = page.waitForResponse('**/api/products?q=mug');
+              await page.getByLabel('Search').fill('mug');
+
+              const request = await requestPromise;
+              const response = await responsePromise;
+              expect(request.method()).toBe('GET');
+              expect(await response.json()).toEqual([{ id: 1, name: 'Testing Mug', price: 12.5 }]);
+              await expect(page.getByRole('status')).toHaveText('1 products');
+            });
+
+            test('blocks images and fonts to speed up a test', async ({ page }) => {
+              await page.route('**/*', (route) =>
+                ['image', 'font'].includes(route.request().resourceType()) ? route.abort() : route.continue(),
+              );
+              await page.goto('/catalog');
+              await expect(page.getByRole('status')).toHaveText('3 products');
+            });
+        - type: list
+          items:
+            - 'Start `waitForRequest`/`waitForResponse` **before** the action that triggers the call, then await them afterwards — otherwise a fast response can be missed.'
+            - '`route.fetch()` sends the request to the server and returns the response without passing it to the page; `fulfill({ response, json })` keeps its status and headers but replaces the body.'
+            - 'The "1 products" text is what this practice page really shows — the kind of small defect that tests checking exact text reveal.'
+            - 'When several routes match, the one registered last runs first; `route.fallback()` passes the request to the next matching route.'
+        - type: heading
+          text: Record and replay with HAR
+        - type: paragraph
+          text: >-
+            A HAR file (HTTP Archive) stores real requests and responses. `page.routeFromHAR` with `update: true`
+            records matching traffic into the file; without it, matching requests are answered from the file. That
+            gives realistic mocks without writing JSON by hand. Commit the HAR and re-record it when the API changes.
+        - type: code
+          language: typescript
+          caption: tests/har.spec.ts
+          code: |
+            import { test, expect } from '@playwright/test';
+
+            // Record:  UPDATE_HAR=1 npx playwright test tests/har.spec.ts   (writes hars/catalog.har)
+            // Replay:  npx playwright test tests/har.spec.ts                (answers /api/ calls from the file)
+            test('catalog works from recorded API traffic', async ({ page }) => {
+              await page.routeFromHAR('hars/catalog.har', {
+                url: '**/api/**',
+                update: !!process.env.UPDATE_HAR,
+                notFound: 'abort', // a request missing from the HAR fails instead of reaching the server
+              });
+
+              await page.goto('/catalog');
+
+              await expect(page.getByRole('status')).toHaveText('3 products');
+              await expect(page.getByTestId('catalog-item').first()).toHaveText('Testing Mug £12.50');
+            });
+        - type: list
+          items:
+            - 'The HAR is written when the page''s context closes — at the end of the test.'
+            - 'Only URLs that match `url` are recorded and replayed; the page itself still comes from the server.'
+            - 'By default the response bodies are saved as separate files next to the HAR (`updateContent: ''attach''`), which are easy to edit to create variations; `updateContent: ''embed''` keeps everything inside the one HAR file.'
+    practical_implementation:
+      blocks:
+        - type: heading
+          text: A mocking strategy
+        - type: table
+          headers: [Test type, Network, Purpose]
+          rows:
+            - ['UI state tests', 'Mocked (`route.fulfill`)', 'Every state of each screen: empty, error, loading, long text, many items']
+            - ['Recorded flows', 'HAR replay', 'Realistic data without depending on the backend''s current state']
+            - ['End-to-end smoke tests', 'Real', 'Prove that frontend, backend and database work together']
+            - ['API tests', 'Real (`request` fixture)', 'Contract and business rules, much faster than through the UI']
+        - type: callout
+          tone: warning
+          text: >-
+            Service workers can handle requests before Playwright sees them, so routes may not fire on sites that use
+            them. Set `serviceWorkers: 'block'` in `use` when you mock such a site. WebSockets are intercepted
+            separately with `page.routeWebSocket()`.
+    scenarios:
+      blocks:
+        - type: paragraph
+          text: >-
+            Customers saw a blank page when the recommendations service timed out. No test had caught it because the
+            test environment's service was always healthy. The team added mocked tests for a 500, a 10-second delay and
+            an aborted request; the delay test showed the page waited forever with no message. The frontend added a
+            timeout and an error state, and those three tests now run in under two seconds on every pull request.
+    common_mistakes:
+      blocks:
+        - type: list
+          items:
+            - '**Starting `waitForResponse` after the click**, so a fast response is already gone.'
+            - '**HAR files recorded once and never refreshed**, so replayed data no longer looks like production.'
+            - '**Recording secrets** (tokens, personal data) into committed HAR files — record against test accounts and review the file.'
+            - '**Catch-all routes (`**/*`) that forget to `continue()`** — every request then hangs.'
+    exercises_intermediate:
+      blocks:
+        - type: exercise
+          prompt: 'Write a route that adds the header "x-test-run: 42" to every API request and lets it continue.'
+          solution: '`await page.route(''**/api/**'', (route) => route.continue({ headers: { ...route.request().headers(), ''x-test-run'': ''42'' } }))`.'
+        - type: exercise
+          prompt: 'Using waitForResponse, check that searching for "sticker" makes a request that returns status 200 and one product.'
+          solution: '`const responsePromise = page.waitForResponse(''**/api/products?q=sticker'')`, then `await page.getByLabel(''Search'').fill(''sticker'')`, `const response = await responsePromise`, `expect(response.status()).toBe(200)`, `expect(await response.json()).toHaveLength(1)`.'
+    interview_questions:
+      blocks:
+        - type: qa
+          items:
+            - q: How do you wait for a specific API call to complete in Playwright?
+              a: >-
+                Create the promise first — `const p = page.waitForResponse(url or predicate)` — then perform the action,
+                then `await p`. The response object gives the status, headers and body for further checks.
+            - q: What is a HAR file and how does Playwright use it?
+              a: >-
+                An HTTP Archive: a JSON file of recorded requests and responses. `page.routeFromHAR(file, { update:
+                true })` records traffic into it; without `update`, Playwright serves matching requests from the file,
+                giving realistic, repeatable mocks.

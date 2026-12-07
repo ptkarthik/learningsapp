@@ -1,0 +1,399 @@
+slug: playwright-page-object-model
+title: Page Object Model and Fixtures in Playwright
+summary: Keep end-to-end tests readable and maintainable by moving locators and page actions into page objects, and hand them to tests with custom fixtures.
+baseDifficulty: intermediate
+estMinutes: 40
+technologies: [playwright, typescript, javascript]
+provenance:
+  authorKind: ai
+  model: claude-opus-5-5
+  promptVersion: batch3-1
+prerequisites:
+  - { slug: playwright-assertions-and-waiting, strength: required }
+objectives:
+  beginner:
+    - Explain the problem the Page Object Model solves.
+    - Write a page object class with locators and action methods.
+    - Use a page object from a test.
+  intermediate:
+    - Provide page objects to tests through custom fixtures with test.extend.
+    - Decide what belongs in a page object and what stays in the test.
+    - Organise page objects and fixtures in a real project.
+references:
+  - url: https://playwright.dev/docs/pom
+    title: Page object models
+    publisher: Playwright
+    isOfficial: true
+  - url: https://playwright.dev/docs/test-fixtures
+    title: Fixtures
+    publisher: Playwright
+    isOfficial: true
+  - url: https://martinfowler.com/bliki/PageObject.html
+    title: PageObject
+    publisher: martinfowler.com
+    isOfficial: false
+
+levels:
+  beginner:
+    what_is:
+      blocks:
+        - type: paragraph
+          text: >-
+            The **Page Object Model** (POM) is a design pattern in which each page — or significant part of a page — of the
+            application gets a class. The class holds the locators for that page and methods for what a user can do there,
+            such as `add(title)` or `complete(title)`. Tests call those methods instead of working with locators directly.
+    why_exists:
+      blocks:
+        - type: paragraph
+          text: >-
+            Without page objects, the same locators and steps are copied into dozens of tests. When the placeholder text
+            changes from "What needs to be done?" to "Add a task", every copy breaks. With a page object you change it in
+            one place. Tests also read as user intentions — "add two todos, complete one" — instead of a wall of clicks.
+    analogy:
+      blocks:
+        - type: paragraph
+          text: >-
+            A TV remote. You press "volume up" without knowing which infrared code the TV expects. If you buy a new TV,
+            only the remote's internals change; the way you use it stays the same.
+    simple_explanation:
+      blocks:
+        - type: list
+          items:
+            - '**Locators** become properties, defined once in the constructor.'
+            - '**User actions** become methods with meaningful names — `add`, `complete`, `remove` — that hide the clicks and key presses.'
+            - '**Assertions** usually stay in the test, so each test shows clearly what it checks. A page object may expose locators for tests to assert on.'
+            - 'The page object receives Playwright''s `page` in its constructor, so it works inside any test.'
+    practical_implementation:
+      blocks:
+        - type: paragraph
+          text: >-
+            In a project, the class lives in its own file (for example `pages/todo-page.ts`) and tests import it. It is
+            shown in one file here so the example runs as it is.
+        - type: code_variants
+          caption: A page object for the TodoMVC demo, used by two tests
+          variants:
+            typescript: |
+              import { test, expect, type Page, type Locator } from '@playwright/test';
+
+              class TodoPage {
+                readonly page: Page;
+                readonly newTodo: Locator;
+                readonly items: Locator;
+                readonly count: Locator;
+
+                constructor(page: Page) {
+                  this.page = page;
+                  this.newTodo = page.getByPlaceholder('What needs to be done?');
+                  this.items = page.getByTestId('todo-item');
+                  this.count = page.getByTestId('todo-count');
+                }
+
+                async goto() {
+                  await this.page.goto('https://demo.playwright.dev/todomvc/');
+                }
+
+                async add(...titles: string[]) {
+                  for (const title of titles) {
+                    await this.newTodo.fill(title);
+                    await this.newTodo.press('Enter');
+                  }
+                }
+
+                item(title: string): Locator {
+                  return this.items.filter({ hasText: title });
+                }
+
+                async complete(title: string) {
+                  await this.item(title).getByRole('checkbox', { name: 'Toggle Todo' }).check();
+                }
+              }
+
+              test('completing a todo updates the counter', async ({ page }) => {
+                const todos = new TodoPage(page);
+                await todos.goto();
+                await todos.add('Buy milk', 'Pay rent');
+
+                await todos.complete('Buy milk');
+
+                await expect(todos.count).toHaveText('1 item left');
+                await expect(todos.item('Buy milk')).toHaveClass(/completed/);
+              });
+
+              test('todos appear in the order they were added', async ({ page }) => {
+                const todos = new TodoPage(page);
+                await todos.goto();
+                await todos.add('Buy milk', 'Pay rent', 'Call mum');
+
+                await expect(todos.items).toHaveText(['Buy milk', 'Pay rent', 'Call mum']);
+              });
+            javascript: |
+              import { test, expect } from '@playwright/test';
+
+              class TodoPage {
+                /** @param {import('@playwright/test').Page} page */
+                constructor(page) {
+                  this.page = page;
+                  this.newTodo = page.getByPlaceholder('What needs to be done?');
+                  this.items = page.getByTestId('todo-item');
+                  this.count = page.getByTestId('todo-count');
+                }
+
+                async goto() {
+                  await this.page.goto('https://demo.playwright.dev/todomvc/');
+                }
+
+                async add(...titles) {
+                  for (const title of titles) {
+                    await this.newTodo.fill(title);
+                    await this.newTodo.press('Enter');
+                  }
+                }
+
+                item(title) {
+                  return this.items.filter({ hasText: title });
+                }
+
+                async complete(title) {
+                  await this.item(title).getByRole('checkbox', { name: 'Toggle Todo' }).check();
+                }
+              }
+
+              test('completing a todo updates the counter', async ({ page }) => {
+                const todos = new TodoPage(page);
+                await todos.goto();
+                await todos.add('Buy milk', 'Pay rent');
+
+                await todos.complete('Buy milk');
+
+                await expect(todos.count).toHaveText('1 item left');
+                await expect(todos.item('Buy milk')).toHaveClass(/completed/);
+              });
+
+              test('todos appear in the order they were added', async ({ page }) => {
+                const todos = new TodoPage(page);
+                await todos.goto();
+                await todos.add('Buy milk', 'Pay rent', 'Call mum');
+
+                await expect(todos.items).toHaveText(['Buy milk', 'Pay rent', 'Call mum']);
+              });
+        - type: callout
+          tone: tip
+          text: >-
+            In JavaScript, the JSDoc comment `@param {import('@playwright/test').Page} page` gives your editor the same
+            autocompletion that TypeScript's type annotation gives.
+    common_mistakes:
+      blocks:
+        - type: list
+          items:
+            - '**Putting every assertion inside the page object.** Tests then hide what they check. Keep the checks that define the test in the test.'
+            - '**One giant page object for the whole app.** Split by page or by component (header, cart drawer, search box).'
+            - '**Methods that mirror single clicks** (`clickAddButton`, `typeInTitleField`). Name methods after user goals (`addTodo`), and let them do several steps.'
+            - '**Storing data or state between tests in a page object.** Create a new page object for each test.'
+    exercises_beginner:
+      blocks:
+        - type: exercise
+          prompt: 'Add a `remove(title)` method to `TodoPage`. The Delete button only appears when the item is hovered.'
+          solution: "async remove(title) { const item = this.item(title); await item.hover(); await item.getByRole('button', { name: 'Delete' }).click(); }"
+        - type: exercise
+          prompt: 'Add a `filter(name)` method that clicks the All, Active or Completed link, and use it in a test.'
+          solution: "async filter(name) { await this.page.getByRole('link', { name }).click(); }. Test: add two todos, complete one, call filter('Completed'), and expect todos.items to have text [the completed title]."
+    interview_questions:
+      blocks:
+        - type: qa
+          items:
+            - q: What are the benefits of the Page Object Model?
+              a: >-
+                Less duplication — locators and steps are defined once — so UI changes are fixed in one place; tests read
+                as user intentions; and page objects can be reused across many tests and shared between team members.
+            - q: Should page objects contain assertions?
+              a: >-
+                Generally no. Keeping assertions in tests makes each test's purpose visible and keeps page objects
+                reusable. Small checks that a page has loaded (for example, waiting for its heading in `goto`) are a common
+                exception.
+    topic_assessment:
+      blocks:
+        - type: qa
+          items:
+            - q: What does a page object usually receive in its constructor?
+              a: Playwright's `page` object, which it uses to create its locators and perform actions.
+            - q: Where should a locator for the "new todo" input be defined when using POM?
+              a: Once, as a property of the page object — not repeated in each test.
+  intermediate:
+    internals:
+      blocks:
+        - type: paragraph
+          text: >-
+            Creating `new TodoPage(page)` and calling `goto()` at the start of every test is itself repetition.
+            **Custom fixtures** fix that. `test.extend` creates a new `test` function that offers extra fixtures alongside
+            `page`. A fixture runs its setup, calls `use(value)` to hand the value to the test, and runs any teardown after
+            `use` returns.
+        - type: paragraph
+          text: >-
+            Fixtures are created on demand: only tests that ask for `todoPage` in their parameters pay for it. They can
+            depend on other fixtures — `todoPage` depends on `page` — and Playwright builds them in the right order.
+    practical_implementation:
+      blocks:
+        - type: code_variants
+          caption: A custom fixture that gives every test a ready-to-use page object
+          variants:
+            typescript: |
+              import { test as base, expect, type Page, type Locator } from '@playwright/test';
+
+              class TodoPage {
+                readonly page: Page;
+                readonly newTodo: Locator;
+                readonly items: Locator;
+                readonly count: Locator;
+
+                constructor(page: Page) {
+                  this.page = page;
+                  this.newTodo = page.getByPlaceholder('What needs to be done?');
+                  this.items = page.getByTestId('todo-item');
+                  this.count = page.getByTestId('todo-count');
+                }
+
+                async goto() {
+                  await this.page.goto('https://demo.playwright.dev/todomvc/');
+                }
+
+                async add(...titles: string[]) {
+                  for (const title of titles) {
+                    await this.newTodo.fill(title);
+                    await this.newTodo.press('Enter');
+                  }
+                }
+
+                item(title: string): Locator {
+                  return this.items.filter({ hasText: title });
+                }
+
+                async remove(title: string) {
+                  const item = this.item(title);
+                  await item.hover();
+                  await item.getByRole('button', { name: 'Delete' }).click();
+                }
+              }
+
+              const test = base.extend<{ todoPage: TodoPage }>({
+                todoPage: async ({ page }, use) => {
+                  const todoPage = new TodoPage(page);
+                  await todoPage.goto();       // setup
+                  await use(todoPage);         // the test runs here
+                  // teardown would go here
+                },
+              });
+
+              test('deleting a todo removes only that todo', async ({ todoPage }) => {
+                await todoPage.add('Buy milk', 'Pay rent');
+
+                await todoPage.remove('Buy milk');
+
+                await expect(todoPage.items).toHaveText(['Pay rent']);
+                await expect(todoPage.count).toHaveText('1 item left');
+              });
+
+              test('a new list is empty', async ({ todoPage }) => {
+                await expect(todoPage.items).toHaveCount(0);
+              });
+            javascript: |
+              import { test as base, expect } from '@playwright/test';
+
+              class TodoPage {
+                /** @param {import('@playwright/test').Page} page */
+                constructor(page) {
+                  this.page = page;
+                  this.newTodo = page.getByPlaceholder('What needs to be done?');
+                  this.items = page.getByTestId('todo-item');
+                  this.count = page.getByTestId('todo-count');
+                }
+
+                async goto() {
+                  await this.page.goto('https://demo.playwright.dev/todomvc/');
+                }
+
+                async add(...titles) {
+                  for (const title of titles) {
+                    await this.newTodo.fill(title);
+                    await this.newTodo.press('Enter');
+                  }
+                }
+
+                item(title) {
+                  return this.items.filter({ hasText: title });
+                }
+
+                async remove(title) {
+                  const item = this.item(title);
+                  await item.hover();
+                  await item.getByRole('button', { name: 'Delete' }).click();
+                }
+              }
+
+              const test = base.extend({
+                todoPage: async ({ page }, use) => {
+                  const todoPage = new TodoPage(page);
+                  await todoPage.goto();       // setup
+                  await use(todoPage);         // the test runs here
+                  // teardown would go here
+                },
+              });
+
+              test('deleting a todo removes only that todo', async ({ todoPage }) => {
+                await todoPage.add('Buy milk', 'Pay rent');
+
+                await todoPage.remove('Buy milk');
+
+                await expect(todoPage.items).toHaveText(['Pay rent']);
+                await expect(todoPage.count).toHaveText('1 item left');
+              });
+
+              test('a new list is empty', async ({ todoPage }) => {
+                await expect(todoPage.items).toHaveCount(0);
+              });
+        - type: heading
+          text: Project layout
+        - type: code
+          language: text
+          caption: A common structure for a growing suite
+          code: |
+            tests/
+              todo.spec.ts          imports { test, expect } from '../fixtures'
+              filters.spec.ts
+            pages/
+              todo-page.ts          export class TodoPage { … }
+            fixtures.ts             export const test = base.extend<{ todoPage: TodoPage }>({ … });
+                                    export { expect } from '@playwright/test';
+            playwright.config.ts
+        - type: paragraph
+          text: >-
+            Tests import `test` and `expect` from your `fixtures.ts` instead of from `@playwright/test`, so every test file
+            gets the custom fixtures automatically.
+    common_mistakes:
+      blocks:
+        - type: list
+          items:
+            - '**Bundling unrelated setup into one fixture.** A test that only needs the page object should not also pay for creating users and data. Keep each fixture focused, and use `{ auto: true }` only for setup that every test needs.'
+            - '**Forgetting to `await use(...)`.** Without `await`, teardown runs while the test is still going.'
+            - '**Deep inheritance between page objects** (`BasePage` → `AuthPage` → `CheckoutPage`…). Prefer composition: a page object can hold component objects such as `header` and `cart`.'
+    exercises_intermediate:
+      blocks:
+        - type: exercise
+          prompt: 'Add a `todoPageWithItems` fixture that builds on `todoPage` and adds three todos before the test starts.'
+          solution: "In the object passed to base.extend, add todoPageWithItems: async ({ todoPage }, use) => { await todoPage.add('Buy milk', 'Pay rent', 'Call mum'); await use(todoPage); }. Add it to the type parameter: base.extend<{ todoPage: TodoPage; todoPageWithItems: TodoPage }>."
+        - type: exercise
+          prompt: 'Many tests need a logged-in user. Where should the login happen, and how can you avoid logging in through the UI in every test?'
+          solution: "Log in once in a setup project (or global setup) and save the browser state with page.context().storageState({ path: 'auth.json' }). Then set use: { storageState: 'auth.json' } in the config or in a fixture, so each test starts already logged in. Keep one dedicated test that checks the login form itself."
+    interview_questions:
+      blocks:
+        - type: qa
+          items:
+            - q: How do Playwright fixtures differ from beforeEach hooks?
+              a: >-
+                Fixtures are requested by name, so each test gets only what it needs. They bundle setup and teardown in one
+                place, can depend on other fixtures, can be scoped to a test or a worker, and are reusable across files by
+                exporting the extended `test`. `beforeEach` runs for every test in its scope, whether the test needs it or not.
+            - q: Is POM still useful when locators are already readable, like getByRole?
+              a: >-
+                Yes, for larger suites. Readable locators make each step clear, but POM removes duplication of multi-step
+                flows and gives one place to change when the UI changes. For a handful of tests, plain locators in the test
+                are fine — the pattern should earn its keep.

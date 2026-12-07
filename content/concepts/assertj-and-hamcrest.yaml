@@ -1,0 +1,695 @@
+slug: assertj-and-hamcrest
+title: Fluent Assertions with AssertJ and Hamcrest
+summary: Write assertions that read well and fail clearly — AssertJ for objects, strings, collections, exceptions, recursive comparison and soft assertions, and Hamcrest matchers as used in REST Assured, including a custom matcher.
+baseDifficulty: intermediate
+estMinutes: 45
+technologies: [java, junit, api-testing]
+techVersionNote: AssertJ 3.27.7, Hamcrest 3.0, REST Assured 7.0.0 and JUnit 6.1.3 with Maven Surefire 3.6.1 on Java 21 (compiled for Java 17). The REST Assured test calls the practice API on port 3412.
+provenance:
+  authorKind: ai
+  model: claude-opus-5-5
+  promptVersion: java-fw-1
+prerequisites:
+  - { slug: junit-fundamentals, strength: required }
+  - { slug: java-collections, strength: recommended }
+  - { slug: rest-assured-api-testing, strength: recommended }
+objectives:
+  beginner:
+    - Write AssertJ assertions for strings, numbers, collections, maps and exceptions.
+    - Add descriptions so a failure explains what was being checked.
+    - Read and write Hamcrest matchers and use them in REST Assured body checks.
+  intermediate:
+    - Use soft assertions to report several failures from one test.
+    - Compare whole objects field by field with recursive comparison and ignore volatile fields.
+    - Extract, filter and group values from collections of objects, and write a custom Hamcrest matcher.
+references:
+  - url: https://assertj.github.io/doc/
+    title: AssertJ documentation
+    publisher: AssertJ
+    isOfficial: true
+  - url: https://hamcrest.org/JavaHamcrest/tutorial
+    title: Java Hamcrest tutorial
+    publisher: Hamcrest
+    isOfficial: true
+  - url: https://rest-assured.io/docs/usage/
+    title: REST Assured usage guide
+    publisher: REST Assured
+    isOfficial: true
+  - url: https://docs.junit.org/current/user-guide/#writing-tests-assertions-third-party
+    title: JUnit User Guide — Third-party assertion libraries
+    publisher: JUnit
+    isOfficial: true
+
+levels:
+  beginner:
+    what_is:
+      blocks:
+        - type: paragraph
+          text: >-
+            JUnit's own `assertEquals` and `assertTrue` work, but they are limited: `assertTrue(list.contains("Mug"))`
+            fails with just "expected: <true> but was: <false>". **AssertJ** and **Hamcrest** are assertion libraries
+            that describe the value being checked and explain exactly what was different.
+        - type: list
+          items:
+            - '**AssertJ** — a *fluent* API: `assertThat(actual).` then your IDE autocompletes every check that makes sense for that type. It is the most common choice in modern Java test frameworks.'
+            - '**Hamcrest** — *matchers* you combine: `assertThat(actual, hasItem("Mug"))`. Less common for plain assertions today, but REST Assured''s `body(...)` checks and many older suites use it, so every SDET needs to read it.'
+        - type: code
+          language: java
+          caption: The same check three ways
+          code: |
+            assertTrue(names.contains("Testing Mug"));                 // JUnit:     expected: <true> but was: <false>
+            assertThat(names).contains("Testing Mug");                 // AssertJ:   shows the list and the missing value
+            MatcherAssert.assertThat(names, hasItem("Testing Mug"));   // Hamcrest:  shows the matcher and the list
+    why_exists:
+      blocks:
+        - type: paragraph
+          text: >-
+            Automation engineers spend more time reading failures than writing tests. An assertion that says "expected
+            the order lines [Mug, T-Shirt] to contain exactly [Mug, Sticker Pack] but could not find [Sticker Pack] and
+            found unexpected [T-Shirt]" saves a debugging session. Fluent assertions also make the intent of the test
+            readable to reviewers who do not know the code.
+    analogy:
+      blocks:
+        - type: paragraph
+          text: >-
+            `assertTrue` is a smoke alarm: it tells you something is wrong. AssertJ and Hamcrest are an inspector's
+            report: they say which room, what they expected to see, and what they actually found.
+    simple_explanation:
+      blocks:
+        - type: heading
+          text: Setting up
+        - type: code
+          language: xml
+          caption: pom.xml
+          code: |
+            <?xml version="1.0" encoding="UTF-8"?>
+            <project xmlns="http://maven.apache.org/POM/4.0.0"
+                     xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+                     xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
+              <modelVersion>4.0.0</modelVersion>
+              <groupId>com.example</groupId>
+              <artifactId>assertions</artifactId>
+              <version>1.0-SNAPSHOT</version>
+
+              <properties>
+                <maven.compiler.release>17</maven.compiler.release>
+                <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
+                <rest-assured.version>7.0.0</rest-assured.version>
+              </properties>
+
+              <dependencyManagement>
+                <dependencies>
+                  <dependency>
+                    <groupId>org.junit</groupId>
+                    <artifactId>junit-bom</artifactId>
+                    <version>6.1.3</version>
+                    <type>pom</type>
+                    <scope>import</scope>
+                  </dependency>
+                </dependencies>
+              </dependencyManagement>
+
+              <dependencies>
+                <dependency>
+                  <groupId>io.rest-assured</groupId>
+                  <artifactId>rest-assured</artifactId>
+                  <version>${rest-assured.version}</version>
+                  <scope>test</scope>
+                </dependency>
+                <dependency>
+                  <groupId>io.rest-assured</groupId>
+                  <artifactId>json-path-gpath</artifactId>
+                  <version>${rest-assured.version}</version>
+                  <scope>test</scope>
+                </dependency>
+                <dependency>
+                  <groupId>org.assertj</groupId>
+                  <artifactId>assertj-core</artifactId>
+                  <version>3.27.7</version>
+                  <scope>test</scope>
+                </dependency>
+                <dependency>
+                  <groupId>org.hamcrest</groupId>
+                  <artifactId>hamcrest</artifactId>
+                  <version>3.0</version>
+                  <scope>test</scope>
+                </dependency>
+                <dependency>
+                  <groupId>org.junit.jupiter</groupId>
+                  <artifactId>junit-jupiter</artifactId>
+                  <scope>test</scope>
+                </dependency>
+              </dependencies>
+
+              <build>
+                <plugins>
+                  <plugin>
+                    <groupId>org.apache.maven.plugins</groupId>
+                    <artifactId>maven-surefire-plugin</artifactId>
+                    <version>3.6.1</version>
+                  </plugin>
+                </plugins>
+              </build>
+            </project>
+        - type: callout
+          tone: note
+          text: >-
+            Both libraries have a static method called `assertThat`. Import AssertJ's with
+            `import static org.assertj.core.api.Assertions.assertThat;` and, in the same class, call Hamcrest's as
+            `MatcherAssert.assertThat(...)` — or keep the two in different test classes.
+        - type: table
+          caption: AssertJ checks you will use daily
+          headers: [Type, Examples]
+          rows:
+            - [String, '`isEqualTo`, `startsWith`, `contains`, `containsIgnoringCase`, `matches(regex)`, `isBlank`, `isEqualToIgnoringWhitespace`']
+            - [Number, '`isEqualTo`, `isGreaterThan`, `isBetween`, `isCloseTo(9.99, within(0.01))`, `isPositive`']
+            - [BigDecimal, '`isEqualByComparingTo("2.50")` (ignores scale), `isEqualTo` (does not)']
+            - [Collection, '`hasSize`, `contains`, `containsExactly`, `containsExactlyInAnyOrder`, `doesNotContain`, `allMatch`, `isSorted`']
+            - [Map, '`containsEntry`, `containsKeys`, `doesNotContainKey`, `hasSize`']
+            - [Optional, '`isPresent`, `isEmpty`, `contains(value)`, `hasValueSatisfying`']
+            - [Exception, '`assertThatThrownBy(code).isInstanceOf(...).hasMessageContaining(...)`; `assertThatCode(code).doesNotThrowAnyException()`']
+            - [Any object, '`isNotNull`, `isInstanceOf`, `hasFieldOrPropertyWithValue`, `satisfies(...)`, `usingRecursiveComparison()`']
+    practical_implementation:
+      blocks:
+        - type: code
+          language: java
+          caption: src/main/java/com/example/orders/Product.java
+          code: |
+            package com.example.orders;
+
+            import java.math.BigDecimal;
+
+            public record Product(String sku, String name, BigDecimal price, String category) {}
+        - type: code
+          language: java
+          caption: src/test/java/com/example/orders/AssertJBasicsTest.java
+          code: |
+            package com.example.orders;
+
+            import static org.assertj.core.api.Assertions.assertThat;
+            import static org.assertj.core.api.Assertions.assertThatThrownBy;
+            import static org.assertj.core.api.Assertions.entry;
+            import static org.assertj.core.api.Assertions.tuple;
+            import static org.assertj.core.api.Assertions.within;
+
+            import java.math.BigDecimal;
+            import java.util.List;
+            import java.util.Map;
+            import java.util.Optional;
+            import org.junit.jupiter.api.Test;
+
+            class AssertJBasicsTest {
+
+                private final List<Product> catalogue = List.of(
+                        new Product("MUG-1", "Testing Mug", new BigDecimal("12.50"), "kitchen"),
+                        new Product("TSH-1", "Bug Hunter T-Shirt", new BigDecimal("20.00"), "clothing"),
+                        new Product("STK-1", "Automation Sticker Pack", new BigDecimal("4.99"), "stationery"));
+
+                @Test
+                void strings() {
+                    String message = "Order 1042 confirmed for alice@example.test";
+
+                    assertThat(message)
+                            .startsWith("Order")
+                            .contains("confirmed")
+                            .matches("Order \\d+ confirmed for .+@.+")
+                            .doesNotContainIgnoringCase("error");
+                }
+
+                @Test
+                void numbers() {
+                    assertThat(19.999).isCloseTo(20.0, within(0.01));
+                    assertThat(new BigDecimal("4.990")).isEqualByComparingTo("4.99");
+                    assertThat(catalogue).hasSize(3);
+                }
+
+                @Test
+                void collectionsOfObjects() {
+                    assertThat(catalogue)
+                            .extracting(Product::name)
+                            .containsExactly("Testing Mug", "Bug Hunter T-Shirt", "Automation Sticker Pack");
+
+                    assertThat(catalogue)
+                            .filteredOn(product -> product.price().compareTo(BigDecimal.TEN) > 0)
+                            .extracting(Product::sku, Product::category)
+                            .containsExactlyInAnyOrder(tuple("TSH-1", "clothing"), tuple("MUG-1", "kitchen"));
+
+                    assertThat(catalogue)
+                            .as("every product has a positive price")
+                            .allSatisfy(product -> assertThat(product.price()).isPositive());
+                }
+
+                @Test
+                void mapsAndOptionals() {
+                    Map<String, Integer> stock = Map.of("MUG-1", 5, "TSH-1", 0);
+                    Optional<Product> mug = catalogue.stream().filter(p -> p.sku().equals("MUG-1")).findFirst();
+
+                    assertThat(stock).containsEntry("MUG-1", 5).containsKeys("TSH-1").doesNotContainKey("STK-1");
+                    assertThat(stock).contains(entry("TSH-1", 0));
+                    assertThat(mug).hasValueSatisfying(p -> assertThat(p.name()).endsWith("Mug"));
+                }
+
+                @Test
+                void exceptions() {
+                    assertThatThrownBy(() -> catalogue.add(null))
+                            .isInstanceOf(UnsupportedOperationException.class);
+
+                    assertThatThrownBy(() -> new BigDecimal("12,50"))
+                            .isInstanceOf(NumberFormatException.class)
+                            .hasMessageContaining("Character");
+                }
+
+                @Test
+                void descriptionsExplainFailures() {
+                    Product mug = catalogue.get(0);
+                    // as(...) adds context to the failure message: "[price of MUG-1] expected: ..."
+                    assertThat(mug.price()).as("price of %s", mug.sku()).isEqualByComparingTo("12.50");
+                }
+            }
+        - type: heading
+          text: Hamcrest — matchers and REST Assured
+        - type: paragraph
+          text: >-
+            A Hamcrest **matcher** is an object that decides whether a value matches and can describe itself. Matchers
+            nest: `allOf(greaterThan(0), lessThan(10))`, `everyItem(hasKey("id"))`. REST Assured's `body(path, matcher)`
+            accepts any Hamcrest matcher, which is why you see them in almost every REST Assured test.
+        - type: table
+          headers: [Matcher, Matches]
+          rows:
+            - ['`equalTo(x)`, `is(x)`, `not(x)`', 'Equality; `is` is only for readability']
+            - ['`containsString`, `startsWith`, `equalToIgnoringCase`, `matchesPattern`', Strings]
+            - ['`greaterThan`, `lessThanOrEqualTo`, `closeTo(9.99, 0.01)`', Numbers]
+            - ['`hasItem`, `hasItems`, `contains`, `containsInAnyOrder`, `hasSize`, `empty()`', 'Collections (`contains` means exact order and size!)']
+            - ['`everyItem(m)`', Every element matches m]
+            - ['`hasKey`, `hasEntry`', Maps — and JSON objects in REST Assured]
+            - ['`allOf`, `anyOf`, `notNullValue()`, `nullValue()`', Combining and null checks]
+        - type: code
+          language: java
+          caption: src/test/java/com/example/orders/HamcrestApiTest.java
+          code: |
+            package com.example.orders;
+
+            import static io.restassured.RestAssured.given;
+            import static org.hamcrest.MatcherAssert.assertThat;
+            import static org.hamcrest.Matchers.allOf;
+            import static org.hamcrest.Matchers.containsInAnyOrder;
+            import static org.hamcrest.Matchers.containsString;
+            import static org.hamcrest.Matchers.everyItem;
+            import static org.hamcrest.Matchers.greaterThanOrEqualTo;
+            import static org.hamcrest.Matchers.hasItem;
+            import static org.hamcrest.Matchers.hasItems;
+            import static org.hamcrest.Matchers.hasKey;
+            import static org.hamcrest.Matchers.hasSize;
+            import static org.hamcrest.Matchers.lessThanOrEqualTo;
+            import static org.hamcrest.Matchers.not;
+
+            import io.restassured.builder.RequestSpecBuilder;
+            import io.restassured.specification.RequestSpecification;
+            import java.util.List;
+            import org.junit.jupiter.api.BeforeEach;
+            import org.junit.jupiter.api.Test;
+
+            class HamcrestApiTest {
+
+                private final RequestSpecification api = new RequestSpecBuilder()
+                        .setBaseUri(System.getProperty("api.url", "http://localhost:3412"))
+                        .build();
+
+                @BeforeEach
+                void resetData() {
+                    given(api).post("/reset").then().statusCode(204);
+                }
+
+                @Test
+                void plainHamcrestAssertion() {
+                    List<String> tags = List.of("smoke", "checkout", "api");
+                    assertThat(tags, hasSize(3));
+                    assertThat(tags, hasItems("checkout", "api"));
+                    assertThat(tags, not(hasItem("flaky")));
+                }
+
+                @Test
+                void matchersInsideRestAssured() {
+                    given(api)
+                    .when()
+                        .get("/books")
+                    .then()
+                        .statusCode(200)
+                        .body("items", hasSize(3))
+                        .body("items.author", hasItem(containsString("Fowler")))
+                        .body("items.year", everyItem(allOf(greaterThanOrEqualTo(1450), lessThanOrEqualTo(2100))))
+                        .body("items.title", containsInAnyOrder("Refactoring", "Clean Code", "The Pragmatic Programmer"))
+                        .body("items", everyItem(not(hasKey("ownerId"))));
+                }
+            }
+        - type: code
+          language: text
+          caption: Output of mvn test for the whole lesson project (summary)
+          code: |
+            [INFO] Tests run: 14, Failures: 0, Errors: 0, Skipped: 0
+            [INFO] BUILD SUCCESS
+    common_mistakes:
+      blocks:
+        - type: list
+          items:
+            - '**Forgetting the actual check.** `assertThat(total);` compiles and asserts nothing. Always end the chain with a check such as `isEqualTo`.'
+            - '**Putting `as(...)` after the check.** The description must come before the assertion method: `assertThat(x).as("total").isEqualTo(5)`.'
+            - '**Using `contains` when you meant `containsExactly`.** AssertJ''s `contains` ignores order and extra elements; `containsExactly` checks both.'
+            - '**Mixing up Hamcrest''s `contains`.** In Hamcrest, `contains(a, b)` means exactly these items in this order; use `hasItems` for "at least these".'
+            - '**Combining collection matchers of different generic types with `allOf`.** `allOf(hasSize(3), hasItem("checkout"))` on a `List<String>` does not compile — `hasSize` and `hasItem` are typed for `Collection` and `Iterable` differently and Java cannot infer one type. Write separate `assertThat` calls (or use AssertJ).'
+            - '**Importing both `assertThat` methods statically.** The compiler cannot choose; qualify one of them.'
+    exercises_beginner:
+      blocks:
+        - type: exercise
+          prompt: Assert with AssertJ that the catalogue's categories are exactly kitchen, clothing and stationery in any order, and that no product name is blank.
+          solution: |
+            ```java
+            assertThat(catalogue).extracting(Product::category)
+                    .containsExactlyInAnyOrder("stationery", "kitchen", "clothing");
+            assertThat(catalogue).extracting(Product::name).allSatisfy(name -> assertThat(name).isNotBlank());
+            ```
+        - type: exercise
+          prompt: 'Write a REST Assured check, using Hamcrest, that `GET /books/2` returns a `title` containing "Pragmatic" and a `year` less than 2000.'
+          solution: |
+            ```java
+            given(api).get("/books/2").then()
+                .statusCode(200)
+                .body("title", containsString("Pragmatic"))
+                .body("year", lessThan(2000));
+            ```
+        - type: exercise
+          prompt: Why does `assertThat(new BigDecimal("4.990")).isEqualTo(new BigDecimal("4.99"))` fail, and what should you write instead?
+          solution: '`BigDecimal.equals` compares the scale too (4.990 has three decimal places, 4.99 has two). Use `isEqualByComparingTo("4.99")`, which uses `compareTo`.'
+    interview_questions:
+      blocks:
+        - type: qa
+          items:
+            - q: Why use AssertJ instead of JUnit assertions?
+              a: >-
+                AssertJ is fluent and type-specific — the IDE suggests the checks that make sense — and its failure
+                messages show the actual value and the exact difference. It has rich collection support (extracting,
+                filtering, tuples), recursive object comparison and soft assertions, which JUnit's assertions lack.
+            - q: What is a Hamcrest matcher and where do you meet it in API testing?
+              a: >-
+                A reusable object that tests a value and describes itself, combined with others such as `allOf` and
+                `everyItem`. REST Assured uses Hamcrest matchers in `then().body(path, matcher)` and `header(name,
+                matcher)`, so `equalTo`, `hasItem`, `hasSize` and `containsString` appear in most REST Assured tests.
+    topic_assessment:
+      blocks:
+        - type: qa
+          items:
+            - q: Which AssertJ method checks a list has exactly these values in this order?
+              a: '`containsExactly(...)`.'
+            - q: What does `.extracting(Product::name)` do?
+              a: It turns the assertion on a list of products into an assertion on the list of their names, so you can use `contains`, `containsExactly` and so on.
+  intermediate:
+    internals:
+      blocks:
+        - type: heading
+          text: Soft assertions and recursive comparison
+        - type: paragraph
+          text: >-
+            A normal assertion throws an `AssertionError` immediately, so later checks never run. A **soft assertion**
+            collects failures and reports them all at the end — ideal for checking many fields of one page or response.
+            AssertJ offers three styles: `SoftAssertions.assertSoftly(softly -> …)`, an explicit `SoftAssertions` object
+            with `assertAll()`, and the JUnit extension `SoftAssertionsExtension`, which injects a `SoftAssertions` field
+            and calls `assertAll()` after each test.
+        - type: paragraph
+          text: >-
+            **Recursive comparison** compares two objects field by field, following nested objects and collections,
+            without needing `equals`. You can ignore fields that change every run (ids, timestamps) and compare an API
+            response object to an expected object built in the test.
+        - type: callout
+          tone: warning
+          text: >-
+            Soft assertions are not "assertions that do not fail". The test still fails at the end. Use them for many
+            independent checks on one result; do not use them for steps that depend on each other — if login fails,
+            continuing to check the dashboard just produces noise.
+    practical_implementation:
+      blocks:
+        - type: code
+          language: java
+          caption: src/main/java/com/example/orders/Order.java
+          code: |
+            package com.example.orders;
+
+            import java.math.BigDecimal;
+            import java.time.Instant;
+            import java.util.List;
+
+            public record Order(String id, String customer, List<Line> lines, String status, Instant createdAt) {
+
+                public record Line(String sku, int quantity, BigDecimal unitPrice) {}
+
+                public BigDecimal total() {
+                    return lines.stream()
+                            .map(line -> line.unitPrice().multiply(BigDecimal.valueOf(line.quantity())))
+                            .reduce(BigDecimal.ZERO, BigDecimal::add);
+                }
+            }
+        - type: code
+          language: java
+          caption: src/test/java/com/example/orders/SoftAndRecursiveTest.java
+          code: |
+            package com.example.orders;
+
+            import static org.assertj.core.api.Assertions.assertThat;
+            import static org.assertj.core.api.Assertions.assertThatThrownBy;
+
+            import java.math.BigDecimal;
+            import java.time.Instant;
+            import java.util.List;
+            import org.assertj.core.api.SoftAssertions;
+            import org.assertj.core.api.junit.jupiter.InjectSoftAssertions;
+            import org.assertj.core.api.junit.jupiter.SoftAssertionsExtension;
+            import org.junit.jupiter.api.Test;
+            import org.junit.jupiter.api.extension.ExtendWith;
+
+            @ExtendWith(SoftAssertionsExtension.class)
+            class SoftAndRecursiveTest {
+
+                @InjectSoftAssertions
+                SoftAssertions softly;   // the extension calls softly.assertAll() after each test
+
+                private final Order order = new Order("ORD-1042", "alice",
+                        List.of(new Order.Line("MUG-1", 2, new BigDecimal("12.50")),
+                                new Order.Line("STK-1", 1, new BigDecimal("4.99"))),
+                        "PAID", Instant.now());
+
+                @Test
+                void checksManyFieldsOfOneOrder() {
+                    softly.assertThat(order.id()).startsWith("ORD-");
+                    softly.assertThat(order.status()).isEqualTo("PAID");
+                    softly.assertThat(order.lines()).hasSize(2);
+                    softly.assertThat(order.total()).isEqualByComparingTo("29.99");
+                }
+
+                @Test
+                void softAssertionsReportEveryFailure() {
+                    // Demonstrates the failure report: two of the three checks below are wrong on purpose.
+                    assertThatThrownBy(() -> SoftAssertions.assertSoftly(s -> {
+                        s.assertThat(order.status()).as("status").isEqualTo("SHIPPED");
+                        s.assertThat(order.customer()).as("customer").isEqualTo("alice");
+                        s.assertThat(order.lines()).as("lines").hasSize(3);
+                    }))
+                    .isInstanceOf(AssertionError.class)
+                    .satisfies(error -> System.out.println(error.getMessage()))
+                    .hasMessageContaining("Multiple Failures (2 failures)")
+                    .hasMessageContaining("[status]")
+                    .hasMessageContaining("[lines]");
+                }
+
+                @Test
+                void comparesWholeObjectsIgnoringVolatileFields() {
+                    Order expected = new Order(null, "alice",
+                            List.of(new Order.Line("MUG-1", 2, new BigDecimal("12.5")),
+                                    new Order.Line("STK-1", 1, new BigDecimal("4.99"))),
+                            "PAID", null);
+
+                    assertThat(order)
+                            .usingRecursiveComparison()
+                            .ignoringFields("id", "createdAt")
+                            .withComparatorForType(BigDecimal::compareTo, BigDecimal.class)
+                            .isEqualTo(expected);
+                }
+            }
+        - type: code
+          language: text
+          caption: The failure message printed by softAssertionsReportEveryFailure
+          code: |
+
+            Multiple Failures (2 failures)
+            -- failure 1 --
+            [status]
+            expected: "SHIPPED"
+             but was: "PAID"
+            at SoftAndRecursiveTest.lambda$softAssertionsReportEveryFailure$0(SoftAndRecursiveTest.java:38)
+            -- failure 2 --
+            [lines]
+            Expected size: 3 but was: 2 in:
+            [Line[sku=MUG-1, quantity=2, unitPrice=12.50],
+                Line[sku=STK-1, quantity=1, unitPrice=4.99]]
+            at SoftAndRecursiveTest.lambda$softAssertionsReportEveryFailure$0(SoftAndRecursiveTest.java:40)
+        - type: list
+          items:
+            - '`ignoringFields("id", "createdAt")` skips values the server generates. `ignoringFieldsMatchingRegexes(".*At")` ignores every timestamp at once.'
+            - '`withComparatorForType(BigDecimal::compareTo, BigDecimal.class)` makes `12.5` equal `12.50` everywhere in the object graph.'
+            - '`ignoringCollectionOrder()` compares lists as unordered; `comparingOnlyFields("customer", "status")` turns the check around.'
+        - type: heading
+          text: A custom Hamcrest matcher
+        - type: paragraph
+          text: >-
+            When the same complex check appears in many REST Assured tests, wrap it in a matcher with a good description.
+            `TypeSafeMatcher` handles null and type checks for you.
+        - type: code
+          language: java
+          caption: src/test/java/com/example/orders/IsIsoDate.java
+          code: |
+            package com.example.orders;
+
+            import java.time.LocalDate;
+            import java.time.format.DateTimeParseException;
+            import org.hamcrest.Description;
+            import org.hamcrest.Matcher;
+            import org.hamcrest.TypeSafeMatcher;
+
+            /** Matches strings such as "2026-12-07". */
+            public class IsIsoDate extends TypeSafeMatcher<String> {
+
+                public static Matcher<String> isoDate() {
+                    return new IsIsoDate();
+                }
+
+                @Override
+                protected boolean matchesSafely(String value) {
+                    try {
+                        LocalDate.parse(value);
+                        return true;
+                    } catch (DateTimeParseException e) {
+                        return false;
+                    }
+                }
+
+                @Override
+                public void describeTo(Description description) {
+                    description.appendText("an ISO-8601 date (yyyy-MM-dd)");
+                }
+            }
+        - type: code
+          language: java
+          caption: src/test/java/com/example/orders/CustomMatcherTest.java
+          code: |
+            package com.example.orders;
+
+            import static com.example.orders.IsIsoDate.isoDate;
+            import static org.assertj.core.api.Assertions.assertThat;
+            import static org.assertj.core.api.Assertions.assertThatThrownBy;
+            import static org.hamcrest.Matchers.everyItem;
+
+            import java.util.List;
+            import org.hamcrest.MatcherAssert;
+            import org.junit.jupiter.api.Test;
+
+            class CustomMatcherTest {
+
+                @Test
+                void acceptsIsoDates() {
+                    MatcherAssert.assertThat(List.of("2026-12-07", "2024-02-29"), everyItem(isoDate()));
+                }
+
+                @Test
+                void describesItselfInFailures() {
+                    assertThatThrownBy(() -> MatcherAssert.assertThat("07/12/2026", isoDate()))
+                            .hasMessageContaining("Expected: an ISO-8601 date (yyyy-MM-dd)")
+                            .hasMessageContaining("but: was \"07/12/2026\"");
+                }
+
+                @Test
+                void assertJCanUseHamcrestMatchersToo() {
+                    assertThat("2026-12-07").is(new org.assertj.core.api.HamcrestCondition<>(isoDate()));
+                }
+            }
+    scenarios:
+      blocks:
+        - type: paragraph
+          text: >-
+            **A checkout page with twelve fields.** The first version of a test asserted each field with a normal
+            assertion. When the currency symbol was wrong, the test stopped at field three and the team fixed one bug per
+            CI run. Converting the field checks to soft assertions showed all four broken fields in one run, and the
+            report listed each with its description.
+        - type: paragraph
+          text: >-
+            **Comparing an API response to an expected order.** Instead of 15 `body(...)` lines, the team deserialised
+            the response into the `Order` record and compared it with `usingRecursiveComparison().ignoringFields("id",
+            "createdAt")`. When a new field was added to the API, only the expected object needed updating.
+    common_mistakes:
+      blocks:
+        - type: list
+          items:
+            - '**Creating `new SoftAssertions()` and forgetting `assertAll()`.** Nothing is ever reported and the test passes. Prefer `assertSoftly` or the JUnit extension, which call it for you.'
+            - '**Soft-asserting dependent steps.** If the page did not load, every later check fails with noise. Use a hard assertion for preconditions.'
+            - '**Recursive comparison without ignoring generated fields**, so the test fails on every run because of a new id or timestamp.'
+            - '**Overusing custom matchers.** Write one when the same check appears in many tests and a good description helps; otherwise plain matchers are clearer.'
+    exercises_intermediate:
+      blocks:
+        - type: exercise
+          prompt: Rewrite `checksManyFieldsOfOneOrder` without the JUnit extension, using `SoftAssertions.assertSoftly`.
+          solution: |
+            ```java
+            @Test
+            void checksManyFieldsWithAssertSoftly() {
+                SoftAssertions.assertSoftly(s -> {
+                    s.assertThat(order.id()).startsWith("ORD-");
+                    s.assertThat(order.status()).isEqualTo("PAID");
+                    s.assertThat(order.lines()).hasSize(2);
+                    s.assertThat(order.total()).isEqualByComparingTo("29.99");
+                });
+            }
+            ```
+        - type: exercise
+          prompt: Compare two orders recursively, ignoring the order of `lines` and every field whose name ends in `At`.
+          solution: |
+            ```java
+            assertThat(actual)
+                    .usingRecursiveComparison()
+                    .ignoringCollectionOrder()
+                    .ignoringFieldsMatchingRegexes(".*At")
+                    .isEqualTo(expected);
+            ```
+        - type: exercise
+          prompt: Write a Hamcrest matcher `hasStatus(String)` for `Order` that describes itself as `an order with status "PAID"`.
+          solution: |
+            ```java
+            public static Matcher<Order> hasStatus(String status) {
+                return new TypeSafeMatcher<>() {
+                    @Override
+                    protected boolean matchesSafely(Order order) {
+                        return status.equals(order.status());
+                    }
+
+                    @Override
+                    public void describeTo(Description description) {
+                        description.appendText("an order with status ").appendValue(status);
+                    }
+                };
+            }
+            ```
+    interview_questions:
+      blocks:
+        - type: qa
+          items:
+            - q: What are soft assertions and when should you avoid them?
+              a: >-
+                Soft assertions record failures instead of stopping the test, then report all of them at the end. They are
+                ideal for many independent checks on one page or response. Avoid them for dependent steps or
+                preconditions, where continuing after a failure only creates misleading follow-up failures.
+            - q: How do you compare an API response with an expected object when some fields change every time?
+              a: >-
+                Deserialise the response into a record or POJO and use AssertJ's `usingRecursiveComparison()` with
+                `ignoringFields(...)` or `ignoringFieldsMatchingRegexes(...)` for generated values such as ids and
+                timestamps, plus type comparators (for example `BigDecimal::compareTo`) where needed.
+            - q: AssertJ or Hamcrest for a new framework?
+              a: >-
+                AssertJ for assertions in test code — better discoverability, messages and features. Hamcrest stays where
+                tools expect matchers, mainly REST Assured's `body` and `header` checks. Using both in one framework is
+                normal.

@@ -1,0 +1,478 @@
+slug: github-actions-for-test-automation
+title: GitHub Actions for Test Automation
+summary: Run automated tests in GitHub Actions — workflow syntax, triggers, starting the system under test, matrices, caching, secrets and variables, artifacts, job summaries, environments, reusable workflows and branch protection — with a pytest API suite.
+baseDifficulty: intermediate
+estMinutes: 55
+technologies: [ci-cd]
+techVersionNote: GitHub Actions with actions/checkout v7, setup-python v7, setup-node v7, upload-artifact v7; pytest 9.2, requests 2.34.
+provenance:
+  authorKind: ai
+  model: claude-opus-5-5
+  promptVersion: batch8-1
+prerequisites:
+  - { slug: ci-cd-for-testers, strength: required }
+  - { slug: api-testing-with-python-requests, strength: recommended }
+objectives:
+  beginner:
+    - Read and write a workflow file with triggers, jobs and steps.
+    - Start the system under test, run a test suite and keep its results.
+    - Pass credentials to tests with secrets and variables.
+  intermediate:
+    - Use matrices, caching, concurrency and timeouts.
+    - Write job summaries, use environments and reusable workflows.
+    - Protect the main branch with required checks and avoid common security mistakes.
+references:
+  - url: https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax
+    title: Workflow syntax for GitHub Actions
+    publisher: GitHub
+    isOfficial: true
+  - url: https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows
+    title: Events that trigger workflows
+    publisher: GitHub
+    isOfficial: true
+  - url: https://docs.github.com/en/actions/how-tos/write-workflows/choose-what-workflows-do/use-secrets
+    title: Using secrets in GitHub Actions
+    publisher: GitHub
+    isOfficial: true
+  - url: https://docs.github.com/en/actions/reference/security/secure-use
+    title: Secure use reference
+    publisher: GitHub
+    isOfficial: true
+  - url: https://github.com/actions/setup-python
+    title: actions/setup-python
+    publisher: GitHub
+    isOfficial: true
+
+levels:
+  beginner:
+    what_is:
+      blocks:
+        - type: paragraph
+          text: >-
+            **GitHub Actions** is the CI/CD service built into GitHub. A **workflow** is a YAML file in
+            `.github/workflows/`. It says **when** to run (`on:` — a push, a pull request, a schedule, a button) and
+            **what** to run: one or more **jobs**, each on a fresh virtual machine (**runner**), made of **steps** that
+            either run shell commands (`run:`) or use a ready-made **action** (`uses:`).
+    why_exists:
+      blocks:
+        - type: paragraph
+          text: >-
+            Tests are only useful if they run on every change. A workflow makes GitHub run them automatically on clean
+            machines, show the result on the pull request, and — with branch protection — refuse to merge red changes.
+            It lives in the repository, so changes to the pipeline are reviewed like code.
+    analogy:
+      blocks:
+        - type: paragraph
+          text: >-
+            A recipe card pinned in the kitchen. Whenever an order arrives (push or pull request), a new cook (runner)
+            starts with a clean kitchen and follows the card step by step. Anyone can read the card, and changing it
+            needs the head chef's review.
+    simple_explanation:
+      blocks:
+        - type: table
+          headers: [Keyword, Meaning]
+          rows:
+            - ['`on:`', 'Events that start the workflow: `push`, `pull_request`, `schedule`, `workflow_dispatch` (manual button) and more']
+            - ['`jobs.<id>.runs-on`', 'The runner image, e.g. `ubuntu-latest`; every job gets a fresh machine']
+            - ['`steps[].uses`', 'Use an action, e.g. `actions/checkout@v7` to get the code']
+            - ['`steps[].run`', 'Run shell commands (bash on Linux runners)']
+            - ['`env:`', 'Environment variables for the workflow, a job or a step']
+            - ['`${{ secrets.X }}` / `${{ vars.X }}`', 'Encrypted secrets and plain configuration variables from the repository or environment settings']
+            - ['`if:`', 'Run a step or job only when a condition holds, e.g. `${{ !cancelled() }}`']
+            - ['`needs:`', 'Run a job after other jobs have succeeded']
+        - type: paragraph
+          text: >-
+            The example project tests the practice API from the API Testing Fundamentals lesson (`practice-api.mjs`)
+            with pytest and requests. The admin credentials are not in the code: tests read them from environment
+            variables, which the workflow fills from a repository variable and a secret.
+        - type: code
+          language: text
+          caption: requirements.txt
+          code: |
+            pytest==9.2.0
+            requests==2.34.2
+        - type: code
+          language: ini
+          caption: pytest.ini
+          code: |
+            [pytest]
+            testpaths = tests
+            addopts = -ra --strict-markers
+            markers =
+                smoke: quick checks of the most important behaviour
+        - type: code
+          language: python
+          caption: tests/conftest.py
+          code: |
+            import os
+
+            import pytest
+            import requests
+
+
+            @pytest.fixture(scope="session")
+            def base_url():
+                return os.environ.get("API_BASE_URL", "http://localhost:3333")
+
+
+            @pytest.fixture(scope="session")
+            def api():
+                session = requests.Session()
+                session.headers["Accept"] = "application/json"
+                yield session
+                session.close()
+
+
+            @pytest.fixture(autouse=True)
+            def fresh_data(request, api, base_url):
+                """Every test starts from the same three books. Smoke tests also run against shared
+                environments such as staging, so they never reset (or change) data."""
+                if request.node.get_closest_marker("smoke"):
+                    return
+                api.post(f"{base_url}/reset", timeout=5).raise_for_status()
+
+
+            @pytest.fixture(scope="session")
+            def admin_token(api, base_url):
+                # Credentials come from the environment (CI secrets), never from the code.
+                username = os.environ.get("ADMIN_USERNAME")
+                password = os.environ.get("ADMIN_PASSWORD")
+                if not username or not password:
+                    pytest.fail("Set ADMIN_USERNAME and ADMIN_PASSWORD to run tests that need an admin")
+                response = api.post(f"{base_url}/auth/login", json={"username": username, "password": password}, timeout=5)
+                assert response.status_code == 200, response.text
+                return response.json()["token"]
+        - type: code
+          language: python
+          caption: tests/test_books.py
+          code: |
+            import pytest
+
+
+            @pytest.mark.smoke
+            def test_health(api, base_url):
+                assert api.get(f"{base_url}/health", timeout=5).json() == {"status": "ok"}
+
+
+            @pytest.mark.smoke
+            def test_books_endpoint_returns_a_list(api, base_url):
+                response = api.get(f"{base_url}/books", timeout=5)
+                assert response.status_code == 200
+                assert isinstance(response.json()["items"], list)
+
+
+            def test_lists_the_three_starting_books(api, base_url):
+                body = api.get(f"{base_url}/books", timeout=5).json()
+                assert body["total"] == 3
+                assert [book["title"] for book in body["items"]] == ["Clean Code", "The Pragmatic Programmer", "Refactoring"]
+
+
+            def test_unknown_book_is_404(api, base_url):
+                response = api.get(f"{base_url}/books/999", timeout=5)
+                assert response.status_code == 404
+                assert response.json() == {"error": "Book not found"}
+
+
+            def test_creating_a_book_needs_a_token(api, base_url):
+                response = api.post(f"{base_url}/books", json={"title": "T", "author": "A", "year": 2020}, timeout=5)
+                assert response.status_code == 401
+
+
+            def test_admin_can_create_a_book(api, base_url, admin_token):
+                new_book = {"title": "Lessons Learned in Software Testing", "author": "Cem Kaner", "year": 2001}
+                response = api.post(
+                    f"{base_url}/books", json=new_book, headers={"Authorization": f"Bearer {admin_token}"}, timeout=5
+                )
+                assert response.status_code == 201
+                assert response.json() == {"id": 4, **new_book, "available": True}
+
+
+            @pytest.mark.parametrize(
+                ("change", "message"),
+                [({"year": 1200}, "year must be an integer from 1450"), ({"title": ""}, "title")],
+                ids=["year-too-early", "empty-title"],
+            )
+            def test_invalid_books_are_rejected(api, base_url, admin_token, change, message):
+                book = {"title": "Valid", "author": "Someone", "year": 2020, **change}
+                response = api.post(f"{base_url}/books", json=book, headers={"Authorization": f"Bearer {admin_token}"}, timeout=5)
+                assert response.status_code == 400
+                assert any(message in detail for detail in response.json()["details"])
+    practical_implementation:
+      blocks:
+        - type: code
+          language: yaml
+          caption: .github/workflows/api-tests.yml
+          code: |
+            name: API tests
+
+            on:
+              push:
+                branches: [main]
+              pull_request:
+              schedule:
+                - cron: '0 2 * * 1-5' # 02:00 UTC, Monday to Friday
+              workflow_dispatch:
+                inputs:
+                  marker:
+                    description: 'pytest -m expression, for example: smoke'
+                    required: false
+                    default: ''
+
+            permissions:
+              contents: read # the workflow only needs to read the code
+
+            concurrency:
+              group: ${{ github.workflow }}-${{ github.ref }}
+              cancel-in-progress: true # a new push cancels the older run of the same branch
+
+            jobs:
+              api-tests:
+                runs-on: ubuntu-latest
+                timeout-minutes: 15
+                env:
+                  API_BASE_URL: http://localhost:3333
+                  ADMIN_USERNAME: ${{ vars.ADMIN_USERNAME }}
+                  ADMIN_PASSWORD: ${{ secrets.ADMIN_PASSWORD }}
+                steps:
+                  - uses: actions/checkout@v7
+
+                  - uses: actions/setup-node@v7
+                    with:
+                      node-version: 24
+
+                  - uses: actions/setup-python@v7
+                    with:
+                      python-version: '3.13'
+                      cache: pip # reuses downloaded packages between runs
+
+                  - name: Install test dependencies
+                    run: pip install -r requirements.txt
+
+                  - name: Start the API under test
+                    run: |
+                      node practice-api.mjs > api.log 2>&1 &
+                      timeout 30 bash -c 'until curl -sf http://localhost:3333/health; do sleep 1; done'
+
+                  - name: Run the tests
+                    env:
+                      MARKER: ${{ inputs.marker }} # passed through env, never pasted into the script
+                    run: pytest -m "$MARKER" --junitxml=results/junit.xml
+
+                  - name: Upload results
+                    if: ${{ !cancelled() }}
+                    uses: actions/upload-artifact@v7
+                    with:
+                      name: api-test-results
+                      path: |
+                        results/
+                        api.log
+                      retention-days: 14
+        - type: list
+          items:
+            - '**Settings → Secrets and variables → Actions**: create the variable `ADMIN_USERNAME` (value `admin`) and the secret `ADMIN_PASSWORD`. Secrets are masked as `***` in logs.'
+            - 'The API is started in the background with `&`, and the step waits until `/health` answers instead of sleeping a fixed time.'
+            - '`inputs.marker` is empty for push, pull request and schedule runs; `pytest -m ""` then runs every test. From the Actions tab, **Run workflow** can pass `smoke`.'
+            - 'Cron schedules use UTC and can start a few minutes late when GitHub is busy.'
+        - type: callout
+          tone: warning
+          text: >-
+            Workflows triggered by `pull_request` from a fork do not receive your secrets (except `GITHUB_TOKEN`, with
+            read-only access). Tests that need secrets will fail there, so either skip them for forks or run them only
+            after review — do not switch to `pull_request_target` to "fix" it, which runs untrusted code with secrets.
+    common_mistakes:
+      blocks:
+        - type: list
+          items:
+            - '**Hard-coding passwords or tokens in the workflow or test code** instead of secrets.'
+            - '**`sleep 10` to wait for the system under test** — wait for a health check instead.'
+            - '**Uploading results only on success**, so failed runs have nothing to investigate.'
+            - '**`${{ github.event.pull_request.title }}` or inputs pasted straight into `run:`** — that allows script injection; pass them through `env:`.'
+    exercises_beginner:
+      blocks:
+        - type: exercise
+          prompt: 'Change the workflow so pull requests run only the smoke tests, while pushes to main run everything.'
+          solution: 'Set the marker from the event: `MARKER: ${{ github.event_name == ''pull_request'' && ''smoke'' || inputs.marker }}`. On pull requests it is `smoke`; on push and schedule `inputs.marker` is empty, so every test runs.'
+        - type: exercise
+          prompt: 'The run log shows "Set ADMIN_USERNAME and ADMIN_PASSWORD to run tests that need an admin". What is wrong?'
+          solution: 'The variable or secret is missing (or misspelled) in Settings → Secrets and variables → Actions — or the run comes from a fork, which does not receive secrets. `${{ secrets.X }}` of an unknown name is an empty string, so the fixture fails with that message.'
+    interview_questions:
+      blocks:
+        - type: qa
+          items:
+            - q: How do you run tests that need a running application in GitHub Actions?
+              a: >-
+                Start it in the job — a background process, a `services:` container (for databases and similar
+                images), or `docker compose up -d` — wait until a health check passes, run the tests against it, and
+                always upload results and logs. For deployed environments, run the tests against the environment URL
+                from a variable.
+            - q: What is the difference between secrets and variables in GitHub Actions?
+              a: >-
+                Both are set in repository, organisation or environment settings. Secrets are encrypted, masked in logs
+                and not passed to workflows from forks; variables (`vars`) are plain-text configuration such as URLs or
+                user names.
+    topic_assessment:
+      blocks:
+        - type: qa
+          items:
+            - q: Where must workflow files be stored?
+              a: 'In the `.github/workflows/` folder of the repository, as `.yml` or `.yaml` files.'
+            - q: 'What does `if: ${{ !cancelled() }}` do on an upload step?'
+              a: 'Runs the step after earlier steps succeeded or failed, but not when the run was cancelled.'
+  intermediate:
+    internals:
+      blocks:
+        - type: heading
+          text: Matrix, summaries, environments and reuse
+        - type: code
+          language: yaml
+          caption: .github/workflows/release-checks.yml
+          code: |
+            name: Release checks
+
+            on:
+              push:
+                branches: [main]
+
+            permissions:
+              contents: read
+
+            jobs:
+              api-tests:
+                strategy:
+                  fail-fast: false # let every combination finish
+                  matrix:
+                    os: [ubuntu-latest, windows-latest]
+                    python-version: ['3.13', '3.14']
+                runs-on: ${{ matrix.os }}
+                timeout-minutes: 15
+                env:
+                  ADMIN_USERNAME: ${{ vars.ADMIN_USERNAME }}
+                  ADMIN_PASSWORD: ${{ secrets.ADMIN_PASSWORD }}
+                defaults:
+                  run:
+                    shell: bash # the same scripts on Windows runners
+                steps:
+                  - uses: actions/checkout@v7
+                  - uses: actions/setup-node@v7
+                    with:
+                      node-version: 24
+                  - uses: actions/setup-python@v7
+                    with:
+                      python-version: ${{ matrix.python-version }}
+                      cache: pip
+                  - run: pip install -r requirements.txt
+                  - name: Start the API under test
+                    run: |
+                      node practice-api.mjs > api.log 2>&1 &
+                      curl -sf --retry 30 --retry-connrefused --retry-delay 1 http://localhost:3333/health
+                  - name: Run the tests
+                    run: pytest --junitxml=results/junit.xml
+                  - name: Write a job summary
+                    if: ${{ !cancelled() }}
+                    run: |
+                      python - >> "$GITHUB_STEP_SUMMARY" <<'EOF'
+                      import xml.etree.ElementTree as ET
+                      suite = ET.parse("results/junit.xml").getroot().find("testsuite")
+                      failed = int(suite.get("failures")) + int(suite.get("errors"))
+                      print(f"### API tests: {suite.get('tests')} run, {failed} failed, {suite.get('skipped')} skipped")
+                      EOF
+                  - uses: actions/upload-artifact@v7
+                    if: ${{ !cancelled() }}
+                    with:
+                      name: results-${{ matrix.os }}-py${{ matrix.python-version }} # unique per matrix job
+                      path: results/
+
+              staging-smoke:
+                needs: api-tests # only after all matrix jobs passed
+                uses: ./.github/workflows/smoke.yml
+                with:
+                  api-url: ${{ vars.STAGING_API_URL }}
+                secrets: inherit
+        - type: code
+          language: yaml
+          caption: .github/workflows/smoke.yml
+          code: |
+            name: Smoke tests
+
+            on:
+              workflow_call: # a reusable workflow, called by other workflows
+                inputs:
+                  api-url:
+                    type: string
+                    required: true
+
+            permissions:
+              contents: read
+
+            jobs:
+              smoke:
+                runs-on: ubuntu-latest
+                environment: staging # environment-specific secrets, variables and protection rules
+                timeout-minutes: 10
+                steps:
+                  - uses: actions/checkout@v7
+                  - uses: actions/setup-python@v7
+                    with:
+                      python-version: '3.13'
+                      cache: pip
+                  - run: pip install -r requirements.txt
+                  - name: Smoke tests against staging
+                    env:
+                      API_BASE_URL: ${{ inputs.api-url }}
+                    run: pytest -m smoke --junitxml=results/smoke.xml
+        - type: list
+          items:
+            - 'The matrix creates 4 jobs (2 operating systems × 2 Python versions). Artifact names must differ per job, which is why they include the matrix values.'
+            - '`$GITHUB_STEP_SUMMARY` is a file; Markdown appended to it appears on the run''s summary page.'
+            - '`environment: staging` gives the job that environment''s secrets and variables and applies its protection rules, such as required reviewers or allowed branches.'
+            - '`workflow_call` makes a workflow reusable; `secrets: inherit` passes the caller''s secrets to it.'
+            - 'The smoke tests use the deployed staging URL; they only read data (`/health` and `/books`), and the `fresh_data` fixture skips the reset for tests marked `smoke`, so they are safe to run against a shared environment.'
+    practical_implementation:
+      blocks:
+        - type: heading
+          text: Making the checks count
+        - type: list
+          items:
+            - '**Branch protection or rulesets** (Settings → Rules): require the "API tests" job to pass and the branch to be up to date before merging.'
+            - '**Pin third-party actions** to a full commit SHA (`uses: owner/action@<sha>`); official `actions/*` are commonly pinned to a major version tag.'
+            - '**Least privilege:** set `permissions:` explicitly; jobs that publish reports or comments get only the permission they need.'
+            - '**Timeouts:** `timeout-minutes` on every job; the default limit is 6 hours on GitHub-hosted runners.'
+            - '**Path filters:** `on.pull_request.paths` can skip a workflow when only docs changed — but then a required check never runs; use a job-level condition instead if the check is required.'
+    scenarios:
+      blocks:
+        - type: paragraph
+          text: >-
+            A team's API tests passed in CI for months while a real bug shipped: the workflow ran `pytest || true`,
+            added once "temporarily" to get past a flaky test, so the job was always green. A tester noticed the
+            green build with 12 failures in the JUnit file. They removed `|| true`, made the job a required check,
+            added a job summary that shows failures on the run page, and quarantined the flaky test with a ticket.
+    common_mistakes:
+      blocks:
+        - type: list
+          items:
+            - '**`|| true` or `continue-on-error: true` on the test step** — the check is always green.'
+            - '**Same artifact name in every matrix job** — uploads clash.'
+            - '**`pull_request_target` with a checkout of the pull request''s code** — gives untrusted code access to secrets.'
+            - '**No `concurrency` group** — several runs of the same branch compete for a shared test environment.'
+    exercises_intermediate:
+      blocks:
+        - type: exercise
+          prompt: 'Add a manual "Run workflow" button to release-checks.yml that lets the user choose which Python version to test.'
+          solution: 'Add `workflow_dispatch: { inputs: { python-version: { type: choice, options: [''3.13'', ''3.14''], default: ''3.13'' } } }` under `on:`, and use `python-version: ${{ inputs.python-version || matrix.python-version }}` — or a separate job without the matrix for manual runs.'
+        - type: exercise
+          prompt: 'Why does the summary step use `<<''EOF''` (quoted) for the heredoc?'
+          solution: 'A quoted delimiter stops bash from expanding `$…` and backticks inside the Python code, so the script reaches Python exactly as written.'
+    interview_questions:
+      blocks:
+        - type: qa
+          items:
+            - q: How do you run the same tests on several browsers or Python versions in GitHub Actions?
+              a: >-
+                With `strategy.matrix`: list the values (for example `python-version: ['3.13', '3.14']`), reference
+                them as `${{ matrix.python-version }}`, set `fail-fast: false` to see every result, and give artifacts
+                names that include the matrix values.
+            - q: What security practices do you follow in GitHub Actions workflows?
+              a: >-
+                Secrets only through `secrets`, never in code or logs; minimal `permissions`; untrusted input passed via
+                `env:` rather than inline `${{ }}` in scripts; no `pull_request_target` with untrusted code; third-party
+                actions pinned to commit SHAs; environment protection for deployments.

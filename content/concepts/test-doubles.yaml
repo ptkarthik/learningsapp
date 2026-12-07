@@ -1,0 +1,440 @@
+slug: test-doubles
+title: Test Doubles — Mocks, Stubs, Spies and Fakes
+summary: Replace slow or unpredictable dependencies such as email, payment and network services with stand-ins, so unit tests stay fast, isolated and repeatable.
+baseDifficulty: intermediate
+estMinutes: 40
+technologies: [software-testing, python, javascript, typescript]
+provenance:
+  authorKind: ai
+  model: claude-opus-5-5
+  promptVersion: batch3-1
+prerequisites:
+  - { slug: unit-testing, strength: required }
+objectives:
+  beginner:
+    - Explain why unit tests replace real dependencies.
+    - Tell dummies, stubs, spies, mocks and fakes apart.
+    - Pass dependencies in (dependency injection) so they can be replaced.
+    - Verify that a mock was called with the right arguments.
+  intermediate:
+    - Patch a dependency that cannot be injected, and restore it afterwards.
+    - Make a double raise errors to test failure handling.
+    - Recognise over-mocking and choose fakes or integration tests instead.
+references:
+  - url: https://martinfowler.com/articles/mocksArentStubs.html
+    title: Mocks Aren't Stubs
+    publisher: martinfowler.com
+    isOfficial: false
+  - url: https://docs.python.org/3/library/unittest.mock.html
+    title: unittest.mock — mock object library
+    publisher: Python documentation
+    isOfficial: true
+  - url: https://nodejs.org/api/test.html#mocking
+    title: Test runner — Mocking
+    publisher: Node.js documentation
+    isOfficial: true
+
+levels:
+  beginner:
+    what_is:
+      blocks:
+        - type: paragraph
+          text: >-
+            A **test double** is any object that stands in for a real dependency during a test — like a stunt double
+            standing in for an actor. The code under test cannot tell the difference; it just calls the methods it expects.
+    why_exists:
+      blocks:
+        - type: paragraph
+          text: 'Real dependencies make unit tests:'
+        - type: list
+          items:
+            - '**Slow** — a network call takes hundreds of milliseconds; a double answers instantly.'
+            - '**Unpredictable** — exchange rates change, servers go down, the clock moves on.'
+            - '**Dangerous** — a test should never send real emails or charge a real card.'
+            - '**Hard to steer** — how do you make a real payment provider time out on demand, to test your error handling?'
+    analogy:
+      blocks:
+        - type: paragraph
+          text: >-
+            A flight simulator. Pilots practise engine failures and storms without a real plane or real danger, and the
+            instructor can trigger any situation at the press of a button and record exactly what the pilot did.
+    simple_explanation:
+      blocks:
+        - type: table
+          headers: [Kind, What it does, Example]
+          rows:
+            - [Dummy, 'Fills a parameter that the test never uses', 'Passing `None` as a logger the code path never touches']
+            - [Stub, 'Returns fixed answers to calls', 'A rates service that always returns 0.5']
+            - [Spy, 'Records how it was called (often while still doing the real work)', 'Wrapping a function to count its calls']
+            - [Mock, 'Records calls so the test can verify them — "was `send` called once, with these arguments?"', 'A mailer whose calls you assert on']
+            - [Fake, 'A working but simplified implementation', 'An in-memory list instead of a real database']
+        - type: paragraph
+          text: >-
+            In everyday speech people call all of these "mocks", and libraries such as `unittest.mock` and node:test's
+            `mock` can play several roles. The useful distinction is **what the test checks**: with a stub or fake you
+            check the code's *result*; with a mock you check the code's *interactions* with the dependency.
+        - type: callout
+          tone: tip
+          title: Dependency injection makes doubles easy
+          text: >-
+            If a function creates its own mailer inside, a test cannot swap it. If the mailer is passed in as a parameter,
+            the test simply passes a double. Designing for testability mostly means passing dependencies in.
+    practical_implementation:
+      blocks:
+        - type: paragraph
+          text: >-
+            `send_reminders` emails customers whose unpaid invoices are overdue. The test uses a **fake** invoice store
+            (a real, in-memory implementation) and a **mock** mailer, and passes "today" in as a parameter so the test
+            controls the date.
+        - type: code_variants
+          caption: A fake repository and a mock mailer
+          variants:
+            python: |
+              from datetime import date
+              from unittest.mock import Mock
+
+              import pytest
+
+
+              class InMemoryInvoices:
+                  """A fake: a working, simplified invoice store."""
+
+                  def __init__(self, invoices):
+                      self._invoices = invoices
+
+                  def unpaid(self):
+                      return [i for i in self._invoices if not i["paid"]]
+
+
+              def send_reminders(invoices, mailer, today):
+                  sent = 0
+                  for invoice in invoices.unpaid():
+                      if invoice["due"] < today:
+                          mailer.send(invoice["email"], f"Invoice {invoice['id']} is overdue")
+                          sent += 1
+                  return sent
+
+
+              @pytest.fixture
+              def invoices():
+                  return InMemoryInvoices([
+                      {"id": 1, "email": "a@example.com", "due": date(2026, 1, 10), "paid": False},
+                      {"id": 2, "email": "b@example.com", "due": date(2026, 1, 20), "paid": False},
+                      {"id": 3, "email": "c@example.com", "due": date(2026, 1, 5), "paid": True},
+                  ])
+
+
+              def test_only_overdue_unpaid_invoices_get_a_reminder(invoices):
+                  mailer = Mock()
+
+                  sent = send_reminders(invoices, mailer, today=date(2026, 1, 15))
+
+                  assert sent == 1
+                  mailer.send.assert_called_once_with("a@example.com", "Invoice 1 is overdue")
+
+
+              def test_mailer_errors_are_not_swallowed(invoices):
+                  mailer = Mock()
+                  mailer.send.side_effect = ConnectionError("mail server down")
+
+                  with pytest.raises(ConnectionError):
+                      send_reminders(invoices, mailer, today=date(2026, 1, 15))
+            javascript: |
+              import { test, mock } from 'node:test';
+              import assert from 'node:assert/strict';
+
+              // A fake: a working, simplified invoice store.
+              class InMemoryInvoices {
+                constructor(invoices) {
+                  this.invoices = invoices;
+                }
+                unpaid() {
+                  return this.invoices.filter((i) => !i.paid);
+                }
+              }
+
+              function sendReminders(invoices, mailer, today) {
+                let sent = 0;
+                for (const invoice of invoices.unpaid()) {
+                  if (invoice.due < today) {
+                    mailer.send(invoice.email, `Invoice ${invoice.id} is overdue`);
+                    sent++;
+                  }
+                }
+                return sent;
+              }
+
+              // ISO dates ('YYYY-MM-DD') compare correctly as strings.
+              const makeInvoices = () =>
+                new InMemoryInvoices([
+                  { id: 1, email: 'a@example.com', due: '2026-01-10', paid: false },
+                  { id: 2, email: 'b@example.com', due: '2026-01-20', paid: false },
+                  { id: 3, email: 'c@example.com', due: '2026-01-05', paid: true },
+                ]);
+
+              test('only overdue, unpaid invoices get a reminder', () => {
+                const mailer = { send: mock.fn() };
+
+                const sent = sendReminders(makeInvoices(), mailer, '2026-01-15');
+
+                assert.equal(sent, 1);
+                assert.equal(mailer.send.mock.callCount(), 1);
+                assert.deepEqual(mailer.send.mock.calls[0].arguments, ['a@example.com', 'Invoice 1 is overdue']);
+              });
+
+              test('mailer errors are not swallowed', () => {
+                const mailer = {
+                  send: mock.fn(() => {
+                    throw new Error('mail server down');
+                  }),
+                };
+                assert.throws(() => sendReminders(makeInvoices(), mailer, '2026-01-15'), /mail server down/);
+              });
+            typescript: |
+              import { test, mock } from 'node:test';
+              import assert from 'node:assert/strict';
+
+              interface Invoice {
+                id: number;
+                email: string;
+                due: string; // ISO date 'YYYY-MM-DD' — compares correctly as a string
+                paid: boolean;
+              }
+              interface InvoiceStore {
+                unpaid(): Invoice[];
+              }
+              interface Mailer {
+                send(to: string, body: string): void;
+              }
+
+              // A fake: a working, simplified invoice store.
+              class InMemoryInvoices implements InvoiceStore {
+                readonly invoices: Invoice[];
+                constructor(invoices: Invoice[]) {
+                  this.invoices = invoices;
+                }
+                unpaid(): Invoice[] {
+                  return this.invoices.filter((i) => !i.paid);
+                }
+              }
+
+              function sendReminders(invoices: InvoiceStore, mailer: Mailer, today: string): number {
+                let sent = 0;
+                for (const invoice of invoices.unpaid()) {
+                  if (invoice.due < today) {
+                    mailer.send(invoice.email, `Invoice ${invoice.id} is overdue`);
+                    sent++;
+                  }
+                }
+                return sent;
+              }
+
+              const makeInvoices = () =>
+                new InMemoryInvoices([
+                  { id: 1, email: 'a@example.com', due: '2026-01-10', paid: false },
+                  { id: 2, email: 'b@example.com', due: '2026-01-20', paid: false },
+                  { id: 3, email: 'c@example.com', due: '2026-01-05', paid: true },
+                ]);
+
+              test('only overdue, unpaid invoices get a reminder', () => {
+                const send = mock.fn((to: string, body: string) => {});
+                const sent = sendReminders(makeInvoices(), { send }, '2026-01-15');
+
+                assert.equal(sent, 1);
+                assert.equal(send.mock.callCount(), 1);
+                assert.deepEqual(send.mock.calls[0].arguments, ['a@example.com', 'Invoice 1 is overdue']);
+              });
+
+              test('mailer errors are not swallowed', () => {
+                const send = mock.fn((to: string, body: string): void => {
+                  throw new Error('mail server down');
+                });
+                assert.throws(() => sendReminders(makeInvoices(), { send }, '2026-01-15'), /mail server down/);
+              });
+        - type: paragraph
+          text: >-
+            Invoice 2 is not yet due and invoice 3 is paid, so exactly one reminder is sent. The second test makes the
+            double fail on purpose — something that is hard to arrange with a real mail server.
+    common_mistakes:
+      blocks:
+        - type: list
+          items:
+            - '**Mocking the thing you are testing.** Replace the unit''s dependencies, never the unit itself.'
+            - '**Creating dependencies inside the function** (`mailer = SmtpMailer()`), which leaves no way to swap in a double.'
+            - '**Stubbing return values that the real dependency would never produce,** so the test passes against a world that does not exist.'
+            - '**Forgetting to assert on the mock.** A mock that records calls proves nothing unless the test checks them.'
+    exercises_beginner:
+      blocks:
+        - type: exercise
+          prompt: 'Which double fits? (a) A payment gateway that must always "decline", to test the error page. (b) Checking that a "welcome" email was sent exactly once after sign-up. (c) A user repository the tests can add to and read from without a database.'
+          solution: '(a) a stub — it returns a fixed answer; (b) a mock — the test verifies the interaction; (c) a fake — a working in-memory implementation.'
+        - type: exercise
+          prompt: Add a test proving that no email is sent when every invoice is paid.
+          solution: 'Python: build InMemoryInvoices with only paid invoices, call send_reminders with a Mock mailer, then assert the result is 0 and call mailer.send.assert_not_called(). JavaScript: assert.equal(mailer.send.mock.callCount(), 0).'
+    interview_questions:
+      blocks:
+        - type: qa
+          items:
+            - q: What is the difference between a mock and a stub?
+              a: >-
+                A stub provides canned answers so the code under test can run; the test then checks the code's result
+                (state verification). A mock records the calls made to it, and the test asserts on those calls — which
+                method, how many times, with which arguments (behaviour verification).
+            - q: Why are fakes often preferred to mocks for repositories?
+              a: >-
+                A fake behaves like the real thing, so tests can save and read data naturally and check results instead of
+                exact call sequences. Tests stay valid when the code is refactored to call the repository differently, while
+                mock-based tests that assert exact calls tend to break.
+    topic_assessment:
+      blocks:
+        - type: qa
+          items:
+            - q: What is a test double?
+              a: Any object that replaces a real dependency in a test, such as a dummy, stub, spy, mock or fake.
+            - q: How does dependency injection help testing?
+              a: Dependencies are passed in rather than created inside the code, so a test can pass a double instead of the real object.
+  intermediate:
+    internals:
+      blocks:
+        - type: paragraph
+          text: >-
+            Sometimes a dependency cannot be injected — the code calls a module-level client directly. **Patching**
+            temporarily replaces an attribute or method for the duration of a test, then restores the original. In Python,
+            `unittest.mock.patch` and `patch.object` do this (as a context manager or decorator) and pytest offers
+            `monkeypatch`. In node:test, `mock.method(object, 'name', implementation)` replaces a method and
+            `mock.restoreAll()` puts the originals back.
+        - type: callout
+          tone: warning
+          title: Patch where it is looked up
+          text: >-
+            With `patch("module.name")`, patch the name in the module that **uses** it. If `orders.py` does
+            `from payments import charge`, patch `orders.charge`, not `payments.charge` — `orders` already holds its own
+            reference to the original function.
+    practical_implementation:
+      blocks:
+        - type: code_variants
+          caption: Replacing a module-level client for one test, then restoring it
+          variants:
+            python: |
+              from unittest.mock import patch
+
+
+              class RatesClient:
+                  def fetch(self, currency):
+                      raise RuntimeError("real network call: must not run in unit tests")
+
+
+              rates_client = RatesClient()
+
+
+              def to_euros(amount, currency):
+                  if currency == "EUR":
+                      return amount
+                  return round(amount * rates_client.fetch(currency), 2)
+
+
+              def test_converts_with_the_current_rate():
+                  with patch.object(rates_client, "fetch", return_value=0.5) as fetch:
+                      assert to_euros(10.00, "USD") == 5.00
+                  fetch.assert_called_once_with("USD")
+
+
+              def test_euros_need_no_rate_lookup():
+                  with patch.object(rates_client, "fetch") as fetch:
+                      assert to_euros(10.00, "EUR") == 10.00
+                  fetch.assert_not_called()
+            javascript: |
+              import { test, mock, afterEach } from 'node:test';
+              import assert from 'node:assert/strict';
+
+              const ratesClient = {
+                async fetch(currency) {
+                  throw new Error(`real network call for ${currency}: must not run in unit tests`);
+                },
+              };
+
+              async function toEuros(amount, currency) {
+                if (currency === 'EUR') return amount;
+                const rate = await ratesClient.fetch(currency);
+                return Math.round(amount * rate * 100) / 100;
+              }
+
+              afterEach(() => mock.restoreAll());
+
+              test('converts with the current rate', async () => {
+                const fetch = mock.method(ratesClient, 'fetch', async () => 0.5);
+                assert.equal(await toEuros(10, 'USD'), 5);
+                assert.equal(fetch.mock.callCount(), 1);
+                assert.deepEqual(fetch.mock.calls[0].arguments, ['USD']);
+              });
+
+              test('euros need no rate lookup', async () => {
+                const fetch = mock.method(ratesClient, 'fetch');
+                assert.equal(await toEuros(10, 'EUR'), 10);
+                assert.equal(fetch.mock.callCount(), 0);
+              });
+            typescript: |
+              import { test, mock, afterEach } from 'node:test';
+              import assert from 'node:assert/strict';
+
+              const ratesClient = {
+                async fetch(currency: string): Promise<number> {
+                  throw new Error(`real network call for ${currency}: must not run in unit tests`);
+                },
+              };
+
+              async function toEuros(amount: number, currency: string): Promise<number> {
+                if (currency === 'EUR') return amount;
+                const rate = await ratesClient.fetch(currency);
+                return Math.round(amount * rate * 100) / 100;
+              }
+
+              afterEach(() => mock.restoreAll());
+
+              test('converts with the current rate', async () => {
+                const fetch = mock.method(ratesClient, 'fetch', async () => 0.5);
+                assert.equal(await toEuros(10, 'USD'), 5);
+                assert.equal(fetch.mock.callCount(), 1);
+                assert.deepEqual(fetch.mock.calls[0].arguments, ['USD']);
+              });
+
+              test('euros need no rate lookup', async () => {
+                const fetch = mock.method(ratesClient, 'fetch');
+                assert.equal(await toEuros(10, 'EUR'), 10);
+                assert.equal(fetch.mock.callCount(), 0);
+              });
+        - type: paragraph
+          text: >-
+            The real `fetch` throws, so if a patch were missing or not restored the tests would fail loudly instead of
+            quietly calling the network. In the euro test, `mock.method` without an implementation becomes a spy around
+            the original, which lets the test prove it was never called.
+    common_mistakes:
+      blocks:
+        - type: list
+          items:
+            - '**Over-mocking.** When every collaborator is mocked and the test asserts every call, it tests the implementation, not the behaviour, and breaks on every refactor.'
+            - '**Mocks that drift from reality.** If the real API changes its method signature, a loose mock keeps passing. Python''s `create_autospec` (or `patch(..., autospec=True)`) makes the mock reject calls the real object would not accept.'
+            - '**Not restoring patches,** so one test''s replacement leaks into the next. Use context managers, decorators or `afterEach(() => mock.restoreAll())`.'
+            - '**Mocking types you do not own** (a third-party SDK) everywhere. Wrap the SDK in a small adapter of your own, mock the adapter in unit tests, and cover the adapter with a few integration tests.'
+    exercises_intermediate:
+      blocks:
+        - type: exercise
+          prompt: Make the rates stub raise a timeout and write a test that `to_euros` lets the error propagate (or, if you prefer, returns a fallback). What does the test check?
+          solution: 'Python: patch.object(rates_client, "fetch", side_effect=TimeoutError) and assert pytest.raises(TimeoutError). node:test: mock.method(ratesClient, ''fetch'', async () => { throw new Error(''timeout''); }) and await assert.rejects(...). The test checks the code''s behaviour when the dependency fails — something a real service cannot be made to do on demand.'
+        - type: exercise
+          prompt: 'node:test can control time with `mock.timers`. How would you test a function that retries after a 5-second `setTimeout` without the test taking 5 seconds?'
+          solution: 'Call mock.timers.enable({ apis: [''setTimeout''] }) before the code schedules the retry, then mock.timers.tick(5000) to advance fake time instantly, and assert the retry happened. Call mock.timers.reset() (or mock.reset()) afterwards.'
+    interview_questions:
+      blocks:
+        - type: qa
+          items:
+            - q: When should you not use a mock?
+              a: >-
+                For simple value objects and pure functions — just use the real thing. For your own database code, prefer a
+                fake or an integration test against a real (test) database, because mocks cannot catch wrong SQL or schema
+                mismatches. Use mocks at the boundaries you cannot run in a unit test: email, payments, third-party APIs.
+            - q: You patched `payments.charge`, but the real charge function still runs. Why?
+              a: >-
+                The code under test probably did `from payments import charge`, so its module holds its own reference to
+                the original. Patch the name where it is looked up — for example `orders.charge` — or import the module
+                (`import payments`) and call `payments.charge` so the patch is seen.

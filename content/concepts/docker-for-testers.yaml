@@ -1,0 +1,326 @@
+slug: docker-for-testers
+title: Docker for Testers
+summary: Use Docker to run the system under test and the test suite the same way on every machine — images, containers, ports, volumes, Dockerfiles for test suites, Docker Compose with health checks, exit codes, layer caching and common networking pitfalls.
+baseDifficulty: intermediate
+estMinutes: 50
+technologies: [docker, ci-cd]
+techVersionNote: Docker Engine 29 with Docker Compose v5; images python:3.13-slim and node:24-alpine; pytest 9.2.
+provenance:
+  authorKind: ai
+  model: claude-opus-5-5
+  promptVersion: batch8-1
+prerequisites:
+  - { slug: ci-cd-for-testers, strength: required }
+  - { slug: github-actions-for-test-automation, strength: recommended }
+objectives:
+  beginner:
+    - Explain images, containers, ports, volumes and environment variables.
+    - Run a service in a container and test it from your machine.
+    - Package a test suite in an image and run it with Docker Compose against the system under test.
+  intermediate:
+    - Order a Dockerfile for fast rebuilds and keep images small with .dockerignore.
+    - Use health checks, exit codes and logs to make container test runs reliable in CI.
+    - Avoid networking, signal and secret pitfalls when tests run in containers.
+references:
+  - url: https://docs.docker.com/get-started/docker-overview/
+    title: What is Docker?
+    publisher: Docker
+    isOfficial: true
+  - url: https://docs.docker.com/reference/dockerfile/
+    title: Dockerfile reference
+    publisher: Docker
+    isOfficial: true
+  - url: https://docs.docker.com/reference/compose-file/services/
+    title: Compose file reference — services
+    publisher: Docker
+    isOfficial: true
+  - url: https://docs.docker.com/compose/how-tos/environment-variables/envvars-precedence/
+    title: Environment variables precedence in Compose
+    publisher: Docker
+    isOfficial: true
+  - url: https://docs.docker.com/build/cache/
+    title: Docker build cache
+    publisher: Docker
+    isOfficial: true
+  - url: https://testcontainers.com/
+    title: Testcontainers
+    publisher: Testcontainers
+    isOfficial: true
+
+levels:
+  beginner:
+    what_is:
+      blocks:
+        - type: paragraph
+          text: >-
+            **Docker** runs software in **containers**: isolated processes that bring their own files, libraries and
+            tools. A container starts from an **image** — a read-only package such as `python:3.13-slim` or
+            `postgres:18` — built from a recipe called a **Dockerfile**. **Docker Compose** starts several containers
+            together from one `compose.yaml` file, for example an API, its database and the tests.
+    why_exists:
+      blocks:
+        - type: paragraph
+          text: >-
+            "It works on my machine" is a classic testing problem: different language versions, missing services, old
+            test data. With Docker, everyone — every tester, developer and CI runner — starts exactly the same versions
+            of the application and its dependencies with one command, and throws them away afterwards. Testers use it
+            to start databases, APIs, browsers (Selenium Grid, Playwright images) and whole test environments on
+            demand.
+    analogy:
+      blocks:
+        - type: paragraph
+          text: >-
+            A shipping container. Whatever is inside — furniture, bananas, machines — the container has a standard
+            size, so every ship, train and truck can carry it the same way. An image is the packing list and the
+            packed goods; a container is one loaded box on its way. Compose is the shipping plan that says which boxes
+            travel together.
+    simple_explanation:
+      blocks:
+        - type: table
+          headers: [Term, Meaning, Example]
+          rows:
+            - ['Image', 'A read-only package of files and a start command', '`node:24-alpine`']
+            - ['Container', 'A running (or stopped) instance of an image', '`docker run node:24-alpine node --version`']
+            - ['Port mapping', 'Makes a port inside the container reachable from your machine', '`-p 3333:3333` (machine:container)']
+            - ['Volume / bind mount', 'Keeps data outside the container, or shares a folder with it', '`-v ./results:/suite/results`']
+            - ['Environment variable', 'Configuration passed in at start', '`-e API_BASE_URL=http://api:3333`']
+            - ['Registry', 'Where images are stored and pulled from', 'Docker Hub, GitHub Container Registry']
+        - type: code
+          language: bash
+          caption: First commands
+          code: |
+            docker run --rm hello-world                        # pull an image and run it once
+            docker run -d --name db -p 5432:5432 -e POSTGRES_PASSWORD=test postgres:18   # a database in the background
+            docker ps                                          # running containers
+            docker logs db                                     # what the container printed
+            docker exec -it db psql -U postgres                # a command inside the running container
+            docker rm -f db                                    # stop and delete it
+        - type: paragraph
+          text: >-
+            The example below runs the pytest API suite from the GitHub Actions lesson against the practice API, each in
+            its own container. The folder layout is: `api/Dockerfile` and `api/practice-api.mjs`; `Dockerfile`,
+            `requirements.txt` (pytest and requests), `pytest.ini` and `tests/` for the suite; and `compose.yaml`.
+        - type: code
+          language: dockerfile
+          caption: api/Dockerfile
+          code: |
+            FROM node:24-alpine
+            WORKDIR /app
+            COPY practice-api.mjs .
+            EXPOSE 3333
+            USER node
+            CMD ["node", "practice-api.mjs"]
+        - type: code
+          language: dockerfile
+          caption: Dockerfile
+          code: |
+            FROM python:3.13-slim
+
+            WORKDIR /suite
+
+            # Dependencies first: this layer is rebuilt only when requirements.txt changes
+            COPY requirements.txt .
+            RUN pip install --no-cache-dir -r requirements.txt
+
+            # Then the tests, which change often
+            COPY pytest.ini .
+            COPY tests/ tests/
+
+            CMD ["pytest", "--junitxml=results/junit.xml"]
+    practical_implementation:
+      blocks:
+        - type: code
+          language: yaml
+          caption: compose.yaml
+          code: |
+            services:
+              api:
+                build: ./api
+                init: true # a small init process passes on stop signals, so the API stops at once
+                ports:
+                  - "3333:3333" # only needed to reach the API from your own machine
+                healthcheck:
+                  test: ["CMD", "wget", "-q", "-O", "-", "http://localhost:3333/health"]
+                  interval: 2s
+                  timeout: 2s
+                  retries: 15
+
+              tests:
+                build: .
+                depends_on:
+                  api:
+                    condition: service_healthy # wait until the health check passes
+                environment:
+                  API_BASE_URL: http://api:3333 # the service name is the host name
+                  ADMIN_USERNAME: admin
+                  ADMIN_PASSWORD: ${ADMIN_PASSWORD:?Set ADMIN_PASSWORD, for example in a .env file}
+                volumes:
+                  - ./results:/suite/results # the JUnit file appears in ./results on your machine
+        - type: code
+          language: text
+          caption: .env
+          code: |
+            ADMIN_PASSWORD=admin-pass
+        - type: code
+          language: bash
+          caption: Run the tests
+          code: |
+            docker compose run --rm --build tests   # builds, starts the API, waits until healthy, runs the tests
+            echo $?                                 # 0 when all tests passed, 1 when a test failed
+            docker compose down                     # stop and remove the API container and the network
+
+            # or: start everything, stop everything when the tests finish, and return the tests' exit code
+            docker compose up --build --exit-code-from tests
+            docker compose down
+        - type: list
+          items:
+            - 'Compose creates a network where each service is reachable by its **service name**: the tests call `http://api:3333`, not `localhost`.'
+            - '`depends_on` with `condition: service_healthy` waits for the health check, not just for the container to start.'
+            - 'Compose reads `.env` from the project folder for `${…}` values. Add `.env` to `.gitignore`; in CI, set `ADMIN_PASSWORD` as an environment variable instead — a value from the shell wins over `.env`.'
+            - '`${ADMIN_PASSWORD:?…}` stops every compose command with that message if the value is missing, instead of running tests with an empty password.'
+            - 'The exit code is what CI looks at: `run` returns the exit code of the command in the container, and `--exit-code-from tests` makes `up` return the exit code of the tests service.'
+            - '`docker compose run` leaves the services it started (the API) running; `docker compose down` removes them.'
+    common_mistakes:
+      blocks:
+        - type: list
+          items:
+            - '**Calling `localhost` from inside a container** — that is the container itself; use the service name (or `host.docker.internal` to reach your own machine with Docker Desktop).'
+            - '**`sleep 10` instead of a health check** — too short on a slow CI machine, wasted time on a fast one.'
+            - '**Floating tags such as `latest`** — the image changes under you; pin versions like `python:3.13-slim`.'
+            - '**Forgetting to mount or copy out the results** — the JUnit file is lost with the container.'
+            - '**Putting passwords in the Dockerfile** — anyone with the image can read them; pass them at run time.'
+    exercises_beginner:
+      blocks:
+        - type: exercise
+          prompt: 'Start only the practice API with Compose and call its health endpoint from your machine.'
+          solution: '`docker compose up -d api`, then open http://localhost:3333/health or run `curl http://localhost:3333/health`. It works from your machine because of `ports: "3333:3333"`; the tests container does not need that mapping. Stop it with `docker compose down`.'
+        - type: exercise
+          prompt: 'Run only the smoke tests in the tests container, without changing any file.'
+          solution: 'Override the command: `docker compose run --rm tests pytest -m smoke`. Everything after the service name replaces the image''s `CMD`.'
+    interview_questions:
+      blocks:
+        - type: qa
+          items:
+            - q: How have you used Docker in testing?
+              a: >-
+                To start the system under test and its dependencies (database, API, message broker) in the same
+                versions everywhere; to run Selenium Grid or Playwright browsers; and to package the test suite itself
+                so CI and every laptop run it identically. Compose starts everything with health checks, the tests'
+                exit code decides the build, and results are copied out through a mounted folder.
+            - q: What is the difference between an image and a container?
+              a: >-
+                An image is a read-only template — files plus a start command — built from a Dockerfile. A container is
+                a running or stopped instance of an image with its own writable layer, network and process. Many
+                containers can run from one image.
+    topic_assessment:
+      blocks:
+        - type: qa
+          items:
+            - q: 'What does `-p 8080:3333` mean?'
+              a: 'Port 8080 on your machine forwards to port 3333 inside the container.'
+            - q: How does a test container find the API container in Compose?
+              a: 'By the API''s service name, which Compose makes resolvable as a host name on the shared network — for example `http://api:3333`.'
+  intermediate:
+    internals:
+      blocks:
+        - type: heading
+          text: Layers and the build cache
+        - type: paragraph
+          text: >-
+            Each Dockerfile instruction creates a **layer**. When you rebuild, Docker reuses (`CACHED`) every layer
+            whose instruction and input files did not change — until the first changed one; everything after it is
+            rebuilt. That is why the test image copies `requirements.txt` and installs packages **before** copying
+            the tests: after editing a test, the build log shows the `pip install` step as `CACHED` and only the
+            copy steps run again.
+        - type: code
+          language: text
+          caption: .dockerignore
+          code: |
+            .git
+            .venv
+            results
+            **/__pycache__
+            .pytest_cache
+            .env
+        - type: paragraph
+          text: >-
+            `.dockerignore` keeps files out of the **build context** sent to Docker: faster builds, smaller images, and
+            no local secrets (`.env`) or old results copied into the image by `COPY`.
+        - type: heading
+          text: Stopping cleanly
+        - type: paragraph
+          text: >-
+            `docker compose down` (and the end of `up --exit-code-from`) sends SIGTERM and waits 10 seconds before
+            killing the container. A Node.js or Python process running as process 1 in a container does not stop on
+            SIGTERM unless the program handles it, so every stop waits 10 seconds and the container exits with code 137
+            (killed). `init: true` runs a small init process as process 1 that passes the signal on: the API stops at
+            once and exits with 143 (terminated by SIGTERM).
+    practical_implementation:
+      blocks:
+        - type: heading
+          text: Docker in CI
+        - type: code
+          language: yaml
+          caption: GitHub Actions step
+          code: |
+            - name: API tests in containers
+              env:
+                ADMIN_PASSWORD: ${{ secrets.ADMIN_PASSWORD }}
+              run: docker compose run --rm --build tests
+
+            - name: API logs
+              if: ${{ failure() }}
+              run: docker compose logs api
+
+            - name: Stop containers
+              if: ${{ always() }}
+              run: docker compose down --volumes
+        - type: table
+          headers: [Tool, When testers use it]
+          rows:
+            - ['`docker compose logs <service>`', 'See why a service failed or what the API logged during a failing test']
+            - ['`docker compose down --volumes`', 'Also delete named volumes, such as database data, for a clean next run']
+            - ['`docker compose config`', 'Show the final configuration with all variables filled in — it prints secret values, so do not run it in shared CI logs']
+            - ['Testcontainers', 'Start containers from test code (Java, Python, .NET, Go, Node.js and more) — each test run gets a fresh database or service and removes it afterwards']
+            - ['`shm_size` / `--shm-size`', 'Give browsers more shared memory, e.g. `2gb` for Selenium Chrome nodes; the default 64 MB can crash them']
+            - ['Image digests', '`python:3.13-slim@sha256:…` pins the exact image, not just the tag']
+    scenarios:
+      blocks:
+        - type: paragraph
+          text: >-
+            A team's integration tests needed a shared test database that was often broken by other teams' data. A
+            tester added a `compose.yaml` with the database, the API and the tests; the database was seeded by a
+            script at start. Every pull request now got a brand-new environment in under a minute, the "database is
+            dirty again" failures disappeared, and new team members could run the full suite on their first day
+            with one command.
+    common_mistakes:
+      blocks:
+        - type: list
+          items:
+            - '**`COPY . .` before installing dependencies** — every code change reinstalls all packages.'
+            - '**No `.dockerignore`** — `.git`, virtual environments and `.env` end up in the build context or the image.'
+            - '**`depends_on` without a health check** — the tests start while the API or database is still starting.'
+            - '**Not checking the exit code**, e.g. `docker compose up` without `--exit-code-from` — CI stays green when tests fail.'
+            - '**Leaving containers and volumes behind** in CI or on laptops — old data leaks into the next run.'
+    exercises_intermediate:
+      blocks:
+        - type: exercise
+          prompt: 'Add a PostgreSQL database to compose.yaml that the API could use, and make the API wait until the database accepts connections.'
+          solution: "Add a service `db: { image: postgres:18, environment: { POSTGRES_PASSWORD: test }, healthcheck: { test: ['CMD-SHELL', 'pg_isready -U postgres'], interval: 2s, retries: 15 } }`, then under `api` add `depends_on: { db: { condition: service_healthy } }` and pass the connection URL as an environment variable, such as `DATABASE_URL: postgres://postgres:test@db:5432/postgres` (the host is the service name `db`)."
+        - type: exercise
+          prompt: 'The tests container passes on your laptop but in CI the results folder is empty and the JUnit upload step finds nothing. What do you check?'
+          solution: 'That the bind mount uses the right paths (`./results:/suite/results` relative to compose.yaml, and the same folder as `--junitxml`), that the upload step looks in the folder where compose.yaml is, and that the tests really ran (exit code, `docker compose logs tests`). On Linux runners, also check permissions: the container may write as a different user than the runner.'
+    interview_questions:
+      blocks:
+        - type: qa
+          items:
+            - q: How do you make sure a test container waits until the application is ready?
+              a: >-
+                Give the application service a health check that calls a real health endpoint (or `pg_isready` for a
+                database) and use `depends_on` with `condition: service_healthy`. In code, Testcontainers offers wait
+                strategies for the same purpose. Fixed sleeps are either too short or wasteful.
+            - q: How would you speed up a slow Docker build in CI?
+              a: >-
+                Order the Dockerfile from rarely to often changing (dependencies before code), add a `.dockerignore`,
+                use smaller base images, and reuse the build cache between CI runs (for example with Docker's cache
+                export to the CI cache or a registry). Pull pinned images once and reuse them across jobs.

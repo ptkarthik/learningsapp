@@ -1,0 +1,304 @@
+slug: playwright-authentication-and-storage-state
+title: Authentication in Playwright — Setup Projects and Storage State
+summary: Log in once and reuse it — save cookies and localStorage with storageState, run login in a setup project, log in through the API for speed, test several roles and two users in one test, and keep session files out of git.
+baseDifficulty: intermediate
+estMinutes: 40
+technologies: [playwright]
+techVersionNote: Playwright 1.65 (TypeScript), tested with Chromium.
+provenance:
+  authorKind: ai
+  model: claude-opus-5-5
+  promptVersion: batch7-1
+prerequisites:
+  - { slug: playwright-configuration-and-projects, strength: required }
+objectives:
+  beginner:
+    - Explain what storage state is and why tests should not log in through the UI every time.
+    - Save the logged-in state in a setup project and reuse it in other projects.
+    - Run a test as a logged-out user.
+  intermediate:
+    - Log in through HTTP requests instead of the login page.
+    - Test several roles and interactions between two logged-in users.
+    - Keep authentication files secure and up to date.
+references:
+  - url: https://playwright.dev/docs/auth
+    title: Authentication
+    publisher: Playwright
+    isOfficial: true
+  - url: https://playwright.dev/docs/test-global-setup-teardown
+    title: Global setup and teardown (project dependencies)
+    publisher: Playwright
+    isOfficial: true
+  - url: https://playwright.dev/docs/api/class-browsercontext#browser-context-storage-state
+    title: browserContext.storageState()
+    publisher: Playwright
+    isOfficial: true
+  - url: https://playwright.dev/docs/api/class-apirequestcontext
+    title: APIRequestContext
+    publisher: Playwright
+    isOfficial: true
+
+levels:
+  beginner:
+    what_is:
+      blocks:
+        - type: paragraph
+          text: >-
+            **Storage state** is a JSON snapshot of a browser context's cookies and localStorage (and, if asked,
+            IndexedDB). Saving it after logging in, and loading it into new contexts, gives each test an
+            already-logged-in browser without visiting the login page. A **setup project** is a project that runs first
+            and prepares that file; other projects list it in `dependencies`.
+    why_exists:
+      blocks:
+        - type: paragraph
+          text: >-
+            If 200 tests each log in through the UI, the login page is tested 200 times, the suite is slower, and one
+            login bug fails everything. Logging in once and sharing the state keeps the other tests focused on what
+            they are really checking — while a few dedicated tests still cover the login page itself.
+    analogy:
+      blocks:
+        - type: paragraph
+          text: >-
+            A visitor badge. You show your ID at reception once (the setup project) and get a badge (the storage state
+            file). Afterwards you tap the badge at each door (test) instead of queuing at reception again.
+    simple_explanation:
+      blocks:
+        - type: steps
+          items:
+            - title: Setup project logs in
+              text: '`auth.setup.ts` logs in and calls `page.context().storageState({ path })` to save the cookies to `playwright/.auth/alice.json`.'
+            - title: Other projects depend on it
+              text: '`dependencies: [''setup'']` makes the setup run first; if it fails, the dependent tests do not run.'
+            - title: Tests start logged in
+              text: '`use: { storageState: ''playwright/.auth/alice.json'' }` loads the file into every new context.'
+        - type: callout
+          tone: warning
+          text: >-
+            The storage state file contains live session cookies — anyone with the file is logged in as that user.
+            Add `playwright/.auth` to `.gitignore` and never upload it as a CI artifact.
+    practical_implementation:
+      blocks:
+        - type: paragraph
+          text: >-
+            The example uses the practice website (save `practice-web.mjs` next to the config). It logs in as alice
+            through the login page, and as bob through an HTTP request, which is faster.
+        - type: code
+          language: typescript
+          caption: playwright.config.ts
+          code: |
+            import { defineConfig, devices } from '@playwright/test';
+
+            export default defineConfig({
+              testDir: './tests',
+              reporter: 'list',
+              use: { baseURL: 'http://localhost:3334' },
+              projects: [
+                { name: 'setup', testMatch: /.*\.setup\.ts/ },
+                {
+                  name: 'chromium',
+                  use: { ...devices['Desktop Chrome'], storageState: 'playwright/.auth/alice.json' },
+                  dependencies: ['setup'],
+                },
+              ],
+              webServer: {
+                command: 'node practice-web.mjs',
+                url: 'http://localhost:3334',
+                reuseExistingServer: !process.env.CI,
+              },
+            });
+        - type: code
+          language: typescript
+          caption: tests/auth.setup.ts
+          code: |
+            import { test as setup, expect } from '@playwright/test';
+
+            setup('log in as alice through the login page', async ({ page }) => {
+              await page.goto('/login');
+              await page.getByLabel('Username').fill('alice');
+              await page.getByLabel('Password').fill('alice-pass');
+              await page.getByRole('button', { name: 'Log in' }).click();
+              // Wait until login has finished and the cookie is set before saving.
+              await expect(page.getByRole('status')).toHaveText('Welcome, alice!');
+
+              await page.context().storageState({ path: 'playwright/.auth/alice.json' });
+            });
+
+            setup('log in as bob through the API', async ({ request }) => {
+              // Same form post the browser sends; the request context keeps the Set-Cookie it receives.
+              const response = await request.post('/login', { form: { username: 'bob', password: 'bob-pass' } });
+              expect(response.url()).toMatch(/\/secure$/); // redirects are followed: we ended on the secure page
+
+              await request.storageState({ path: 'playwright/.auth/bob.json' });
+            });
+        - type: code
+          language: typescript
+          caption: tests/account.spec.ts
+          code: |
+            import { test, expect } from '@playwright/test';
+
+            test('alice is already logged in', async ({ page }) => {
+              await page.goto('/secure');
+              await expect(page.getByRole('status')).toHaveText('Welcome, alice!');
+            });
+
+            test.describe('as bob', () => {
+              test.use({ storageState: 'playwright/.auth/bob.json' });
+
+              test('bob is already logged in', async ({ page }) => {
+                await page.goto('/secure');
+                await expect(page.getByRole('status')).toHaveText('Welcome, bob!');
+              });
+            });
+
+            test.describe('logged out', () => {
+              test.use({ storageState: { cookies: [], origins: [] } });
+
+              test('the secure page sends visitors to the login page', async ({ page }) => {
+                await page.goto('/secure');
+                await expect(page).toHaveURL(/\/login$/);
+              });
+            });
+        - type: code
+          language: text
+          caption: .gitignore
+          code: |
+            playwright/.auth
+        - type: list
+          items:
+            - '`npx playwright test` runs the two setup tests first, then the account tests in the chromium project.'
+            - 'An empty storage state (`{ cookies: [], origins: [] }`) gives a logged-out browser for tests of public pages and redirects.'
+            - 'The login page itself still deserves its own tests (wrong password, locked account …) without a storage state.'
+    common_mistakes:
+      blocks:
+        - type: list
+          items:
+            - '**Saving the state before login has finished**, so the file has no session cookie — wait for something that appears only after login.'
+            - '**Committing `playwright/.auth`** to the repository.'
+            - '**Tests that log out or change the password** while using the shared state, breaking later tests that use the same session — give those tests their own login.'
+            - '**Using `globalSetup` and then wondering why there is no trace** — setup projects appear in the report and can record traces, which is why the documentation recommends them.'
+    exercises_beginner:
+      blocks:
+        - type: exercise
+          prompt: 'Write a test that checks the login page shows "Invalid username or password" for a wrong password. Which storage state should it use?'
+          solution: 'An empty one: `test.use({ storageState: { cookies: [], origins: [] } })`, then `await page.goto(''/login'')`, fill alice / wrong, click "Log in", and `await expect(page.getByRole(''alert'')).toHaveText(''Invalid username or password'')`.'
+        - type: exercise
+          prompt: 'Open playwright/.auth/alice.json after a run. What does it contain?'
+          solution: 'A `cookies` array with the `session` cookie for localhost (name, value, domain, path, `expires: -1` because it is a session cookie, `httpOnly: true`, `sameSite: "Lax"`) and an `origins` array with localStorage per origin — empty here because the login page stores nothing in localStorage.'
+    interview_questions:
+      blocks:
+        - type: qa
+          items:
+            - q: How do you avoid logging in before every Playwright test?
+              a: >-
+                Log in once in a setup project (or globalSetup), save the context's cookies and localStorage with
+                `storageState({ path })`, and set `use.storageState` to that file in the projects that depend on the
+                setup. Each test then starts with an authenticated context while staying isolated.
+            - q: Why are project dependencies recommended over globalSetup for authentication?
+              a: >-
+                Setup projects are ordinary tests: they appear in the HTML report, can record traces, use fixtures
+                such as `page` and `request`, and use the config's settings such as baseURL. globalSetup is a plain
+                function without those features.
+    topic_assessment:
+      blocks:
+        - type: qa
+          items:
+            - q: "What does `dependencies: ['setup']` do?"
+              a: 'It runs the setup project before this project; if any setup test fails, the dependent project''s tests are not run.'
+            - q: How do you run one describe block as another user?
+              a: '`test.use({ storageState: ''playwright/.auth/bob.json'' })` inside the describe.'
+  intermediate:
+    internals:
+      blocks:
+        - type: heading
+          text: Two logged-in users in one test
+        - type: paragraph
+          text: >-
+            Some features involve two people — chat, approvals, sharing. Create a separate browser context for each user
+            from the `browser` fixture; contexts are isolated, so each keeps its own cookies.
+        - type: code
+          language: typescript
+          caption: tests/two-users.spec.ts
+          code: |
+            import { test, expect } from '@playwright/test';
+
+            test('alice and bob are logged in at the same time', async ({ browser }) => {
+              const aliceContext = await browser.newContext({ storageState: 'playwright/.auth/alice.json' });
+              const bobContext = await browser.newContext({ storageState: 'playwright/.auth/bob.json' });
+              const alice = await aliceContext.newPage();
+              const bob = await bobContext.newPage();
+
+              await Promise.all([alice.goto('/secure'), bob.goto('/secure')]);
+
+              await expect(alice.getByRole('status')).toHaveText('Welcome, alice!');
+              await expect(bob.getByRole('status')).toHaveText('Welcome, bob!');
+
+              await bob.getByRole('button', { name: 'Log out' }).click(); // bob's logout does not affect alice
+              await alice.reload();
+              await expect(alice.getByRole('status')).toHaveText('Welcome, alice!');
+
+              await aliceContext.close();
+              await bobContext.close();
+            });
+        - type: list
+          items:
+            - 'Inside Playwright Test, contexts made with `browser.newContext()` still get the config''s `use` options such as `baseURL` — that is why `alice.goto(''/secure'')` works. Options you pass, such as `storageState`, override them.'
+            - 'Close contexts you create yourself; the built-in `page` and `context` fixtures are closed for you.'
+        - type: heading
+          text: UI login versus API login
+        - type: table
+          headers: [Approach, Pros, Cons]
+          rows:
+            - ['UI login in setup', 'Same steps as a user; works with any login form', 'Slower; breaks when the login page changes']
+            - ['API login (`request.post`)', 'Fast; no page rendering', 'Needs to know the login endpoint and form or JSON format; does not save localStorage tokens that only browser JavaScript would create']
+            - ['Token injected directly (cookie or localStorage)', 'Fastest', 'Must match exactly how the app stores sessions; easy to get out of date']
+    practical_implementation:
+      blocks:
+        - type: heading
+          text: Roles, parallel workers and expiry
+        - type: list
+          items:
+            - '**Several roles:** one setup test and file per role (`admin.json`, `customer.json`), then either a project per role or `test.use({ storageState })` per describe.'
+            - '**Tests that change the account** (settings, password) can clash when they run in parallel with one account. Use one account per worker — the Authentication guide shows a worker-scoped `storageState` fixture that logs in a different account per `test.info().parallelIndex`.'
+            - '**Expiry:** if sessions expire quickly, a saved file can go stale between runs. Setup projects run at the start of every `npx playwright test`, so the file is fresh for each run.'
+            - '**Tokens in sessionStorage** are not saved by `storageState()`; read them yourself (`page.sessionStorage.getItem(key)` or `page.evaluate`) and restore them with `context.addInitScript`.'
+            - '**Passkeys:** `storageState({ path, credentials: true })` also saves the context''s virtual WebAuthn credentials, for apps that log in with passkeys.'
+            - '**IndexedDB** (used by some auth libraries such as Firebase) is saved only with `storageState({ path, indexedDB: true })`.'
+    scenarios:
+      blocks:
+        - type: paragraph
+          text: >-
+            A suite of 350 tests each began by logging in through a slow single-sign-on page, adding about 6 seconds per
+            test. When the identity provider had an outage, every test failed with the same timeout. The team moved
+            login into a setup project with one storage state file per role. The run became about 30 minutes shorter,
+            and an identity-provider outage now showed up as one failed setup test with the dependent tests not run — a
+            clear signal instead of 350 red tests.
+    common_mistakes:
+      blocks:
+        - type: list
+          items:
+            - '**Sharing one account across parallel tests that change it.**'
+            - '**Expecting `storageState()` to include sessionStorage.**'
+            - '**Not closing contexts created with `browser.newContext()`**, which leaks browsers in long runs.'
+            - '**API login that does not follow redirects or keep cookies** — Playwright''s `request` does both by default; other HTTP clients may not.'
+    exercises_intermediate:
+      blocks:
+        - type: exercise
+          prompt: 'Change the alice setup to log in through the API like bob. What is lost compared with the UI login?'
+          solution: '`const r = await request.post(''/login'', { form: { username: ''alice'', password: ''alice-pass'' } }); expect(r.url()).toMatch(/\/secure$/); await request.storageState({ path: ''playwright/.auth/alice.json'' });` — nothing for this site, because the session lives in a cookie. On sites where browser JavaScript stores a token in localStorage after login, the API login would miss it.'
+        - type: exercise
+          prompt: 'Add a "bob" project that runs account.spec.ts as bob by default. What else must change?'
+          solution: '`{ name: ''as-bob'', use: { ...devices[''Desktop Chrome''], storageState: ''playwright/.auth/bob.json'' }, dependencies: [''setup''] }`. The "alice is already logged in" test would fail in that project, so it should check the user for its project (or be limited with `testMatch`/`grep`).'
+    interview_questions:
+      blocks:
+        - type: qa
+          items:
+            - q: How would you test a feature that involves two users at the same time?
+              a: >-
+                Create two browser contexts from the `browser` fixture, each with its own storage state, open a page in
+                each and drive them in the same test — for example one user sends a message and the other sees it.
+                Contexts are isolated, so the sessions do not mix.
+            - q: Can storage state be shared between tests running in parallel?
+              a: >-
+                Yes, it is just read from a file into each new context. The risk is the server-side account: if tests
+                change the account's data or end the session, parallel tests interfere. Use one account per worker or
+                per test for such tests.

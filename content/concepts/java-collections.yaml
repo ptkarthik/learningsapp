@@ -1,0 +1,759 @@
+slug: java-collections
+title: Java Collections for Testers
+summary: Store and process groups of values with the Java Collections Framework — List, Set, Map, Queue and Deque, iteration, sorting with Comparable and Comparator, choosing the right collection, and immutable collections — with examples such as de-duplicating failures, counting defects per module and comparing expected and actual dropdown values.
+baseDifficulty: beginner
+estMinutes: 60
+technologies: [java]
+techVersionNote: Run on JDK 21.0.3 with Maven 3.9.9 and JUnit 6.1.3 (release 21). List.of/Set.of/Map.of need Java 9+, toList() on streams Java 16+, getFirst/getLast Java 21+.
+provenance:
+  authorKind: ai
+  model: claude-opus-5-5
+  promptVersion: java-core-1
+prerequisites:
+  - { slug: java-classes-and-objects, strength: required }
+  - { slug: java-exceptions, strength: recommended }
+  - { slug: hash-maps, strength: recommended }
+objectives:
+  beginner:
+    - Use ArrayList, HashSet, HashMap and ArrayDeque for everyday test data.
+    - Loop over lists, sets and maps, and remove elements safely.
+    - Sort lists with Comparable and Comparator, including several sort keys.
+    - Create unmodifiable collections with List.of, Set.of and Map.of.
+  intermediate:
+    - Choose a collection by ordering, duplicates, lookup speed and thread-safety needs.
+    - Explain how HashMap uses hashCode and equals, and why mutable keys are dangerous.
+    - Use Map helpers (getOrDefault, merge, computeIfAbsent) and sorted collections (TreeMap, TreeSet).
+    - Tell unmodifiable views from immutable copies and avoid ConcurrentModificationException.
+references:
+  - url: https://docs.oracle.com/en/java/javase/21/core/java-collections-framework.html
+    title: Java Collections Framework (Java 21 Core Libraries)
+    publisher: Oracle
+    isOfficial: true
+  - url: https://dev.java/learn/api/collections-framework/
+    title: The Collections Framework
+    publisher: Oracle (dev.java)
+    isOfficial: true
+  - url: https://docs.oracle.com/en/java/javase/21/docs/api/java.base/java/util/Map.html
+    title: java.util.Map (Java 21 API)
+    publisher: Oracle
+    isOfficial: true
+  - url: https://docs.oracle.com/en/java/javase/21/docs/api/java.base/java/util/Comparator.html
+    title: java.util.Comparator (Java 21 API)
+    publisher: Oracle
+    isOfficial: true
+  - url: https://docs.oracle.com/en/java/javase/21/docs/api/java.base/java/util/List.html#unmodifiable
+    title: Unmodifiable Lists (Java 21 API)
+    publisher: Oracle
+    isOfficial: true
+
+levels:
+  beginner:
+    what_is:
+      blocks:
+        - type: paragraph
+          text: >-
+            Arrays have a fixed size. The **Collections Framework** in `java.util` gives you growable containers with
+            ready-made operations: a **List** keeps elements in order and allows duplicates, a **Set** holds each
+            element at most once, a **Map** stores key → value pairs, and a **Queue** or **Deque** hands out elements
+            in a defined order (first-in-first-out or last-in-first-out). Each is an interface with several
+            implementations, such as `ArrayList`, `HashSet` and `HashMap`.
+        - type: table
+          headers: [Interface, Main implementations, Order, Duplicates, Example in tests]
+          rows:
+            - ['`List`', '`ArrayList`, `LinkedList`', 'Insertion order, access by index', 'Allowed', 'Rows of a table, steps, test results']
+            - ['`Set`', '`HashSet`, `LinkedHashSet`, `TreeSet`', 'None / insertion / sorted', 'Not allowed', 'Unique failing tests, menu labels']
+            - ['`Map`', '`HashMap`, `LinkedHashMap`, `TreeMap`', 'None / insertion / sorted keys', 'Unique keys', 'Config values, failures per module']
+            - ['`Queue` / `Deque`', '`ArrayDeque`, `PriorityQueue`', 'FIFO, LIFO or by priority', 'Allowed', 'Test jobs to run, retry queue']
+    why_exists:
+      blocks:
+        - type: paragraph
+          text: >-
+            Test code is full of groups: all the links on a page, all rows of a CSV file, all users to create, the
+            results of a run. With the right collection, common tasks are one line — removing duplicates is a `Set`,
+            counting per category is a `Map`, "which expected options are missing" is a set difference. Selenium's
+            `findElements` returns a `List<WebElement>`, REST Assured extracts JSON arrays as `List`s and JSON objects
+            as `Map`s, so you cannot avoid collections in Java automation.
+    analogy:
+      blocks:
+        - type: paragraph
+          text: >-
+            A List is a numbered checklist — order matters and the same item can appear twice. A Set is the guest list
+            at the door — each name only once. A Map is a phone book — look up a number by name. A Queue is the line at
+            a ticket counter — first come, first served; a PriorityQueue is the hospital emergency room — the most
+            severe case goes first.
+    simple_explanation:
+      blocks:
+        - type: list
+          items:
+            - 'Declare variables with the **interface** type and create the implementation: `List<String> names = new ArrayList<>();`. The `<>` ("diamond") repeats the type from the left side.'
+            - 'Collections hold **objects**: for numbers use `List<Integer>`, not `List<int>`. Java converts between `int` and `Integer` automatically (autoboxing).'
+            - '`List.of(...)`, `Set.of(...)` and `Map.of(...)` create small **unmodifiable** collections — perfect for expected values in tests.'
+            - 'A `HashSet` and `HashMap` find elements through `hashCode` and `equals`, so element and key classes need both (records have them).'
+        - type: table
+          caption: Methods you will use constantly
+          headers: [Collection, Methods]
+          rows:
+            - ['List', '`add`, `get(i)`, `set(i, x)`, `remove(i)`, `size`, `contains`, `indexOf`, `isEmpty`, `sort`, `getFirst`/`getLast` (Java 21)']
+            - ['Set', '`add` (returns false if already there), `remove`, `contains`, `addAll` (union), `retainAll` (intersection), `removeAll` (difference)']
+            - ['Map', '`put`, `get` (null if absent), `getOrDefault`, `containsKey`, `remove`, `keySet`, `values`, `entrySet`, `merge`, `computeIfAbsent`']
+            - ['Deque', '`offer`/`poll` (queue), `push`/`pop` (stack), `peek`']
+    practical_implementation:
+      blocks:
+        - type: code
+          language: xml
+          caption: pom.xml
+          code: |
+            <?xml version="1.0" encoding="UTF-8"?>
+            <project xmlns="http://maven.apache.org/POM/4.0.0"
+                     xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+                     xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
+              <modelVersion>4.0.0</modelVersion>
+              <groupId>com.example</groupId>
+              <artifactId>java-collections</artifactId>
+              <version>1.0-SNAPSHOT</version>
+
+              <properties>
+                <maven.compiler.release>21</maven.compiler.release>
+                <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
+              </properties>
+
+              <dependencies>
+                <dependency>
+                  <groupId>org.junit.jupiter</groupId>
+                  <artifactId>junit-jupiter</artifactId>
+                  <version>6.1.3</version>
+                  <scope>test</scope>
+                </dependency>
+              </dependencies>
+
+              <build>
+                <plugins>
+                  <plugin>
+                    <groupId>org.apache.maven.plugins</groupId>
+                    <artifactId>maven-compiler-plugin</artifactId>
+                    <version>3.16.0</version>
+                  </plugin>
+                  <plugin>
+                    <groupId>org.apache.maven.plugins</groupId>
+                    <artifactId>maven-surefire-plugin</artifactId>
+                    <version>3.6.1</version>
+                  </plugin>
+                </plugins>
+              </build>
+            </project>
+        - type: code
+          language: java
+          caption: src/main/java/com/example/collections/Defect.java
+          code: |
+            package com.example.collections;
+
+            import java.time.LocalDate;
+
+            /** Comparable: defects have a natural order — by ID. */
+            public record Defect(String id, String module, int severity, LocalDate reported) implements Comparable<Defect> {
+
+                @Override
+                public int compareTo(Defect other) {
+                    return id.compareTo(other.id);
+                }
+            }
+        - type: code
+          language: java
+          caption: src/main/java/com/example/collections/RunAnalysis.java
+          code: |
+            package com.example.collections;
+
+            import java.util.ArrayList;
+            import java.util.HashMap;
+            import java.util.LinkedHashSet;
+            import java.util.List;
+            import java.util.Map;
+            import java.util.Set;
+            import java.util.TreeSet;
+
+            /** Small helpers a test report could use. */
+            public class RunAnalysis {
+
+                /** Unique failing test names, in the order they first failed. */
+                public static Set<String> uniqueFailures(List<String> failedTests) {
+                    return new LinkedHashSet<>(failedTests);
+                }
+
+                /** Number of defects per module. */
+                public static Map<String, Integer> defectsPerModule(List<Defect> defects) {
+                    Map<String, Integer> counts = new HashMap<>();
+                    for (Defect defect : defects) {
+                        counts.put(defect.module(), counts.getOrDefault(defect.module(), 0) + 1);
+                    }
+                    return counts;
+                }
+
+                /** Expected values that are missing from the actual ones, sorted for a stable message. */
+                public static Set<String> missing(Set<String> expected, Set<String> actual) {
+                    Set<String> missing = new TreeSet<>(expected);
+                    missing.removeAll(actual);
+                    return missing;
+                }
+
+                /** Actual values nobody expected. */
+                public static Set<String> unexpected(Set<String> expected, Set<String> actual) {
+                    Set<String> extra = new TreeSet<>(actual);
+                    extra.removeAll(expected);
+                    return extra;
+                }
+
+                /** Removes passed tests from a mutable list while iterating — safely. */
+                public static List<String> onlyFailed(List<String> results) {
+                    List<String> copy = new ArrayList<>(results);
+                    copy.removeIf(result -> result.endsWith(":PASS"));
+                    return copy;
+                }
+            }
+        - type: code
+          language: java
+          caption: src/test/java/com/example/collections/CollectionsBasicsTest.java
+          code: |
+            package com.example.collections;
+
+            import static org.junit.jupiter.api.Assertions.assertEquals;
+            import static org.junit.jupiter.api.Assertions.assertFalse;
+            import static org.junit.jupiter.api.Assertions.assertNull;
+            import static org.junit.jupiter.api.Assertions.assertThrows;
+            import static org.junit.jupiter.api.Assertions.assertTrue;
+
+            import java.time.LocalDate;
+            import java.util.ArrayDeque;
+            import java.util.ArrayList;
+            import java.util.Comparator;
+            import java.util.Deque;
+            import java.util.HashMap;
+            import java.util.HashSet;
+            import java.util.List;
+            import java.util.Map;
+            import java.util.Set;
+            import org.junit.jupiter.api.Test;
+
+            class CollectionsBasicsTest {
+
+                private final List<Defect> defects = List.of(
+                    new Defect("BUG-3", "checkout", 2, LocalDate.of(2026, 11, 3)),
+                    new Defect("BUG-1", "login", 1, LocalDate.of(2026, 11, 5)),
+                    new Defect("BUG-4", "checkout", 1, LocalDate.of(2026, 11, 1)),
+                    new Defect("BUG-2", "search", 3, LocalDate.of(2026, 11, 2)));
+
+                @Test
+                void listsKeepOrderAndDuplicates() {
+                    List<String> steps = new ArrayList<>();
+                    steps.add("open login");
+                    steps.add("type user");
+                    steps.add("open login");
+                    assertEquals(3, steps.size());
+                    assertEquals("type user", steps.get(1));
+                    assertEquals(0, steps.indexOf("open login"));
+                    assertEquals("open login", steps.getLast());
+                    steps.remove(0);                                  // by index
+                    assertEquals(List.of("type user", "open login"), steps);
+                }
+
+                @Test
+                void setsRemoveDuplicates() {
+                    Set<String> browsers = new HashSet<>();
+                    assertTrue(browsers.add("chrome"));
+                    assertTrue(browsers.add("firefox"));
+                    assertFalse(browsers.add("chrome"));             // already there
+                    assertEquals(2, browsers.size());
+
+                    List<String> failed = List.of("loginTest", "cartTest", "loginTest", "searchTest", "cartTest");
+                    assertEquals(List.of("loginTest", "cartTest", "searchTest"),
+                        new ArrayList<>(RunAnalysis.uniqueFailures(failed)));
+                }
+
+                @Test
+                void mapsLookUpValuesByKey() {
+                    Map<String, String> config = new HashMap<>();
+                    config.put("baseUrl", "http://localhost:8080");
+                    config.put("browser", "chrome");
+                    config.put("browser", "firefox");                // replaces the old value
+
+                    assertEquals("firefox", config.get("browser"));
+                    assertNull(config.get("timeout"));                // absent key
+                    assertEquals("30", config.getOrDefault("timeout", "30"));
+                    assertEquals(Map.of("checkout", 2, "login", 1, "search", 1), RunAnalysis.defectsPerModule(defects));
+
+                    StringBuilder lines = new StringBuilder();
+                    for (Map.Entry<String, String> entry : new java.util.TreeMap<>(config).entrySet()) {
+                        lines.append(entry.getKey()).append('=').append(entry.getValue()).append(';');
+                    }
+                    assertEquals("baseUrl=http://localhost:8080;browser=firefox;", lines.toString());
+                }
+
+                @Test
+                void compareExpectedAndActualDropdownOptions() {
+                    Set<String> expected = Set.of("Germany", "France", "India", "Japan");
+                    Set<String> actual = Set.of("France", "India", "Japan", "Atlantis");
+
+                    assertEquals(Set.of("Germany"), RunAnalysis.missing(expected, actual));
+                    assertEquals(Set.of("Atlantis"), RunAnalysis.unexpected(expected, actual));
+                }
+
+                @Test
+                void sortingWithComparableAndComparator() {
+                    List<Defect> byId = new ArrayList<>(defects);
+                    byId.sort(null);                                  // null = natural order (Comparable)
+                    assertEquals("BUG-1", byId.getFirst().id());
+
+                    List<Defect> triage = new ArrayList<>(defects);
+                    triage.sort(Comparator.comparingInt(Defect::severity)          // 1 = most severe first
+                        .thenComparing(Defect::reported));                          // then oldest first
+                    assertEquals(List.of("BUG-4", "BUG-1", "BUG-3", "BUG-2"),
+                        triage.stream().map(Defect::id).toList());
+                }
+
+                @Test
+                void queuesAndStacks() {
+                    Deque<String> jobs = new ArrayDeque<>();
+                    jobs.offer("smoke");                              // add at the end
+                    jobs.offer("regression");
+                    assertEquals("smoke", jobs.poll());               // take from the front (FIFO)
+
+                    Deque<String> pages = new ArrayDeque<>();         // browser history as a stack
+                    pages.push("home");
+                    pages.push("search");
+                    pages.push("product");
+                    assertEquals("product", pages.pop());             // last in, first out
+                    assertEquals("search", pages.peek());
+                }
+
+                @Test
+                void removeWhileIteratingSafely() {
+                    List<String> results = List.of("login:PASS", "cart:FAIL", "search:PASS", "pay:FAIL");
+                    assertEquals(List.of("cart:FAIL", "pay:FAIL"), RunAnalysis.onlyFailed(results));
+
+                    List<String> mutable = new ArrayList<>(results);
+                    assertThrows(java.util.ConcurrentModificationException.class, () -> {
+                        for (String result : mutable) {
+                            if (result.endsWith(":PASS")) {
+                                mutable.remove(result);              // changing the list inside for-each
+                            }
+                        }
+                    });
+                }
+
+                @Test
+                void factoryMethodsAreUnmodifiable() {
+                    List<String> expected = List.of("Home", "Shop", "Contact");
+                    assertThrows(UnsupportedOperationException.class, () -> expected.add("Blog"));
+                    assertThrows(NullPointerException.class, () -> List.of("a", null));
+                    assertThrows(IllegalArgumentException.class, () -> Set.of("a", "a"));   // duplicate element
+                }
+            }
+        - type: code
+          language: text
+          caption: mvn test (summary)
+          code: |
+            [INFO] Tests run: 8, Failures: 0, Errors: 0, Skipped: 0 -- in com.example.collections.CollectionsBasicsTest
+            [INFO] BUILD SUCCESS
+        - type: list
+          items:
+            - '`LinkedHashSet` removes duplicates but keeps first-seen order; a plain `HashSet` would give an unpredictable order.'
+            - '`assertEquals(Set.of(...), set)` ignores order, `assertEquals(List.of(...), list)` does not — choose on purpose.'
+            - '`Comparator.comparingInt(Defect::severity).thenComparing(Defect::reported)` sorts by severity, then by date. `Defect::severity` is a method reference (see the lambdas lesson).'
+            - '`removeIf` is the safe way to delete while looping; removing inside a for-each loop throws `ConcurrentModificationException`.'
+    common_mistakes:
+      blocks:
+        - type: list
+          items:
+            - '**Using `List` when you check `contains` a lot.** `List.contains` scans every element; `Set.contains` is a hash lookup.'
+            - '**Relying on HashSet or HashMap iteration order** in assertions or reports. It is not defined; use `LinkedHashSet`/`LinkedHashMap` or sort.'
+            - '**`list.remove(1)` on a `List<Integer>`** removes the element at index 1, not the value 1. Use `list.remove(Integer.valueOf(1))`.'
+            - '**Modifying a collection inside a for-each loop.** Use `removeIf` or an `Iterator`''s `remove()`.'
+            - '**`Arrays.asList(...)` is fixed-size.** `add` throws `UnsupportedOperationException`; wrap it in `new ArrayList<>(...)` when you need to add.'
+            - '**Map.get returning null** and then calling a method on it. Use `getOrDefault` or check `containsKey`.'
+            - '**Comparing `Integer` objects with `==`.** It works for small values (-128..127 are cached) and fails for larger ones. Use `equals` or compare `int` values.'
+    exercises_beginner:
+      blocks:
+        - type: exercise
+          prompt: 'Given the links of a page as a List<String> (some appear twice), return the links that appear more than once, sorted alphabetically.'
+          solution: |
+            ```java
+            public static Set<String> duplicateLinks(List<String> links) {
+                Set<String> seen = new HashSet<>();
+                Set<String> duplicates = new TreeSet<>();   // sorted
+                for (String link : links) {
+                    if (!seen.add(link)) {                  // add returns false if already present
+                        duplicates.add(link);
+                    }
+                }
+                return duplicates;
+            }
+            ```
+            `duplicateLinks(List.of("/home", "/cart", "/home", "/faq", "/cart"))` returns `[/cart, /home]`.
+        - type: exercise
+          prompt: Sort a list of test names by length (shortest first), and names of equal length alphabetically.
+          solution: |
+            ```java
+            List<String> names = new ArrayList<>(List.of("search", "login", "checkout", "cart", "logout"));
+            names.sort(Comparator.comparingInt(String::length).thenComparing(Comparator.naturalOrder()));
+            // [cart, login, logout, search, checkout]
+            ```
+        - type: exercise
+          prompt: Write a test that checks the menu labels of a page contain exactly "Home", "Shop" and "Contact" in any order, and a second test that checks they appear in exactly that order.
+          solution: |
+            ```java
+            List<String> labels = menu.labels();   // e.g. from page.findElements(...)
+
+            // any order, no extras, no duplicates hidden:
+            assertEquals(Set.of("Home", "Shop", "Contact"), new HashSet<>(labels));
+            assertEquals(3, labels.size());
+
+            // exact order:
+            assertEquals(List.of("Home", "Shop", "Contact"), labels);
+            ```
+            Converting to a set loses duplicates, so the size check catches "Home, Shop, Contact, Home".
+    interview_questions:
+      blocks:
+        - type: qa
+          items:
+            - q: What is the difference between List, Set and Map?
+              a: >-
+                A List is an ordered sequence that allows duplicates and access by index. A Set contains no duplicates
+                (order depends on the implementation). A Map associates unique keys with values; it is not a Collection
+                itself but offers collection views (`keySet`, `values`, `entrySet`).
+            - q: What is the difference between ArrayList and LinkedList?
+              a: >-
+                ArrayList is backed by an array: fast random access, fast append, slow insert/remove in the middle.
+                LinkedList is a doubly linked list: fast insert/remove at known positions and both ends, slow access by
+                index, more memory. In practice ArrayList (and ArrayDeque for queues) is almost always the better choice.
+            - q: What is the difference between HashMap, LinkedHashMap and TreeMap?
+              a: >-
+                HashMap has no defined order and O(1) average operations. LinkedHashMap keeps insertion (or access)
+                order. TreeMap keeps keys sorted (O(log n)) and offers navigation methods like `firstKey` and `headMap`.
+            - q: What is the difference between Comparable and Comparator?
+              a: >-
+                Comparable is implemented by the class itself (`compareTo`) and defines its natural order — one order
+                per class. Comparator is a separate object that defines any order you need, and can be combined with
+                `thenComparing` and `reversed`.
+            - q: How do you remove elements from a list while iterating?
+              a: >-
+                Use `list.removeIf(condition)`, or an explicit `Iterator` and its `remove()` method. Removing through
+                the list inside a for-each loop throws ConcurrentModificationException.
+    topic_assessment:
+      blocks:
+        - type: qa
+          items:
+            - q: Which collection removes duplicates but keeps the order in which elements were added?
+              a: '`LinkedHashSet`.'
+            - q: What does `map.get("missing")` return for a HashMap?
+              a: '`null` (unless the key is present and mapped to a value).'
+            - q: Does `assertEquals(List.of("a", "b"), List.of("b", "a"))` pass?
+              a: No — lists are equal only if they have the same elements in the same order. Two sets with those elements would be equal.
+  intermediate:
+    internals:
+      blocks:
+        - type: heading
+          text: How HashMap works
+        - type: steps
+          items:
+            - title: Hash
+              text: >-
+                `put(key, value)` calls `key.hashCode()`, mixes the bits and picks a **bucket** in an internal array.
+            - title: Compare
+              text: >-
+                Inside the bucket, entries with the same hash are compared with `equals`. A match is replaced;
+                otherwise the new entry is added. Buckets with many entries turn into small balanced trees (Java 8+).
+            - title: Resize
+              text: >-
+                When the map is 75 % full (the default load factor), the array doubles and entries are redistributed.
+                That is why iteration order of a HashMap can change as it grows.
+        - type: paragraph
+          text: >-
+            Average `get`/`put` cost is constant time, as long as hash codes are well spread. If a key's `hashCode`
+            changes after insertion — because a field it uses was modified — the map looks in the wrong bucket and the
+            entry is "lost". Use immutable keys: Strings, enums, records with immutable fields.
+        - type: table
+          caption: Choosing a collection
+          headers: [You need, Choose]
+          rows:
+            - ['Ordered elements, access by position', '`ArrayList`']
+            - ['Fast "is it in there?", no duplicates', '`HashSet` (`LinkedHashSet` if order matters, `TreeSet` if sorted)']
+            - ['Look up by key', '`HashMap` (`LinkedHashMap` for insertion order, `TreeMap` for sorted keys)']
+            - ['FIFO queue or stack', '`ArrayDeque` (not the old `Stack` class)']
+            - ['Always take the highest-priority element', '`PriorityQueue` with a Comparator']
+            - ['Keys are enum constants', '`EnumMap` / `EnumSet` — compact and ordered by the enum']
+            - ['Shared between threads', '`ConcurrentHashMap`, `CopyOnWriteArrayList`, or a `BlockingQueue`']
+        - type: heading
+          text: Unmodifiable views versus immutable copies
+        - type: list
+          items:
+            - '`Collections.unmodifiableList(list)` is a **view**: you cannot change it through the view, but changes to the original list show through.'
+            - '`List.copyOf(list)` and `List.of(...)` are **unmodifiable copies**: they never change. They also reject `null` elements.'
+            - 'Neither makes the *elements* immutable — a list of mutable objects can still have its objects changed.'
+    practical_implementation:
+      blocks:
+        - type: code
+          language: java
+          caption: src/test/java/com/example/collections/CollectionsIntermediateTest.java
+          code: |
+            package com.example.collections;
+
+            import static org.junit.jupiter.api.Assertions.assertEquals;
+            import static org.junit.jupiter.api.Assertions.assertFalse;
+            import static org.junit.jupiter.api.Assertions.assertNull;
+            import static org.junit.jupiter.api.Assertions.assertThrows;
+            import static org.junit.jupiter.api.Assertions.assertTrue;
+
+            import java.time.LocalDate;
+            import java.util.ArrayList;
+            import java.util.Collections;
+            import java.util.Comparator;
+            import java.util.EnumMap;
+            import java.util.HashMap;
+            import java.util.HashSet;
+            import java.util.Iterator;
+            import java.util.List;
+            import java.util.Map;
+            import java.util.PriorityQueue;
+            import java.util.Set;
+            import java.util.TreeMap;
+            import java.util.TreeSet;
+            import org.junit.jupiter.api.Test;
+
+            class CollectionsIntermediateTest {
+
+                enum Status { PASSED, FAILED, SKIPPED }
+
+                @Test
+                void mergeAndComputeIfAbsentForCountingAndGrouping() {
+                    List<String> failures = List.of("checkout:timeout", "login:500", "checkout:assert", "search:timeout");
+
+                    Map<String, Integer> perModule = new TreeMap<>();
+                    Map<String, List<String>> causesPerModule = new TreeMap<>();
+                    for (String failure : failures) {
+                        String[] parts = failure.split(":");
+                        perModule.merge(parts[0], 1, Integer::sum);                          // count
+                        causesPerModule.computeIfAbsent(parts[0], k -> new ArrayList<>()).add(parts[1]);  // group
+                    }
+
+                    assertEquals("{checkout=2, login=1, search=1}", perModule.toString());
+                    assertEquals(List.of("timeout", "assert"), causesPerModule.get("checkout"));
+                }
+
+                @Test
+                void priorityQueueHandsOutTheMostSevereFirst() {
+                    PriorityQueue<Defect> triage = new PriorityQueue<>(
+                        Comparator.comparingInt(Defect::severity).thenComparing(Defect::id));
+                    triage.add(new Defect("BUG-7", "cart", 3, LocalDate.of(2026, 12, 1)));
+                    triage.add(new Defect("BUG-8", "login", 1, LocalDate.of(2026, 12, 2)));
+                    triage.add(new Defect("BUG-9", "search", 2, LocalDate.of(2026, 12, 3)));
+
+                    List<String> order = new ArrayList<>();
+                    while (!triage.isEmpty()) {
+                        order.add(triage.poll().id());
+                    }
+                    assertEquals(List.of("BUG-8", "BUG-9", "BUG-7"), order);
+                }
+
+                @Test
+                void sortedCollectionsCanNavigate() {
+                    TreeMap<Integer, String> slaByMinutes = new TreeMap<>(Map.of(60, "P1", 240, "P2", 1440, "P3"));
+                    assertEquals("P2", slaByMinutes.ceilingEntry(100).getValue());   // smallest key >= 100
+                    assertEquals(60, slaByMinutes.firstKey());
+
+                    TreeSet<String> versions = new TreeSet<>(Set.of("1.10", "1.2", "1.9"));
+                    assertEquals("[1.10, 1.2, 1.9]", versions.toString());          // String order, not version order!
+                }
+
+                @Test
+                void enumMapKeepsEnumOrder() {
+                    Map<Status, Integer> summary = new EnumMap<>(Status.class);
+                    summary.put(Status.SKIPPED, 1);
+                    summary.put(Status.PASSED, 40);
+                    summary.put(Status.FAILED, 2);
+                    assertEquals("{PASSED=40, FAILED=2, SKIPPED=1}", summary.toString());
+                }
+
+                @Test
+                void viewsChangeWithTheOriginalCopiesDoNot() {
+                    List<String> original = new ArrayList<>(List.of("a", "b"));
+                    List<String> view = Collections.unmodifiableList(original);
+                    List<String> copy = List.copyOf(original);
+
+                    original.add("c");
+                    assertEquals(List.of("a", "b", "c"), view);   // the view sees the change
+                    assertEquals(List.of("a", "b"), copy);        // the copy does not
+                    assertThrows(UnsupportedOperationException.class, () -> view.add("d"));
+                }
+
+                @Test
+                void arraysAsListIsFixedSize() {
+                    List<String> fixed = java.util.Arrays.asList("x", "y");
+                    fixed.set(0, "z");                                                   // allowed
+                    assertThrows(UnsupportedOperationException.class, () -> fixed.add("w"));  // not allowed
+                }
+
+                @Test
+                void iteratorRemoveIsSafe() {
+                    List<Integer> durations = new ArrayList<>(List.of(120, 4500, 300, 9000));
+                    Iterator<Integer> it = durations.iterator();
+                    while (it.hasNext()) {
+                        if (it.next() > 1000) {
+                            it.remove();
+                        }
+                    }
+                    assertEquals(List.of(120, 300), durations);
+                }
+
+                @Test
+                void mutableKeysGetLostInAHashMap() {
+                    List<String> key = new ArrayList<>(List.of("chrome"));
+                    Map<List<String>, String> owners = new HashMap<>();
+                    owners.put(key, "team-a");
+
+                    key.add("firefox");                         // hashCode of the key changes
+                    assertNull(owners.get(key));                // looked up in the wrong bucket
+                    assertFalse(owners.containsKey(List.of("chrome", "firefox")));
+                    assertEquals(1, owners.size());             // but the entry is still in there
+                }
+
+                @Test
+                void integerCacheTrap() {
+                    Integer small1 = 127, small2 = 127;
+                    Integer big1 = 1000, big2 = 1000;
+                    assertTrue(small1 == small2);               // cached objects
+                    assertFalse(big1 == big2);                  // different objects
+                    assertTrue(big1.equals(big2));
+                }
+
+                @Test
+                void setOperations() {
+                    Set<String> run1Failures = new HashSet<>(Set.of("login", "cart", "search"));
+                    Set<String> run2Failures = Set.of("cart", "search", "pay");
+
+                    Set<String> stillFailing = new TreeSet<>(run1Failures);
+                    stillFailing.retainAll(run2Failures);       // intersection
+                    Set<String> fixed = new TreeSet<>(run1Failures);
+                    fixed.removeAll(run2Failures);              // difference
+                    Set<String> newFailures = new TreeSet<>(run2Failures);
+                    newFailures.removeAll(run1Failures);
+
+                    assertEquals(Set.of("cart", "search"), stillFailing);
+                    assertEquals(Set.of("login"), fixed);
+                    assertEquals(Set.of("pay"), newFailures);
+                }
+            }
+        - type: code
+          language: text
+          caption: mvn test (summary)
+          code: |
+            [INFO] Tests run: 8, Failures: 0, Errors: 0, Skipped: 0 -- in com.example.collections.CollectionsBasicsTest
+            [INFO] Tests run: 10, Failures: 0, Errors: 0, Skipped: 0 -- in com.example.collections.CollectionsIntermediateTest
+            [INFO] Tests run: 18, Failures: 0, Errors: 0, Skipped: 0
+            [INFO] BUILD SUCCESS
+        - type: list
+          items:
+            - '`merge(key, 1, Integer::sum)` means "put 1, or add 1 to the existing value" — the shortest correct counter.'
+            - '`computeIfAbsent(key, k -> new ArrayList<>())` creates the list on first use and returns it, so `.add(...)` always works.'
+            - '`PriorityQueue.poll()` returns elements in priority order, but iterating over a PriorityQueue does **not** — its `toString()` looks unsorted.'
+            - 'A `TreeSet<String>` sorts "1.10" before "1.2"; version numbers need a custom Comparator.'
+    scenarios:
+      blocks:
+        - type: paragraph
+          text: >-
+            **The report that changed order every run.** A summary printed failures per module from a `HashMap`, and
+            the CI diff between two runs was always noisy. Switching to `TreeMap` (sorted keys) made reports comparable
+            line by line.
+        - type: paragraph
+          text: >-
+            **Comparing a 2 000-row table.** A test checked that every expected order ID was in a UI table using
+            `actualIds.contains(id)` on a `List` — two million comparisons and 40 seconds. Converting the actual IDs to
+            a `HashSet` once made it instant, and the set differences (missing / unexpected) produced a much clearer
+            failure message.
+        - type: paragraph
+          text: >-
+            **A flaky equality check on numbers.** `assertTrue(response.get("count") == expected.get("count"))` passed
+            locally with small counts and failed in staging with counts above 127, because both values were `Integer`
+            objects. `assertEquals` (which uses `equals`) fixed it.
+    common_mistakes:
+      blocks:
+        - type: list
+          items:
+            - '**Using the legacy classes** `Vector`, `Hashtable` and `Stack`. Use `ArrayList`, `HashMap` and `ArrayDeque`.'
+            - '**Sharing a HashMap or ArrayList between parallel tests.** They are not thread-safe; use concurrent collections or per-test instances.'
+            - '**Expecting `Collections.unmodifiableList` to snapshot data.** It is a live view.'
+            - '**Sorting with a Comparator that is inconsistent with equals** in a `TreeSet` — elements that compare as 0 are treated as duplicates and silently dropped.'
+            - '**Printing a PriorityQueue** to check its order. Only `poll()` order is guaranteed.'
+    exercises_intermediate:
+      blocks:
+        - type: exercise
+          prompt: Write a Comparator that sorts version strings such as "1.2", "1.10" and "1.9" numerically (1.2, 1.9, 1.10). Test it with a TreeSet.
+          solution: |
+            ```java
+            static final Comparator<String> BY_VERSION = (a, b) -> {
+                String[] x = a.split("\\.");
+                String[] y = b.split("\\.");
+                for (int i = 0; i < Math.max(x.length, y.length); i++) {
+                    int left = i < x.length ? Integer.parseInt(x[i]) : 0;
+                    int right = i < y.length ? Integer.parseInt(y[i]) : 0;
+                    if (left != right) {
+                        return Integer.compare(left, right);
+                    }
+                }
+                return 0;
+            };
+
+            TreeSet<String> versions = new TreeSet<>(BY_VERSION);
+            versions.addAll(List.of("1.10", "1.2", "1.9"));
+            assertEquals(List.of("1.2", "1.9", "1.10"), new ArrayList<>(versions));
+            ```
+            Note that with this comparator "1.2" and "1.2.0" compare as equal, so a TreeSet would keep only one of them.
+        - type: exercise
+          prompt: Group test names by their first tag using computeIfAbsent. Input is a Map<String, List<String>> from test name to tags; output is a TreeMap<String, List<String>> from tag to test names.
+          solution: |
+            ```java
+            public static Map<String, List<String>> byFirstTag(Map<String, List<String>> tagsPerTest) {
+                Map<String, List<String>> grouped = new TreeMap<>();
+                for (Map.Entry<String, List<String>> entry : tagsPerTest.entrySet()) {
+                    if (entry.getValue().isEmpty()) {
+                        continue;
+                    }
+                    String tag = entry.getValue().getFirst();
+                    grouped.computeIfAbsent(tag, t -> new ArrayList<>()).add(entry.getKey());
+                }
+                return grouped;
+            }
+            ```
+            The order of names inside each list follows the input map's iteration order; sort the lists if the report needs a stable order.
+        - type: exercise
+          prompt: Explain why this set ends up with only one element, and fix it. `new TreeSet<>(Comparator.comparingInt(Defect::severity))` after adding BUG-1 and BUG-4, which both have severity 1.
+          solution: >-
+            A TreeSet treats elements whose comparator returns 0 as duplicates. Both defects have severity 1, so the
+            second one is not added. Make the comparator a total order that matches equality, for example
+            `Comparator.comparingInt(Defect::severity).thenComparing(Defect::id)`.
+    interview_questions:
+      blocks:
+        - type: qa
+          items:
+            - q: How does HashMap work internally?
+              a: >-
+                It keeps an array of buckets. The key's hashCode (with bits mixed) selects a bucket; within it entries
+                are compared with equals. Collisions are stored as a linked list, which turns into a red-black tree when
+                it gets long. When the size exceeds capacity × load factor (0.75), the table doubles and entries are
+                rehashed. Average get/put is O(1).
+            - q: What is a ConcurrentModificationException and how do you avoid it?
+              a: >-
+                It is thrown by fail-fast iterators when a collection is structurally modified during iteration by
+                anything other than the iterator itself. Use `removeIf`, `Iterator.remove`, iterate over a copy, or use a
+                concurrent collection when other threads modify it.
+            - q: What is the difference between Collections.unmodifiableList and List.copyOf?
+              a: >-
+                `unmodifiableList` returns a read-only view of the original list — later changes to the original are
+                visible. `List.copyOf` returns an independent unmodifiable copy (and rejects nulls); if the argument is
+                already an unmodifiable list it may return it as is.
+            - q: Which collection would you use to find the defects that are in both of two runs?
+              a: >-
+                Put both sets of IDs in Sets and use `retainAll` (intersection) on a copy of one of them; `removeAll`
+                gives the differences — fixed and new failures.
+            - q: Why should keys of a HashMap be immutable?
+              a: >-
+                The bucket is chosen from the hashCode at insertion. If a key changes in a way that changes its hashCode,
+                lookups search the wrong bucket and the entry can no longer be found or removed.

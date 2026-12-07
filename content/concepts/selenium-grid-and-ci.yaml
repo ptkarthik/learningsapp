@@ -1,0 +1,426 @@
+slug: selenium-grid-and-ci
+title: Selenium Grid, Docker and CI
+summary: Run Selenium tests on remote browsers — Selenium Grid 4 in standalone and hub-and-node mode, the official Docker images, RemoteWebDriver in Python and Java, and running the suite in GitHub Actions.
+baseDifficulty: intermediate
+estMinutes: 50
+technologies: [selenium]
+techVersionNote: Selenium Grid 4.54.0, Docker images 4.54.0-20261124, GitHub Actions (checkout v7, setup-python v7, setup-node v7, upload-artifact v7).
+provenance:
+  authorKind: ai
+  model: claude-opus-5-5
+  promptVersion: batch6-1
+prerequisites:
+  - { slug: selenium-with-pytest-and-testng, strength: required }
+objectives:
+  beginner:
+    - Explain what Selenium Grid is and when you need it.
+    - Start a Grid with Docker and open its UI.
+    - Connect tests to the Grid with RemoteWebDriver in Python and Java.
+  intermediate:
+    - Run a hub with several browser nodes using Docker Compose.
+    - Handle the network and file-upload differences of remote browsers.
+    - Run Selenium tests in GitHub Actions and keep the results.
+references:
+  - url: https://www.selenium.dev/documentation/grid/
+    title: Selenium Grid
+    publisher: Selenium
+    isOfficial: true
+  - url: https://www.selenium.dev/documentation/grid/getting_started/
+    title: Getting started with Selenium Grid
+    publisher: Selenium
+    isOfficial: true
+  - url: https://www.selenium.dev/documentation/webdriver/drivers/remote_webdriver/
+    title: Remote WebDriver
+    publisher: Selenium
+    isOfficial: true
+  - url: https://github.com/SeleniumHQ/docker-selenium
+    title: docker-selenium — Docker images for Selenium Grid
+    publisher: SeleniumHQ
+    isOfficial: true
+  - url: https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax
+    title: Workflow syntax for GitHub Actions
+    publisher: GitHub
+    isOfficial: true
+
+levels:
+  beginner:
+    what_is:
+      blocks:
+        - type: paragraph
+          text: >-
+            **Selenium Grid** runs browsers for your tests on other machines or containers. Tests send WebDriver
+            commands to the Grid's address (by default port 4444) instead of starting a local browser; the Grid finds a
+            free browser that matches the requested capabilities — browser name, version, platform — and forwards the
+            commands to it.
+    why_exists:
+      blocks:
+        - type: paragraph
+          text: >-
+            One laptop can run a few browsers at a time, on one operating system. A Grid lets a suite run on many
+            browsers in parallel, on browser and OS combinations the tester's machine does not have, and in CI where
+            browsers live in throw-away containers. The test code barely changes: only how the driver is created.
+    analogy:
+      blocks:
+        - type: paragraph
+          text: >-
+            A taxi rank. Tests are passengers asking for "a Chrome, please". The dispatcher (the Grid) checks which
+            taxis (nodes) are free and have a Chrome, and sends the passenger to one. When the trip (session) ends, the
+            taxi goes back into the queue.
+    simple_explanation:
+      blocks:
+        - type: table
+          headers: [Mode, Start command, Use it for]
+          rows:
+            - ['Standalone', '`java -jar selenium-server-4.54.0.jar standalone`', 'One machine that is both Grid and browser host; the simplest start']
+            - ['Hub and node', '`java -jar selenium-server-4.54.0.jar hub`, then `java -jar selenium-server-4.54.0.jar node --hub http://<hub-ip>:4444` on each browser machine', 'Several machines with different browsers or operating systems']
+            - ['Distributed', 'Router, distributor, session map, session queue, event bus and nodes started separately', 'Large Grids that need to scale each part']
+            - ['Docker', '`docker run -d -p 4444:4444 -p 7900:7900 --shm-size="2g" selenium/standalone-chrome:4.54.0-20261124`', 'Clean, repeatable browsers locally and in CI']
+        - type: list
+          items:
+            - 'The server jar (`selenium-server-<version>.jar`) is on the Selenium GitHub releases page and needs Java 11 or newer. The node uses the browsers and drivers installed on its machine.'
+            - 'The Grid UI is at http://localhost:4444 and the health check at http://localhost:4444/status.'
+            - 'In the Docker images you can watch the browser at http://localhost:7900 (noVNC); the default password is `secret`.'
+            - 'Always pin a full image tag such as `4.54.0-20261124`, as the docker-selenium README advises, so the browser and Grid versions do not change under you.'
+        - type: callout
+          tone: warning
+          text: >-
+            Browsers in Docker need more shared memory than the default 64 MB, or they crash on bigger pages — that is
+            what `--shm-size="2g"` is for.
+    practical_implementation:
+      blocks:
+        - type: paragraph
+          text: >-
+            Start the practice website (`node practice-web.mjs`) and a Chrome Grid with the Docker command in the table.
+            The browser now runs inside a container, so `localhost` in the browser means the container itself. Docker
+            Desktop gives containers the name `host.docker.internal` for your machine; on Linux add
+            `--add-host=host.docker.internal:host-gateway` to `docker run`.
+        - type: code_variants
+          caption: test_grid.py / GridTest.java
+          variants:
+            python: |
+              import json
+              import os
+              import urllib.request
+
+              import pytest
+              from selenium import webdriver
+              from selenium.webdriver.common.by import By
+              from selenium.webdriver.support import expected_conditions as EC
+              from selenium.webdriver.support.ui import WebDriverWait
+
+              GRID_URL = os.environ.get("GRID_URL", "http://localhost:4444")
+              # The browser runs in a container: "localhost" there is the container, not this machine.
+              APP_URL = os.environ.get("APP_URL", "http://host.docker.internal:3334")
+              OPTIONS = {"chrome": webdriver.ChromeOptions, "firefox": webdriver.FirefoxOptions, "edge": webdriver.EdgeOptions}
+
+
+              @pytest.fixture(params=os.environ.get("BROWSERS", "chrome").split(","))
+              def driver(request):
+                  driver = webdriver.Remote(command_executor=GRID_URL, options=OPTIONS[request.param]())
+                  yield driver
+                  driver.quit()
+
+
+              def test_grid_is_ready():
+                  with urllib.request.urlopen(f"{GRID_URL}/status") as response:
+                      status = json.load(response)
+                  assert status["value"]["ready"] is True
+
+
+              def test_login_on_a_remote_browser(driver):
+                  driver.get(f"{APP_URL}/login")
+                  driver.find_element(By.ID, "username").send_keys("alice")
+                  driver.find_element(By.ID, "password").send_keys("alice-pass")
+                  driver.find_element(By.CSS_SELECTOR, "[data-testid='login-button']").click()
+
+                  flash = WebDriverWait(driver, 10).until(EC.visibility_of_element_located((By.ID, "flash")))
+                  assert flash.text == "Welcome, alice!"
+                  assert driver.capabilities["browserName"] in ("chrome", "firefox", "MicrosoftEdge")
+
+
+              def test_upload_a_file_from_this_machine(driver, tmp_path):
+                  cv = tmp_path / "cv.txt"
+                  cv.write_text("My CV")
+                  driver.get(f"{APP_URL}/form")
+
+                  # Python's Remote driver sends local files to the remote browser automatically.
+                  driver.find_element(By.ID, "cv").send_keys(str(cv))
+
+                  assert driver.find_element(By.ID, "cv-name").text == "Selected: cv.txt"
+            java: |
+              package com.example.ui;
+
+              import static org.junit.jupiter.api.Assertions.assertEquals;
+
+              import java.net.URI;
+              import java.nio.file.Files;
+              import java.nio.file.Path;
+              import java.time.Duration;
+              import org.junit.jupiter.api.AfterEach;
+              import org.junit.jupiter.api.BeforeEach;
+              import org.junit.jupiter.api.Test;
+              import org.junit.jupiter.api.io.TempDir;
+              import org.openqa.selenium.By;
+              import org.openqa.selenium.Capabilities;
+              import org.openqa.selenium.chrome.ChromeOptions;
+              import org.openqa.selenium.edge.EdgeOptions;
+              import org.openqa.selenium.firefox.FirefoxOptions;
+              import org.openqa.selenium.remote.LocalFileDetector;
+              import org.openqa.selenium.remote.RemoteWebDriver;
+              import org.openqa.selenium.support.ui.ExpectedConditions;
+              import org.openqa.selenium.support.ui.WebDriverWait;
+
+              class GridTest {
+
+                  static final String GRID_URL = System.getenv().getOrDefault("GRID_URL", "http://localhost:4444");
+                  // The browser runs in a container: "localhost" there is the container, not this machine.
+                  static final String APP_URL = System.getenv().getOrDefault("APP_URL", "http://host.docker.internal:3334");
+                  RemoteWebDriver driver;
+
+                  @BeforeEach
+                  void startRemoteBrowser() throws Exception {
+                      Capabilities options = switch (System.getProperty("browser", "chrome")) {
+                          case "firefox" -> new FirefoxOptions();
+                          case "edge" -> new EdgeOptions();
+                          default -> new ChromeOptions();
+                      };
+                      driver = new RemoteWebDriver(URI.create(GRID_URL).toURL(), options);
+                      driver.setFileDetector(new LocalFileDetector()); // Java needs this for uploads
+                  }
+
+                  @AfterEach
+                  void quitRemoteBrowser() {
+                      driver.quit();
+                  }
+
+                  @Test
+                  void loginOnARemoteBrowser() {
+                      driver.get(APP_URL + "/login");
+                      driver.findElement(By.id("username")).sendKeys("alice");
+                      driver.findElement(By.id("password")).sendKeys("alice-pass");
+                      driver.findElement(By.cssSelector("[data-testid='login-button']")).click();
+
+                      String text = new WebDriverWait(driver, Duration.ofSeconds(10))
+                          .until(ExpectedConditions.visibilityOfElementLocated(By.id("flash"))).getText();
+                      assertEquals("Welcome, alice!", text);
+                  }
+
+                  @Test
+                  void uploadAFileFromThisMachine(@TempDir Path tempDir) throws Exception {
+                      Path cv = Files.writeString(tempDir.resolve("cv.txt"), "My CV");
+                      driver.get(APP_URL + "/form");
+
+                      driver.findElement(By.id("cv")).sendKeys(cv.toAbsolutePath().toString());
+
+                      assertEquals("Selected: cv.txt", driver.findElement(By.id("cv-name")).getText());
+                  }
+              }
+        - type: list
+          items:
+            - 'Only the driver creation changed: `webdriver.Remote(command_executor=..., options=...)` / `new RemoteWebDriver(url, options)`. Locators, waits and assertions are exactly as before.'
+            - 'The options object says which browser you want; the Grid picks a matching node.'
+            - 'A file path on your machine does not exist on the remote browser''s machine. A file detector uploads the file first: Python''s Remote driver has one by default, Java needs `setFileDetector(new LocalFileDetector())`.'
+            - 'Run Python with `BROWSERS=chrome,firefox pytest` to repeat each browser test on both; Java with `mvn test -Dbrowser=firefox`.'
+    common_mistakes:
+      blocks:
+        - type: list
+          items:
+            - '**Using `localhost` for the application** when the browser is in a container or on another machine.'
+            - '**Forgetting `driver.quit()`** — the session keeps a Grid slot busy until it times out, and other tests queue behind it.'
+            - '**Using `latest` image tags**, so the browser version changes without anyone noticing.'
+            - '**Missing `--shm-size`**, which makes Chrome crash with "session deleted because of page crash".'
+    exercises_beginner:
+      blocks:
+        - type: exercise
+          prompt: 'Write the Docker command for a Firefox Grid on port 4444 with the browser view on 7900.'
+          solution: '`docker run -d -p 4444:4444 -p 7900:7900 --shm-size="2g" selenium/standalone-firefox:4.54.0-20261124`'
+        - type: exercise
+          prompt: 'A test on the Grid fails with "This site can''t be reached" for http://localhost:3334. What is wrong and how do you fix it?'
+          solution: 'The browser runs inside the container, so localhost is the container. Use an address the container can reach — `http://host.docker.internal:3334` with Docker Desktop, or add `--add-host=host.docker.internal:host-gateway` on Linux — or run the application in the same Docker network.'
+    interview_questions:
+      blocks:
+        - type: qa
+          items:
+            - q: What is Selenium Grid and what are its benefits?
+              a: >-
+                A server that runs browser sessions on remote nodes. Tests connect with RemoteWebDriver and request
+                capabilities; the Grid routes each session to a matching free node. Benefits: parallel execution,
+                cross-browser and cross-platform coverage, and central management of browsers, especially with Docker.
+            - q: What is the difference between WebDriver and RemoteWebDriver?
+              a: >-
+                `ChromeDriver`, `FirefoxDriver` and others start a local driver and browser. `RemoteWebDriver` sends the
+                same W3C WebDriver commands over HTTP to a remote endpoint — usually a Selenium Grid or a cloud provider —
+                which runs the browser. The local drivers are themselves subclasses of RemoteWebDriver in Java.
+    topic_assessment:
+      blocks:
+        - type: qa
+          items:
+            - q: What is the default port of Selenium Grid?
+              a: '4444.'
+            - q: Which URL tells you whether the Grid is ready?
+              a: '`http://<grid-host>:4444/status` — its JSON has `value.ready`.'
+  intermediate:
+    internals:
+      blocks:
+        - type: heading
+          text: Hub and nodes with Docker Compose
+        - type: paragraph
+          text: >-
+            Grid 4 is made of components: the **router** receives requests, the **session queue** holds new session
+            requests, the **distributor** assigns them to nodes, the **session map** remembers which node owns each
+            session, and the **event bus** (ports 4442 and 4443) lets them talk. The hub runs all of these in one
+            process; nodes register over the event bus and run the browsers.
+        - type: code
+          language: yaml
+          caption: docker-compose.yml
+          code: |
+            services:
+              selenium-hub:
+                image: selenium/hub:4.54.0-20261124
+                container_name: selenium-hub
+                ports:
+                  - "4442:4442"
+                  - "4443:4443"
+                  - "4444:4444"
+
+              chrome:
+                image: selenium/node-chrome:4.54.0-20261124
+                shm_size: 2gb
+                depends_on:
+                  - selenium-hub
+                environment:
+                  - SE_EVENT_BUS_HOST=selenium-hub
+                  - SE_NODE_MAX_SESSIONS=2
+                extra_hosts:
+                  - "host.docker.internal:host-gateway"
+
+              firefox:
+                image: selenium/node-firefox:4.54.0-20261124
+                shm_size: 2gb
+                depends_on:
+                  - selenium-hub
+                environment:
+                  - SE_EVENT_BUS_HOST=selenium-hub
+                extra_hosts:
+                  - "host.docker.internal:host-gateway"
+        - type: list
+          items:
+            - '`docker compose up -d` starts the hub and two nodes; the Grid UI at http://localhost:4444 shows one Chrome node with 2 slots and one Firefox node with 1.'
+            - '`SE_EVENT_BUS_HOST` tells each node where the hub is. Inside the Compose network the hub is reachable by its service name.'
+            - '`SE_NODE_MAX_SESSIONS` sets how many browsers a node runs at once (1 by default in the images).'
+            - '`extra_hosts` makes `host.docker.internal` work on Linux too, so browsers can reach an app running on the host.'
+            - 'Scale a browser with `docker compose up -d --scale chrome=3`. `docker compose down` removes everything.'
+        - type: paragraph
+          text: >-
+            With this Grid running, `BROWSERS=chrome,firefox pytest test_grid.py` runs each browser test on Chrome and
+            on Firefox — on a machine that may have neither installed.
+    practical_implementation:
+      blocks:
+        - type: heading
+          text: Running in GitHub Actions
+        - type: paragraph
+          text: >-
+            GitHub's Ubuntu runners have Docker, so the same container Grid works in CI. The workflow starts the
+            application under test and a pinned Chrome Grid, waits until the Grid reports ready, runs the tests and
+            keeps the JUnit XML report even when tests fail.
+        - type: code
+          language: yaml
+          caption: .github/workflows/ui-tests.yml
+          code: |
+            name: UI tests
+
+            on:
+              push:
+                branches: [main]
+              pull_request:
+
+            jobs:
+              selenium:
+                runs-on: ubuntu-latest
+                timeout-minutes: 20
+                steps:
+                  - uses: actions/checkout@v7
+
+                  - uses: actions/setup-node@v7
+                    with:
+                      node-version: 24
+
+                  - uses: actions/setup-python@v7
+                    with:
+                      python-version: "3.13"
+
+                  - name: Start the application under test
+                    run: node practice-web.mjs &
+
+                  - name: Start Selenium Grid with Chrome
+                    run: >-
+                      docker run -d --name selenium -p 4444:4444 --shm-size=2g
+                      --add-host=host.docker.internal:host-gateway
+                      selenium/standalone-chrome:4.54.0-20261124
+
+                  - name: Wait for the Grid
+                    run: timeout 60 bash -c 'until curl -sf http://localhost:4444/status | jq -e .value.ready > /dev/null; do sleep 1; done'
+
+                  - name: Install test dependencies
+                    run: pip install selenium==4.54.0 pytest
+
+                  - name: Run the tests
+                    run: pytest test_grid.py --junitxml=results/junit.xml
+
+                  - name: Show Grid logs on failure
+                    if: failure()
+                    run: docker logs selenium
+
+                  - uses: actions/upload-artifact@v7
+                    if: always()
+                    with:
+                      name: ui-test-results
+                      path: results/
+        - type: table
+          headers: [Choice, When it fits]
+          rows:
+            - ['Headless browsers directly on the runner (no Grid)', 'Small suites; Chrome is already installed on GitHub''s Ubuntu runners and Selenium Manager finds the driver']
+            - ['Container Grid in the job (above)', 'Pinned browser versions, more browsers, same setup locally and in CI']
+            - ['A shared Grid or cloud provider', 'Many teams, real Windows/macOS/mobile browsers, large parallel runs']
+            - ['A CI matrix (`strategy.matrix.browser`)', 'One job per browser, so each browser''s result is reported separately']
+    scenarios:
+      blocks:
+        - type: paragraph
+          text: >-
+            A team's tests passed on every laptop but failed randomly in CI. Each developer had a different Chrome
+            version, and the CI machine updated Chrome on its own. They moved both local and CI runs to the same pinned
+            `selenium/standalone-chrome` tag, upgrading it on purpose in a pull request each month. Browser-version
+            surprises stopped, and an upgrade that broke a date picker was caught in that pull request instead of on
+            main.
+    common_mistakes:
+      blocks:
+        - type: list
+          items:
+            - '**Starting tests before the Grid is ready** — poll `/status` until `ready` is true.'
+            - '**More parallel test workers than Grid slots**, so sessions wait in the queue and hit timeouts.'
+            - '**Not keeping logs and reports when the job fails** — use `if: always()` / `if: failure()`.'
+            - '**Assuming the remote browser can see local files** without a file detector (Java).'
+    exercises_intermediate:
+      blocks:
+        - type: exercise
+          prompt: 'Change the Compose file so the Chrome node can run 4 browsers at once, and give the matching pytest command for 4 parallel workers.'
+          solution: 'Set `SE_NODE_MAX_SESSIONS=4` on the chrome service (the images may also need `SE_NODE_OVERRIDE_MAX_SESSIONS=true` to go above the number of CPUs), then run `pytest -n 4` with pytest-xdist.'
+        - type: exercise
+          prompt: 'Turn the workflow into a matrix that runs once with Chrome and once with Firefox.'
+          solution: 'Add `strategy: { matrix: { browser: [chrome, firefox] } }`, start `selenium/standalone-${{ matrix.browser }}:4.54.0-20261124`, set `BROWSERS: ${{ matrix.browser }}` in the test step''s `env`, and name the artifact `ui-test-results-${{ matrix.browser }}` so the two jobs do not clash.'
+    interview_questions:
+      blocks:
+        - type: qa
+          items:
+            - q: How does Selenium Grid 4 differ from Grid 3?
+              a: >-
+                Grid 4 was rewritten: it is built from components (router, distributor, session map, session queue,
+                event bus, nodes) that can run together (standalone, hub) or separately (distributed). It speaks only
+                the W3C WebDriver protocol, has a new UI and a GraphQL endpoint, supports Docker nodes and is configured
+                with TOML files or command-line flags.
+            - q: How would you run Selenium tests in a CI pipeline?
+              a: >-
+                Start the application under test, provide browsers (headless on the agent, a container Grid, or a
+                shared/cloud Grid), wait until they are ready, run the suite with a test report format CI understands
+                (JUnit XML), and always publish reports, screenshots and logs as artifacts. Pin browser versions and
+                keep tests independent so they can run in parallel.

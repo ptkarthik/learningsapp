@@ -1,0 +1,740 @@
+slug: sdet-interview-java-and-oop
+title: 'SDET Interview Prep: Java and OOP'
+summary: The Java and object-oriented programming questions asked in SDET interviews — the four OOP pillars, == vs equals, equals/hashCode, overloading vs overriding, interfaces vs abstract classes, pass-by-value, collections, exceptions, ThreadLocal drivers and streams — with short code that was run and its real output.
+baseDifficulty: intermediate
+estMinutes: 60
+technologies: [software-testing, java]
+techVersionNote: All snippets are in one file run with Java 21 (java JavaInterviewSnippets.java); they use Java 17+ syntax (records, pattern matching for instanceof).
+provenance:
+  authorKind: ai
+  model: claude-opus-5-5
+  promptVersion: batch10-1
+prerequisites:
+  - { slug: sdet-coding-strings-and-arrays, strength: recommended }
+  - { slug: selenium-page-object-model, strength: recommended }
+objectives:
+  beginner:
+    - Explain encapsulation, inheritance, polymorphism and abstraction with examples from a test framework.
+    - Answer == vs equals, String immutability and the equals/hashCode contract with code.
+    - Explain overloading vs overriding and interface vs abstract class.
+  intermediate:
+    - Explain pass-by-value, ConcurrentModificationException and try-with-resources behaviour from real output.
+    - Explain why parallel Selenium tests keep the driver in a ThreadLocal.
+    - Use streams to filter, group and summarise test results.
+references:
+  - url: https://docs.oracle.com/javase/tutorial/java/concepts/index.html
+    title: Object-Oriented Programming Concepts
+    publisher: Oracle Java Tutorials
+    isOfficial: true
+  - url: https://docs.oracle.com/en/java/javase/21/docs/api/java.base/java/lang/Object.html
+    title: java.lang.Object (equals and hashCode contract)
+    publisher: Oracle Java SE 21 API
+    isOfficial: true
+  - url: https://docs.oracle.com/en/java/javase/21/docs/api/java.base/java/lang/ThreadLocal.html
+    title: java.lang.ThreadLocal
+    publisher: Oracle Java SE 21 API
+    isOfficial: true
+  - url: https://docs.oracle.com/javase/specs/jls/se21/html/index.html
+    title: The Java Language Specification, Java SE 21
+    publisher: Oracle
+    isOfficial: true
+  - url: https://docs.oracle.com/en/java/javase/21/docs/api/java.base/java/util/stream/package-summary.html
+    title: java.util.stream
+    publisher: Oracle Java SE 21 API
+    isOfficial: true
+
+levels:
+  beginner:
+    what_is:
+      blocks:
+        - type: paragraph
+          text: >-
+            Most Selenium, REST Assured and TestNG/JUnit frameworks are written in Java, so SDET interviews include a
+            Java round: core language questions, OOP concepts **applied to a test framework**, and short "what does
+            this print?" snippets. This lesson gives model answers and backs every code claim with a snippet that was
+            run — the complete file and its output are at the end of the intermediate level.
+    why_exists:
+      blocks:
+        - type: paragraph
+          text: >-
+            Interviewers ask Java questions to check that you can design and debug a framework, not just record
+            scripts: why a Set of users contains duplicates, why a parallel run mixes browsers, why a test hides a
+            failure in a catch block. Each of these comes from a language rule you should be able to explain.
+    analogy:
+      blocks:
+        - type: paragraph
+          text: >-
+            A class is a blueprint; objects are houses built from it. Encapsulation is the locked front door (you use
+            the doorbell — a public method — not the wiring). Inheritance is a new blueprint that extends an old one.
+            Polymorphism is that every house answers "open the door" in its own way. Abstraction is the estate agent's
+            brochure: it lists what a house offers, not how it was built.
+    simple_explanation:
+      blocks:
+        - type: heading
+          text: The four OOP pillars in a test framework
+        - type: table
+          headers: [Pillar, Meaning, In a framework]
+          rows:
+            - ['Encapsulation', 'Hide data behind methods; keep state private', 'A page object keeps locators private and exposes `login(user, pass)`']
+            - ['Inheritance', 'A class reuses and extends another', '`LoginPage extends BasePage` gets shared waits and navigation; test classes extend a `BaseTest` with setup/teardown']
+            - ['Polymorphism', 'One interface, many implementations; the real object decides', '`WebDriver driver = new ChromeDriver()` or `new FirefoxDriver()` — the test code is the same']
+            - ['Abstraction', 'Show what, hide how', 'Tests call `cartPage.checkout()` without knowing the locators or the waits; `WebDriver` is itself an interface']
+        - type: callout
+          tone: tip
+          text: >-
+            When asked "where did you use OOP in your framework?", answer with these concrete examples from your own
+            project — interviewers hear the textbook definitions many times a day.
+    practical_implementation:
+      blocks:
+        - type: heading
+          text: == vs equals, the string pool and Integer caching
+        - type: paragraph
+          text: >-
+            `==` compares references (is it the same object?); `equals` compares content when the class overrides it.
+            String literals with the same text share one pooled object, so `==` happens to be true for them; `new
+            String` always creates a new object. `Integer` values from −128 to 127 are cached by autoboxing, which is
+            why `==` "works" for 127 and fails for 128.
+        - type: code
+          language: java
+          caption: '1. Equality (output: true, false, true, true, false, true)'
+          code: |
+            // 1. == vs equals, and the string pool
+            static void stringsAndEquality() {
+                String a = "admin";
+                String b = "admin";                 // same literal -> same pooled object
+                String c = new String("admin");     // a new object with the same text
+                System.out.println(a == b);         // true
+                System.out.println(a == c);         // false: different objects
+                System.out.println(a.equals(c));    // true: same characters
+
+                Integer x = 127, y = 127, p = 128, q = 128;
+                System.out.println(x == y);         // true: -128..127 are cached
+                System.out.println(p == q);         // false: two different Integer objects
+                System.out.println(p.equals(q));    // true
+            }
+        - type: heading
+          text: The equals / hashCode contract
+        - type: paragraph
+          text: >-
+            Equal objects must have equal hash codes. If you override `equals` but not `hashCode`, a HashSet or
+            HashMap puts "equal" objects in different buckets: the broken set below holds **2** users, the fixed one
+            **1**. Records generate both methods for you.
+        - type: code
+          language: java
+          caption: '2. equals and hashCode (output: 2 1 true)'
+          code: |
+            // 2. equals and hashCode must be overridden together
+            static class UserNoHash {
+                final String email;
+                UserNoHash(String email) { this.email = email; }
+                @Override public boolean equals(Object o) {
+                    return o instanceof UserNoHash u && u.email.equals(email);
+                }
+                // hashCode NOT overridden
+            }
+
+            static class User {
+                final String email;
+                User(String email) { this.email = email; }
+                @Override public boolean equals(Object o) {
+                    return o instanceof User u && u.email.equals(email);
+                }
+                @Override public int hashCode() { return Objects.hash(email); }
+            }
+
+            record UserRecord(String email) {}    // equals, hashCode and toString generated
+
+            static void equalsAndHashCode() {
+                Set<UserNoHash> broken = new HashSet<>();
+                broken.add(new UserNoHash("a@x.com"));
+                broken.add(new UserNoHash("a@x.com"));
+                Set<User> fixed = new HashSet<>();
+                fixed.add(new User("a@x.com"));
+                fixed.add(new User("a@x.com"));
+                Set<UserRecord> records = new HashSet<>(List.of(new UserRecord("a@x.com")));
+                System.out.println(broken.size() + " " + fixed.size() + " " + records.contains(new UserRecord("a@x.com")));
+            }
+        - type: heading
+          text: Overloading vs overriding
+        - type: paragraph
+          text: >-
+            **Overloading**: same method name, different parameters, chosen by the compiler from the declared types
+            (compile-time polymorphism). **Overriding**: a subclass replaces an inherited method, chosen at run time
+            from the actual object (run-time polymorphism). With `Page page = new LoginPage()`, `page.name()` gives
+            LoginPage but `describe(page)` picks the `Page` overload.
+        - type: code
+          language: java
+          caption: '3. Overloading vs overriding (output: LoginPage, describe(Page))'
+          code: |
+            // 3. Overloading (compile time) vs overriding (run time)
+            static class Page {
+                String name() { return "Page"; }
+                static String describe(Page p) { return "describe(Page)"; }
+                static String describe(LoginPage p) { return "describe(LoginPage)"; }
+            }
+
+            static class LoginPage extends Page {
+                @Override String name() { return "LoginPage"; }
+            }
+
+            static void overloadingVsOverriding() {
+                Page page = new LoginPage();
+                System.out.println(page.name());            // LoginPage: overriding uses the real object
+                System.out.println(Page.describe(page));    // describe(Page): overloading uses the declared type
+            }
+        - type: heading
+          text: Interface vs abstract class
+        - type: code
+          language: java
+          caption: '6. Interface with a default method, abstract base page (output: [https://example.com/, https://example.com/login])'
+          code: |
+            // 6. Interface with a default method, abstract class with state
+            interface Browser {
+                void open(String url);
+                default void openHome() { open("https://example.com/"); }
+            }
+
+            abstract static class BasePage {
+                protected final Browser browser;               // abstract classes can hold state and constructors
+                BasePage(Browser browser) { this.browser = browser; }
+                abstract String path();
+                void load() { browser.open("https://example.com" + path()); }
+            }
+
+            static void interfacesAndAbstractClasses() {
+                List<String> opened = new ArrayList<>();
+                Browser fake = opened::add;                    // a functional interface implemented by a lambda
+                fake.openHome();
+                new BasePage(fake) { String path() { return "/login"; } }.load();
+                System.out.println(opened);
+            }
+        - type: table
+          headers: [Interface, Abstract class]
+          rows:
+            - ['A contract: what a type can do', 'A partial implementation: shared code and state']
+            - ['A class can implement many', 'A class can extend only one']
+            - ['Fields are constants (public static final)', 'Can have instance fields and constructors']
+            - ['default and static methods since Java 8, private methods since Java 9', 'Any methods, abstract or concrete']
+            - ['Example: WebDriver, a Browser or ApiClient contract', 'Example: BasePage, BaseTest with shared setup']
+    common_mistakes:
+      blocks:
+        - type: list
+          items:
+            - 'Comparing strings or boxed numbers with ==.'
+            - 'Overriding equals without hashCode (or using mutable fields in both).'
+            - 'Saying Java passes objects by reference — it passes references by value (see the intermediate level).'
+            - 'Using inheritance for everything — "prefer composition": a page can have a HeaderComponent rather than extend it.'
+            - 'Catching Exception and doing nothing in test code, which turns failures into passes.'
+            - 'Static WebDriver fields in parallel runs.'
+    exercises_beginner:
+      blocks:
+        - type: exercise
+          prompt: 'What does this print, and why? `String s1 = "qa"; String s2 = "q" + "a"; System.out.println(s1 == s2);`'
+          solution: 'true. "q" + "a" is a compile-time constant expression, so the compiler folds it into the literal "qa", which is the same pooled object as s1. If one part came from a variable at run time, the result would be a new object and == would be false — another reason to always use equals.'
+        - type: exercise
+          prompt: Name where encapsulation, inheritance, polymorphism and abstraction appear in a Page Object Model framework.
+          solution: 'Encapsulation: private locators and public action methods in each page. Inheritance: pages extend BasePage, tests extend BaseTest. Polymorphism: the WebDriver interface with ChromeDriver/FirefoxDriver/RemoteWebDriver behind it, or overriding an abstract isLoaded() per page. Abstraction: tests call business-level methods (login, addToCart) without seeing locators and waits.'
+        - type: exercise
+          prompt: Write a User record with email and name, and say what you get for free.
+          solution: '`record User(String email, String name) {}` — a constructor, private final fields, accessors email() and name(), and equals, hashCode and toString based on both fields. Records are immutable, which makes them good test data objects and map keys.'
+    interview_questions:
+      blocks:
+        - type: qa
+          items:
+            - q: Why is String immutable in Java?
+              a: >-
+                So strings can be shared safely: the string pool can reuse one object for equal literals, strings are
+                safe as HashMap keys (their hash code can be cached), and they are thread-safe without locking. Any
+                "change" (concat, replace) returns a new String; use StringBuilder for many changes.
+            - q: What is the difference between final, finally and finalize?
+              a: >-
+                `final` makes a variable unassignable after initialisation, a method not overridable, or a class not
+                extendable. `finally` is a block that runs after try/catch whether or not an exception was thrown.
+                `finalize()` was a method the garbage collector might call before reclaiming an object; it is
+                deprecated for removal and should not be used — use try-with-resources or Cleaner instead.
+            - q: What is the difference between static and instance members?
+              a: >-
+                A static field or method belongs to the class — one copy shared by all objects, usable without an
+                object. Instance members belong to each object. In tests, static state is shared between tests and
+                threads, which causes order-dependent and parallel failures.
+            - q: What are access modifiers?
+              a: >-
+                private (the class only), package-private / no modifier (the same package), protected (the package
+                plus subclasses), public (everyone). Page objects usually keep locators private and actions public;
+                BasePage helpers are often protected.
+            - q: Can you override a static or private method?
+              a: >-
+                No. A static method with the same signature in a subclass hides the parent's method (chosen by the
+                declared type), and private methods are not inherited, so a same-named method in a subclass is a new
+                method. `@Override` on either gives a compile error.
+            - q: What is the difference between ArrayList and LinkedList?
+              a: >-
+                ArrayList is backed by an array: fast random access O(1), adding at the end amortised O(1), inserting
+                in the middle O(n). LinkedList is a doubly linked list: O(n) access by index, O(1) insert/remove at a
+                known node or at the ends. ArrayList is the right default almost always.
+    topic_assessment:
+      blocks:
+        - type: qa
+          items:
+            - q: Which method decides the bucket in a HashSet?
+              a: 'hashCode(); equals() then compares objects in that bucket.'
+            - q: Is overloading resolved at compile time or run time?
+              a: 'Compile time, from the declared argument types.'
+            - q: Why does `Integer p = 128, q = 128; p == q` give false?
+              a: 'Only −128..127 are cached; 128 is boxed into two different objects, and == compares references.'
+            - q: How many classes can a Java class extend, and how many interfaces can it implement?
+              a: 'One class; any number of interfaces.'
+
+  intermediate:
+    internals:
+      blocks:
+        - type: heading
+          text: Java is always pass-by-value
+        - type: paragraph
+          text: >-
+            Java copies the value of every argument. For objects, the value is a **reference**, so a method can change
+            the object it refers to (append to it) but cannot make the caller's variable refer to a different object.
+        - type: code
+          language: java
+          caption: '4. Pass-by-value (output: original, then original changed)'
+          code: |
+            // 4. Java passes everything by value (object references are copied)
+            static void reassign(StringBuilder sb) { sb = new StringBuilder("new"); }
+            static void mutate(StringBuilder sb) { sb.append(" changed"); }
+
+            static void passByValue() {
+                StringBuilder sb = new StringBuilder("original");
+                reassign(sb);
+                System.out.println(sb);                     // original
+                mutate(sb);
+                System.out.println(sb);                     // original changed
+            }
+        - type: heading
+          text: Removing from a list while iterating
+        - type: paragraph
+          text: >-
+            A for-each loop uses an iterator that checks a modification counter; removing through the list itself
+            makes the next `next()` throw ConcurrentModificationException. Use `removeIf` or `Iterator.remove`. (This
+            "fail-fast" check is best effort — with some positions, such as removing the second-to-last element, the
+            loop simply ends without an exception, which is even more confusing.)
+        - type: code
+          language: java
+          caption: '5. ConcurrentModificationException and two safe ways'
+          code: |
+            // 5. Removing while iterating
+            static void removeWhileIterating() {
+                List<String> tests = new ArrayList<>(List.of("login", "skip-me", "checkout", "skip-too"));
+                try {
+                    for (String t : tests) {
+                        if (t.startsWith("skip")) tests.remove(t);
+                    }
+                } catch (java.util.ConcurrentModificationException e) {
+                    System.out.println("ConcurrentModificationException");
+                }
+                List<String> safe = new ArrayList<>(List.of("login", "skip-me", "checkout", "skip-too"));
+                safe.removeIf(t -> t.startsWith("skip"));
+                System.out.println(safe);
+                List<String> withIterator = new ArrayList<>(List.of("login", "skip-me", "checkout"));
+                for (Iterator<String> it = withIterator.iterator(); it.hasNext(); ) {
+                    if (it.next().startsWith("skip")) it.remove();
+                }
+                System.out.println(withIterator);
+            }
+        - type: heading
+          text: Exceptions and try-with-resources
+        - type: paragraph
+          text: >-
+            **Checked** exceptions (IOException, SQLException) must be caught or declared with `throws`;
+            **unchecked** ones (RuntimeException and its subclasses such as IllegalStateException,
+            NullPointerException) need not be. In try-with-resources the resource is closed **before** the catch and
+            finally blocks run — the output order is closed, caught …, finally runs.
+        - type: code
+          language: java
+          caption: '8. try-with-resources order'
+          code: |
+            // 8. Checked vs unchecked exceptions, try-with-resources
+            static class Resource implements AutoCloseable {
+                @Override public void close() { System.out.println("closed"); }
+            }
+
+            static void exceptions() {
+                try (Resource r = new Resource()) {
+                    throw new IllegalStateException("unchecked: no throws clause needed");
+                } catch (IllegalStateException e) {
+                    System.out.println("caught " + e.getMessage());
+                } finally {
+                    System.out.println("finally runs");
+                }
+            }
+    practical_implementation:
+      blocks:
+        - type: heading
+          text: One WebDriver per thread with ThreadLocal
+        - type: paragraph
+          text: >-
+            When TestNG or JUnit runs tests in parallel, a `static WebDriver driver` is shared by all threads, so
+            tests click in each other's browsers. A `ThreadLocal<WebDriver>` gives every thread its own instance; call
+            `remove()` after quitting the driver so thread pools do not keep stale drivers. The snippet uses a fake
+            driver so it runs without a browser.
+        - type: code
+          language: java
+          caption: '7. ThreadLocal driver per thread'
+          code: |
+            // 7. One driver per thread with ThreadLocal (parallel tests)
+            static class FakeDriver {
+                final String thread = Thread.currentThread().getName();
+            }
+
+            static final ThreadLocal<FakeDriver> DRIVER = ThreadLocal.withInitial(FakeDriver::new);
+
+            static void threadLocalDriver() throws InterruptedException {
+                List<String> seen = java.util.Collections.synchronizedList(new ArrayList<>());
+                Runnable test = () -> seen.add(DRIVER.get().thread + " uses its own driver");
+                Thread t1 = new Thread(test, "worker-1");
+                Thread t2 = new Thread(test, "worker-2");
+                t1.start(); t2.start(); t1.join(); t2.join();
+                seen.sort(null);
+                System.out.println(seen);
+                DRIVER.remove();                               // avoid leaks in thread pools
+            }
+        - type: heading
+          text: Streams for test results
+        - type: code
+          language: java
+          caption: '9. Filter, group and summarise (output: [logout, search], {FAIL=2, PASS=2}, 3100)'
+          code: |
+            // 9. Streams
+            record Result(String name, String status, long millis) {}
+
+            static void streams() {
+                List<Result> results = List.of(
+                        new Result("login", "PASS", 1200), new Result("search", "FAIL", 800),
+                        new Result("checkout", "PASS", 3100), new Result("logout", "FAIL", 300));
+                List<String> failed = results.stream()
+                        .filter(r -> r.status().equals("FAIL"))
+                        .map(Result::name)
+                        .sorted()
+                        .collect(Collectors.toList());
+                System.out.println(failed);
+                Map<String, Long> byStatus = results.stream().collect(
+                        Collectors.groupingBy(Result::status, TreeMap::new, Collectors.counting()));
+                System.out.println(byStatus);
+                System.out.println(results.stream().mapToLong(Result::millis).max().getAsLong());
+            }
+        - type: heading
+          text: The complete file and its output
+        - type: code
+          language: java
+          caption: 'JavaInterviewSnippets.java'
+          code: |
+            import java.util.ArrayList;
+            import java.util.HashSet;
+            import java.util.Iterator;
+            import java.util.List;
+            import java.util.Map;
+            import java.util.Objects;
+            import java.util.Set;
+            import java.util.TreeMap;
+            import java.util.stream.Collectors;
+
+            public class JavaInterviewSnippets {
+
+                // 1. == vs equals, and the string pool
+                static void stringsAndEquality() {
+                    String a = "admin";
+                    String b = "admin";                 // same literal -> same pooled object
+                    String c = new String("admin");     // a new object with the same text
+                    System.out.println(a == b);         // true
+                    System.out.println(a == c);         // false: different objects
+                    System.out.println(a.equals(c));    // true: same characters
+
+                    Integer x = 127, y = 127, p = 128, q = 128;
+                    System.out.println(x == y);         // true: -128..127 are cached
+                    System.out.println(p == q);         // false: two different Integer objects
+                    System.out.println(p.equals(q));    // true
+                }
+
+                // 2. equals and hashCode must be overridden together
+                static class UserNoHash {
+                    final String email;
+                    UserNoHash(String email) { this.email = email; }
+                    @Override public boolean equals(Object o) {
+                        return o instanceof UserNoHash u && u.email.equals(email);
+                    }
+                    // hashCode NOT overridden
+                }
+
+                static class User {
+                    final String email;
+                    User(String email) { this.email = email; }
+                    @Override public boolean equals(Object o) {
+                        return o instanceof User u && u.email.equals(email);
+                    }
+                    @Override public int hashCode() { return Objects.hash(email); }
+                }
+
+                record UserRecord(String email) {}    // equals, hashCode and toString generated
+
+                static void equalsAndHashCode() {
+                    Set<UserNoHash> broken = new HashSet<>();
+                    broken.add(new UserNoHash("a@x.com"));
+                    broken.add(new UserNoHash("a@x.com"));
+                    Set<User> fixed = new HashSet<>();
+                    fixed.add(new User("a@x.com"));
+                    fixed.add(new User("a@x.com"));
+                    Set<UserRecord> records = new HashSet<>(List.of(new UserRecord("a@x.com")));
+                    System.out.println(broken.size() + " " + fixed.size() + " " + records.contains(new UserRecord("a@x.com")));
+                }
+
+                // 3. Overloading (compile time) vs overriding (run time)
+                static class Page {
+                    String name() { return "Page"; }
+                    static String describe(Page p) { return "describe(Page)"; }
+                    static String describe(LoginPage p) { return "describe(LoginPage)"; }
+                }
+
+                static class LoginPage extends Page {
+                    @Override String name() { return "LoginPage"; }
+                }
+
+                static void overloadingVsOverriding() {
+                    Page page = new LoginPage();
+                    System.out.println(page.name());            // LoginPage: overriding uses the real object
+                    System.out.println(Page.describe(page));    // describe(Page): overloading uses the declared type
+                }
+
+                // 4. Java passes everything by value (object references are copied)
+                static void reassign(StringBuilder sb) { sb = new StringBuilder("new"); }
+                static void mutate(StringBuilder sb) { sb.append(" changed"); }
+
+                static void passByValue() {
+                    StringBuilder sb = new StringBuilder("original");
+                    reassign(sb);
+                    System.out.println(sb);                     // original
+                    mutate(sb);
+                    System.out.println(sb);                     // original changed
+                }
+
+                // 5. Removing while iterating
+                static void removeWhileIterating() {
+                    List<String> tests = new ArrayList<>(List.of("login", "skip-me", "checkout", "skip-too"));
+                    try {
+                        for (String t : tests) {
+                            if (t.startsWith("skip")) tests.remove(t);
+                        }
+                    } catch (java.util.ConcurrentModificationException e) {
+                        System.out.println("ConcurrentModificationException");
+                    }
+                    List<String> safe = new ArrayList<>(List.of("login", "skip-me", "checkout", "skip-too"));
+                    safe.removeIf(t -> t.startsWith("skip"));
+                    System.out.println(safe);
+                    List<String> withIterator = new ArrayList<>(List.of("login", "skip-me", "checkout"));
+                    for (Iterator<String> it = withIterator.iterator(); it.hasNext(); ) {
+                        if (it.next().startsWith("skip")) it.remove();
+                    }
+                    System.out.println(withIterator);
+                }
+
+                // 6. Interface with a default method, abstract class with state
+                interface Browser {
+                    void open(String url);
+                    default void openHome() { open("https://example.com/"); }
+                }
+
+                abstract static class BasePage {
+                    protected final Browser browser;               // abstract classes can hold state and constructors
+                    BasePage(Browser browser) { this.browser = browser; }
+                    abstract String path();
+                    void load() { browser.open("https://example.com" + path()); }
+                }
+
+                static void interfacesAndAbstractClasses() {
+                    List<String> opened = new ArrayList<>();
+                    Browser fake = opened::add;                    // a functional interface implemented by a lambda
+                    fake.openHome();
+                    new BasePage(fake) { String path() { return "/login"; } }.load();
+                    System.out.println(opened);
+                }
+
+                // 7. One driver per thread with ThreadLocal (parallel tests)
+                static class FakeDriver {
+                    final String thread = Thread.currentThread().getName();
+                }
+
+                static final ThreadLocal<FakeDriver> DRIVER = ThreadLocal.withInitial(FakeDriver::new);
+
+                static void threadLocalDriver() throws InterruptedException {
+                    List<String> seen = java.util.Collections.synchronizedList(new ArrayList<>());
+                    Runnable test = () -> seen.add(DRIVER.get().thread + " uses its own driver");
+                    Thread t1 = new Thread(test, "worker-1");
+                    Thread t2 = new Thread(test, "worker-2");
+                    t1.start(); t2.start(); t1.join(); t2.join();
+                    seen.sort(null);
+                    System.out.println(seen);
+                    DRIVER.remove();                               // avoid leaks in thread pools
+                }
+
+                // 8. Checked vs unchecked exceptions, try-with-resources
+                static class Resource implements AutoCloseable {
+                    @Override public void close() { System.out.println("closed"); }
+                }
+
+                static void exceptions() {
+                    try (Resource r = new Resource()) {
+                        throw new IllegalStateException("unchecked: no throws clause needed");
+                    } catch (IllegalStateException e) {
+                        System.out.println("caught " + e.getMessage());
+                    } finally {
+                        System.out.println("finally runs");
+                    }
+                }
+
+                // 9. Streams
+                record Result(String name, String status, long millis) {}
+
+                static void streams() {
+                    List<Result> results = List.of(
+                            new Result("login", "PASS", 1200), new Result("search", "FAIL", 800),
+                            new Result("checkout", "PASS", 3100), new Result("logout", "FAIL", 300));
+                    List<String> failed = results.stream()
+                            .filter(r -> r.status().equals("FAIL"))
+                            .map(Result::name)
+                            .sorted()
+                            .collect(Collectors.toList());
+                    System.out.println(failed);
+                    Map<String, Long> byStatus = results.stream().collect(
+                            Collectors.groupingBy(Result::status, TreeMap::new, Collectors.counting()));
+                    System.out.println(byStatus);
+                    System.out.println(results.stream().mapToLong(Result::millis).max().getAsLong());
+                }
+
+                public static void main(String[] args) throws Exception {
+                    System.out.println("-- 1"); stringsAndEquality();
+                    System.out.println("-- 2"); equalsAndHashCode();
+                    System.out.println("-- 3"); overloadingVsOverriding();
+                    System.out.println("-- 4"); passByValue();
+                    System.out.println("-- 5"); removeWhileIterating();
+                    System.out.println("-- 6"); interfacesAndAbstractClasses();
+                    System.out.println("-- 7"); threadLocalDriver();
+                    System.out.println("-- 8"); exceptions();
+                    System.out.println("-- 9"); streams();
+                }
+            }
+        - type: code
+          language: text
+          caption: 'Output of java JavaInterviewSnippets.java'
+          code: |
+            -- 1
+            true
+            false
+            true
+            true
+            false
+            true
+            -- 2
+            2 1 true
+            -- 3
+            LoginPage
+            describe(Page)
+            -- 4
+            original
+            original changed
+            -- 5
+            ConcurrentModificationException
+            [login, checkout]
+            [login, checkout]
+            -- 6
+            [https://example.com/, https://example.com/login]
+            -- 7
+            [worker-1 uses its own driver, worker-2 uses its own driver]
+            -- 8
+            closed
+            caught unchecked: no throws clause needed
+            finally runs
+            -- 9
+            [logout, search]
+            {FAIL=2, PASS=2}
+            3100
+    scenarios:
+      blocks:
+        - type: qa
+          items:
+            - q: Your parallel Selenium suite sometimes types into the wrong browser. What is wrong and how do you fix it?
+              a: >-
+                The driver is shared — usually a static field in BaseTest or a singleton. Keep it in a
+                ThreadLocal<WebDriver> created in the @BeforeMethod / @BeforeEach of each thread, quit it and call
+                remove() in teardown, and make page objects receive the driver instead of reading a static field.
+            - q: A Set<TestUser> should remove duplicate users but keeps them all. Why?
+              a: >-
+                TestUser overrides equals but not hashCode (or neither), so equal users land in different buckets.
+                Override both from the same fields, or make TestUser a record.
+            - q: A colleague catches Exception around every assertion and logs it. What do you say?
+              a: >-
+                Assertion failures (AssertionError) are Errors, not Exceptions, but catching broad exceptions around
+                steps still hides real failures and makes tests pass wrongly. Let unexpected exceptions fail the test;
+                catch only specific, expected exceptions, and use assertThrows for negative tests.
+    common_mistakes:
+      blocks:
+        - type: list
+          items:
+            - 'Forgetting ThreadLocal.remove() — drivers leak in thread pools.'
+            - 'Modifying a list inside a for-each loop.'
+            - 'Relying on the output order of a HashMap; use TreeMap or LinkedHashMap when order matters.'
+            - 'Declaring `throws Exception` on every framework method and losing useful error types.'
+            - 'Using streams for side effects (calling driver actions in map()) — keep streams for transforming data.'
+    exercises_intermediate:
+      blocks:
+        - type: exercise
+          prompt: Write a DriverManager class with getDriver(), setDriver() and quit() using ThreadLocal.
+          solution: |-
+            ```
+            public final class DriverManager {
+                private static final ThreadLocal<WebDriver> DRIVER = new ThreadLocal<>();
+                private DriverManager() {}
+                public static WebDriver getDriver() { return DRIVER.get(); }
+                public static void setDriver(WebDriver driver) { DRIVER.set(driver); }
+                public static void quit() {
+                    WebDriver d = DRIVER.get();
+                    if (d != null) { d.quit(); DRIVER.remove(); }
+                }
+            }
+            ```
+            Call setDriver in the before-method hook and quit in the after-method hook of each test.
+        - type: exercise
+          prompt: Using streams, return the names of tests slower than 1000 ms, slowest first, from the Result records in snippet 9.
+          solution: '`results.stream().filter(r -> r.millis() > 1000).sorted(Comparator.comparingLong(Result::millis).reversed()).map(Result::name).toList()` — gives [checkout, login] for the sample data (3100 and 1200 ms).'
+    interview_questions:
+      blocks:
+        - type: qa
+          items:
+            - q: What is the Singleton pattern, and is it a good idea for WebDriver?
+              a: >-
+                A class with one instance and a global access point (private constructor, static getInstance). A plain
+                singleton driver breaks parallel execution because all threads share one browser; a per-thread
+                "singleton" via ThreadLocal is the usual answer.
+            - q: Which design patterns are common in test frameworks?
+              a: >-
+                Page Object (and Page Component), Factory (create drivers for a browser name), Builder (test data and
+                request bodies), Singleton/ThreadLocal (driver and config access), Strategy (different waits or
+                environments), Facade (one method for a multi-page flow), and Template Method (BaseTest defines the
+                setup/teardown skeleton).
+            - q: What is the difference between HashMap and ConcurrentHashMap?
+              a: >-
+                HashMap is not thread-safe; concurrent updates can lose data. ConcurrentHashMap supports concurrent
+                reads and updates safely without locking the whole map, and offers atomic operations such as merge and
+                computeIfAbsent. Use it for shared state in parallel tests (better: avoid shared state).
+            - q: What are generics and why use them?
+              a: >-
+                Type parameters such as List<String> or a method <T> T read(Class<T> type) — they let the compiler
+                check types and remove casts. In frameworks: generic API response wrappers, `waitFor(Function<WebDriver,
+                T>)`, typed JSON deserialisation.
+            - q: What does the volatile keyword do?
+              a: >-
+                It guarantees that a write to the field by one thread is visible to reads in other threads and is not
+                reordered. It does not make compound actions such as count++ atomic — use AtomicInteger or locks for
+                those.
+            - q: What is a functional interface and a lambda?
+              a: >-
+                A functional interface has exactly one abstract method (Runnable, Supplier, Predicate, Function, or
+                Selenium's ExpectedCondition via Function). A lambda is a short way to implement it, such as `d ->
+                d.findElement(By.id("ok")).isDisplayed()`; a method reference like `Result::name` is a shorter form.

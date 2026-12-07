@@ -1,0 +1,262 @@
+slug: zap-baseline-security-scanning
+title: Automated Security Scanning with ZAP
+summary: Run the ZAP baseline scan from Docker against a web app, read its findings, decide which rules fail the build with a rules file, and add the scan to a CI pipeline.
+baseDifficulty: intermediate
+estMinutes: 50
+technologies: [security-testing, docker, ci-cd]
+techVersionNote: ZAP 2.17.1 (zaproxy/zap-stable:2.17.1 Docker image), run against the course practice web shop.
+provenance: { authorKind: ai, model: claude-opus-5-5, promptVersion: gaps-1 }
+prerequisites:
+  - { slug: security-testing-for-testers, strength: required }
+  - { slug: docker-for-testers, strength: recommended }
+  - { slug: ci-cd-for-testers, strength: recommended }
+objectives:
+  beginner:
+    - Explain passive and active scanning and why the baseline scan is safe to run often
+    - Run zap-baseline.py from Docker and open its HTML report
+    - Read a finding - rule id, risk, affected URLs and the fix
+  intermediate:
+    - Control which findings fail a build with a rules file and understand the exit codes
+    - Add the scan to CI and handle false positives without hiding real problems
+references:
+  - { url: https://www.zaproxy.org/docs/, title: ZAP documentation, publisher: ZAP, isOfficial: true }
+  - { url: https://www.zaproxy.org/docs/docker/baseline-scan/, title: ZAP Baseline Scan, publisher: ZAP, isOfficial: true }
+  - { url: https://www.zaproxy.org/docs/docker/about/, title: ZAP Docker documentation, publisher: ZAP, isOfficial: true }
+  - { url: https://owasp.org/www-project-secure-headers/, title: OWASP Secure Headers Project, publisher: OWASP Foundation, isOfficial: true }
+levels:
+  beginner:
+    what_is:
+      blocks:
+        - type: paragraph
+          text: >-
+            ZAP (Zed Attack Proxy) is a free, open-source web application security scanner. It sits between a client
+            and a web app, records the traffic and looks for security problems. ZAP ships ready-made scan scripts in
+            its Docker images; the baseline scan is the one most teams start with.
+        - type: table
+          headers: [Scan, What it does, Risk to the target]
+          rows:
+            - ['Baseline (zap-baseline.py)', 'Crawls the site for about a minute and only looks at the responses (passive)', 'Low - it sends normal requests only']
+            - ['Full (zap-full-scan.py)', 'Crawls, then actively attacks every input (SQL injection, XSS and more)', 'High - can change or delete data; test environments only']
+            - ['API (zap-api-scan.py)', 'Scans an API from its OpenAPI, SOAP or GraphQL definition', 'Active - test environments only']
+    why_exists:
+      blocks:
+        - type: paragraph
+          text: >-
+            Many security misconfigurations are visible in every response: missing security headers, cookies without
+            the Secure or HttpOnly flags, server version banners, error pages with stack traces. Checking them by hand
+            on every page is tedious. A baseline scan finds them in a few minutes and can run on every deployment to a
+            test environment.
+        - type: callout
+          tone: warning
+          text: >-
+            Scan only applications you own or have written permission to test. Even a passive crawl sends many
+            requests, and active scans are attacks.
+    analogy:
+      blocks:
+        - type: paragraph
+          text: >-
+            A baseline scan is a building inspector walking through every room and noting missing smoke alarms and
+            unlocked windows. A full active scan is someone actually trying to break in through each window. You
+            want the inspector every week and the break-in test on a practice building.
+    simple_explanation:
+      blocks:
+        - type: paragraph
+          text: >-
+            The baseline scan gives every rule one of three outcomes: PASS, WARN or FAIL. By default all findings are
+            WARN, and the script exits 0 when nothing is found, 2 when there are warnings and 1 when something is set
+            to FAIL. The -I option makes it ignore warnings (exit 0), which is handy while you learn what it finds.
+    practical_implementation:
+      blocks:
+        - type: paragraph
+          text: >-
+            Start the practice web shop from the Selenium lessons on port 3421 (PORT=3421 node practice-web.mjs). Make
+            an empty folder for the reports and run the scan from inside it. The container reaches your machine through
+            host.docker.internal (Docker Desktop on Windows and macOS; on Linux add --add-host=host.docker.internal:host-gateway).
+        - type: code
+          language: bash
+          caption: First scan (warnings only, writes an HTML and a JSON report and a rules file)
+          code: |
+            mkdir zap-wrk && cd zap-wrk
+            docker run --rm -v "$(pwd):/zap/wrk:rw" -t zaproxy/zap-stable:2.17.1 \
+              zap-baseline.py -t http://host.docker.internal:3421/login \
+              -g gen.conf -r report.html -J report.json -I
+        - type: code
+          language: text
+          caption: Summary at the end of the real run
+          code: |
+            Total of 21 URLs
+            WARN-NEW: Missing Anti-clickjacking Header [10020] x 13
+            WARN-NEW: X-Content-Type-Options Header Missing [10021] x 14
+            WARN-NEW: Content Security Policy (CSP) Header Not Set [10038] x 16
+            WARN-NEW: Permissions Policy Header Not Set [10063] x 15
+            WARN-NEW: Absence of Anti-CSRF Tokens [10202] x 2
+            WARN-NEW: Cross-Origin-Resource-Policy Header Missing or Invalid [90004] x 24
+            FAIL-NEW: 0  FAIL-INPROG: 0  WARN-NEW: 6  WARN-INPROG: 0  INFO: 0  IGNORE: 0  PASS: 61
+        - type: paragraph
+          text: >-
+            Open report.html in a browser. Each finding shows the rule id in brackets, a risk level, the URLs and
+            evidence, and a solution. Here the practice shop sends no security headers at all - realistic for a small
+            app and easy to fix. The numbers after "x" count affected URLs.
+        - type: table
+          caption: What the findings mean and how developers fix them
+          headers: [Rule, Problem, Fix]
+          rows:
+            - ['10020 Anti-clickjacking', 'Pages can be framed by another site', 'Send Content-Security-Policy frame-ancestors ''self'' (or X-Frame-Options DENY)']
+            - ['10021 X-Content-Type-Options', 'Browser may guess file types', 'Send X-Content-Type-Options nosniff']
+            - ['10038 CSP not set', 'No limit on where scripts can load from', 'Design and send a Content-Security-Policy']
+            - ['10202 Anti-CSRF tokens', 'Forms can be submitted from other sites', 'Add CSRF tokens or SameSite cookies; confirm manually']
+        - type: callout
+          tone: note
+          text: >-
+            Rule 10202 is a good example of a finding to verify, not just accept. ZAP sees a form without a
+            token-like field; whether that is exploitable depends on how the session cookie is set. A tester checks it
+            and records the decision.
+    common_mistakes:
+      blocks:
+        - type: list
+          items:
+            - Running a full (active) scan against production or a shared environment.
+            - Treating "no FAIL" as "secure". The baseline scan does not test access control or business logic.
+            - Failing the build on every warning on day one. Teams then switch the scan off. Start with -I, fix or classify findings, then turn on FAIL rules.
+            - Scanning a login page only. Without authentication ZAP sees just the public pages.
+    exercises_beginner:
+      blocks:
+        - type: exercise
+          prompt: 'Run the baseline scan against the practice web shop. Which finding affects the most URLs, and what HTTP header would fix it?'
+          solution: 'In the run above it was 90004 Cross-Origin-Resource-Policy, on 24 URLs; it is fixed by sending a Cross-Origin-Resource-Policy header (for example same-origin). Your count may differ slightly because the crawler can find a different set of pages.'
+        - type: exercise
+          prompt: 'What exit code does zap-baseline.py return when there are warnings but no failures and you did not pass -I?'
+          solution: '2. Without warnings it returns 0; with any rule set to FAIL triggered it returns 1.'
+    interview_questions:
+      blocks:
+        - type: qa
+          items:
+            - q: What is the difference between passive and active scanning?
+              a: 'Passive scanning only looks at requests and responses that happen anyway (headers, cookies, content). Active scanning sends attack payloads to inputs to find injection and similar bugs; it can change data, so it runs only in test environments with permission.'
+            - q: Where would you run a ZAP baseline scan in the pipeline?
+              a: After deploying to a test or staging environment, on every deployment or nightly. It is quick and low risk. Active scans run less often, for example weekly or before a release.
+    topic_assessment:
+      blocks:
+        - type: qa
+          items:
+            - q: Which ZAP Docker script is safe to run frequently against a shared test environment?
+              a: zap-baseline.py, because it only crawls and scans passively.
+            - q: What does the -I option of zap-baseline.py do?
+              a: It ignores warnings, so the script exits 0 unless a rule set to FAIL is triggered.
+            - q: Name two problems a baseline scan cannot find.
+              a: Broken access control (one user reaching another's data) and business-logic flaws, and anything behind a login it was not given.
+  intermediate:
+    internals:
+      blocks:
+        - type: paragraph
+          text: >-
+            zap-baseline.py starts ZAP in daemon mode inside the container, runs the traditional spider for up to one
+            minute (change with -m), optionally the AJAX spider (-j) for JavaScript-heavy sites, waits for the passive
+            scanner to process every recorded response, then applies your rules file and writes the reports. Because
+            the spider decides which pages it finds, two runs can report slightly different counts.
+        - type: paragraph
+          text: >-
+            The rules file (-c) is tab-separated: rule id, action (IGNORE, INFO, WARN or FAIL) and a name in brackets.
+            The -g option writes a file listing every rule set to WARN, which is the easiest starting point - edit it
+            and commit it next to your tests.
+    practical_implementation:
+      blocks:
+        - type: code
+          language: text
+          caption: zap-rules.conf (columns are separated by a tab)
+          code: |
+            # zap-rules.conf: rule id, action (IGNORE, INFO, WARN, FAIL), name
+            10020	FAIL	(Missing Anti-clickjacking Header)
+            10021	FAIL	(X-Content-Type-Options Header Missing)
+            10038	WARN	(Content Security Policy (CSP) Header Not Set)
+            90004	IGNORE	(Cross-Origin-Resource-Policy Header Missing or Invalid)
+        - type: code
+          language: bash
+          caption: Gated scan - no -I, so the exit code decides the build
+          code: |
+            docker run --rm -v "$(pwd):/zap/wrk:rw" -t zaproxy/zap-stable:2.17.1 \
+              zap-baseline.py -t http://host.docker.internal:3421/login \
+              -c zap-rules.conf -r report.html
+            echo "exit $?"
+        - type: code
+          language: text
+          caption: End of the real gated run
+          code: |
+            IGNORE: Cross-Origin-Embedder-Policy Header Missing or Invalid [90004] x 15
+            WARN-NEW: Content Security Policy (CSP) Header Not Set [10038] x 5
+            ...
+            FAIL-NEW: Missing Anti-clickjacking Header [10020] x 4
+            FAIL-NEW: X-Content-Type-Options Header Missing [10021] x 5
+            FAIL-NEW: 2  FAIL-INPROG: 0  WARN-NEW: 6  WARN-INPROG: 0  INFO: 0  IGNORE: 1  PASS: 59
+            exit 1
+        - type: paragraph
+          text: >-
+            The two FAIL rules made the scan exit 1, which fails a CI job. Notice that this run found fewer URLs
+            and some extra warnings compared with the first run - the crawl is not identical every time, so gate on
+            rules, not on exact counts.
+        - type: code
+          language: yaml
+          caption: .github/workflows/zap-baseline.yml
+          code: |
+            name: zap-baseline
+            on:
+              workflow_dispatch:
+              schedule:
+                - cron: '0 2 * * *'      # nightly, after the test environment is deployed
+            jobs:
+              zap:
+                runs-on: ubuntu-latest
+                steps:
+                  - uses: actions/checkout@v7
+                  - name: Baseline scan
+                    run: |
+                      docker run --rm -v "$PWD:/zap/wrk:rw" -t zaproxy/zap-stable:2.17.1 \
+                        zap-baseline.py -t "${{ vars.STAGING_URL }}" -c zap-rules.conf -r zap-report.html
+                  - name: Keep the report
+                    if: always()
+                    uses: actions/upload-artifact@v7
+                    with:
+                      name: zap-report
+                      path: zap-report.html
+        - type: callout
+          tone: note
+          text: >-
+            The workflow above was not run for this lesson; the docker commands inside it were. On GitHub-hosted
+            Linux runners the mounted folder may need to be writable by the container user (for example chmod a+w
+            on it) before the scan can write its report.
+    scenarios:
+      blocks:
+        - type: paragraph
+          text: >-
+            A team adds the scan with every rule failing. The first night it fails on 14 findings, nobody has time,
+            and the job is disabled a week later. A second attempt starts with -I and the generated rules file, a
+            tester triages each finding with a developer (fix, accept or false positive), and only the fixed rules are
+            set to FAIL. New regressions of those rules now block the deployment.
+        - type: paragraph
+          text: >-
+            A finding is a false positive (for example a token-like value in a URL that is really a public product
+            code). Set that rule to IGNORE in the rules file, or better, use a URL-specific ignore in a ZAP context,
+            and write the reason in the commit message so the decision is reviewable.
+    common_mistakes:
+      blocks:
+        - type: list
+          items:
+            - Ignoring a whole rule because of one false positive, which hides real cases on other pages.
+            - Not saving the HTML report as a CI artifact, so nobody can see why the job failed.
+            - Using the latest image tag in CI, so results change when ZAP updates. Pin the version and update on purpose.
+    exercises_intermediate:
+      blocks:
+        - type: exercise
+          prompt: 'Your scan reports 10021 X-Content-Type-Options on all pages. Developers add the header to HTML pages only. How do you check the fix, and what would you expect the gated scan to report?'
+          solution: 'Re-run the gated scan with 10021 set to FAIL. It will still fail if the header is missing on other responses, such as JSON, JavaScript or error pages - the report lists them. The fix should be applied to all responses, usually in one middleware or web-server setting.'
+        - type: exercise
+          prompt: 'Write the rules file line that makes "Cookie No HttpOnly Flag" (rule 10010) fail the build.'
+          solution: 'A line with three tab-separated columns - 10010, FAIL and (Cookie No HttpOnly Flag) - for example: 10010<TAB>FAIL<TAB>(Cookie No HttpOnly Flag).'
+    interview_questions:
+      blocks:
+        - type: qa
+          items:
+            - q: How do you introduce a security scanner without blocking the team?
+              a: 'Run it in report-only mode first, triage every finding with developers, fix or document them, then fail the build only on rules that are clean today so new regressions are blocked. Tighten over time.'
+            - q: How do you handle false positives in ZAP?
+              a: 'Confirm it manually first. Then ignore it as narrowly as possible (a URL-specific rule in a context, or IGNORE in the rules file if the rule never applies) and record the reason in version control.'

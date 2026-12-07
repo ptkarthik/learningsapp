@@ -1,0 +1,1022 @@
+slug: design-patterns-for-test-frameworks
+title: Design Patterns for Java Test Frameworks
+summary: The patterns behind maintainable Java automation frameworks — Page Object with fluent navigation, Page Factory and why it is legacy, Factory, Singleton with ThreadLocal drivers, Builder for test data, Strategy, and Facade — built and run against the practice web shop.
+baseDifficulty: intermediate
+estMinutes: 60
+technologies: [java, selenium, junit]
+techVersionNote: Selenium 4.54.0 (Selenium Manager), JUnit 6.1.3, Maven Surefire 3.6.1, Java 21 (compiled for Java 17), headless Chrome; practice web shop on port 3413.
+provenance:
+  authorKind: ai
+  model: claude-opus-5-5
+  promptVersion: java-fw-1
+prerequisites:
+  - { slug: selenium-page-object-model, strength: required }
+  - { slug: java-inheritance-interfaces-polymorphism, strength: required }
+  - { slug: junit-fundamentals, strength: recommended }
+  - { slug: selenium-waits, strength: recommended }
+objectives:
+  beginner:
+    - Build page objects that hide locators and return the next page (fluent navigation).
+    - Explain Page Factory and why plain page objects with explicit waits are preferred today.
+    - Recognise which problem each common framework pattern solves.
+  intermediate:
+    - Create browsers with a Factory and keep one per thread with a ThreadLocal holder.
+    - Build readable test data with the Builder pattern and swap behaviour with Strategy.
+    - Hide multi-page workflows behind a Facade without hiding the assertions.
+references:
+  - url: https://www.selenium.dev/documentation/test_practices/encouraged/page_object_models/
+    title: Page object models
+    publisher: Selenium
+    isOfficial: true
+  - url: https://www.selenium.dev/documentation/test_practices/design_strategies/
+    title: Design patterns and development strategies
+    publisher: Selenium
+    isOfficial: true
+  - url: https://martinfowler.com/bliki/PageObject.html
+    title: PageObject
+    publisher: Martin Fowler
+    isOfficial: false
+  - url: https://docs.oracle.com/en/java/javase/21/docs/api/java.base/java/lang/ThreadLocal.html
+    title: ThreadLocal (Java SE 21 API)
+    publisher: Oracle
+    isOfficial: true
+
+levels:
+  beginner:
+    what_is:
+      blocks:
+        - type: paragraph
+          text: >-
+            A **design pattern** is a named, proven solution to a recurring design problem. Test frameworks face the same
+            problems again and again — locators repeated in fifty tests, browsers leaking between parallel threads, test
+            data built with twelve-argument constructors — and the same handful of patterns solve them.
+        - type: table
+          caption: The patterns in this lesson
+          headers: [Pattern, Problem it solves in a test framework]
+          rows:
+            - ['Page Object', 'Locators and page mechanics scattered across tests; one UI change breaks many tests']
+            - ['Fluent interface', 'Tests that read like code instead of like a user journey']
+            - ['Page Factory', 'Boilerplate `findElement` calls (an older answer, now considered legacy)']
+            - ['Factory', 'Creating the right browser (or API client) from configuration in one place']
+            - ['Singleton / ThreadLocal holder', 'One shared driver per thread, reachable from anywhere, safe in parallel runs']
+            - ['Builder', 'Readable test data with sensible defaults, changing only what matters to the test']
+            - ['Strategy', 'Swapping how something is done (log in through the UI or with a session cookie) without changing tests']
+            - ['Facade', 'Long multi-page workflows repeated in many tests as setup']
+    why_exists:
+      blocks:
+        - type: paragraph
+          text: >-
+            Automation code is code: it needs the same care as production code, or it collapses under its own weight.
+            Most "our UI tests are unmaintainable" stories come from the absence of these patterns, not from Selenium.
+            They are also standard SDET interview material — "which design patterns have you used in your framework, and
+            why?" is asked in almost every Java automation interview.
+    analogy:
+      blocks:
+        - type: paragraph
+          text: >-
+            Think of a restaurant. The menu (page object) lets diners order "carbonara" without knowing the recipe
+            (locators). A waiter who walks you from table to dessert menu to bill is a fluent interface. The kitchen's
+            supplier (factory) delivers the right ingredients by name. Each chef has their own knives (ThreadLocal) so
+            nobody grabs someone else's mid-cut. A set menu (facade) bundles courses for regulars, and "pay by card or
+            cash" is a strategy.
+    simple_explanation:
+      blocks:
+        - type: heading
+          text: Page Object with fluent navigation
+        - type: list
+          items:
+            - '**One class per page or component.** It owns the locators and offers methods named after user intentions: `loginAs`, `addToCart`, `checkout`.'
+            - '**Methods return the page you end up on.** `loginAs(...)` returns `SecurePage`; `checkout()` returns `CheckoutPage`. Tests chain calls, and the compiler stops you calling a checkout method on the cart page.'
+            - '**Page objects do not assert.** They return data (`errorMessage()`, `itemNames()`); the test decides what is correct. A page that "checks itself" can never be reused for negative tests.'
+            - '**Waits live in a base class**, so every interaction waits for the element the same way.'
+        - type: heading
+          text: Page Factory — and why it is legacy
+        - type: paragraph
+          text: >-
+            Selenium's support library has `PageFactory.initElements(driver, this)`, which fills fields annotated with
+            `@FindBy` with proxies that find the element when used. It saved typing in 2010. Today most teams avoid it:
+        - type: list
+          items:
+            - 'It works with `WebElement` fields, but modern frameworks need `By` locators to pass to explicit waits (`visibilityOfElementLocated(By)`), so you end up with both styles.'
+            - 'The proxy hides *when* the lookup happens, which makes timing problems and `StaleElementReferenceException` harder to understand; `@CacheLookup` makes stale elements more likely.'
+            - 'Dynamic locators (a product chosen by name) cannot be expressed as annotations.'
+            - 'It is not deprecated, but the Selenium documentation''s page object guidance uses plain `By` locators, and new frameworks rarely start with Page Factory. You still need to read it — many existing suites use it.'
+    practical_implementation:
+      blocks:
+        - type: paragraph
+          text: >-
+            The project below runs against the practice web shop. Start it with `PORT=3413 node practice-web.mjs` (see
+            the Selenium introduction lesson for the file). Selenium Manager downloads the matching ChromeDriver
+            automatically. Framework classes live under `src/test/java`, so Selenium can stay in `test` scope.
+        - type: code
+          language: xml
+          caption: pom.xml
+          code: |
+            <?xml version="1.0" encoding="UTF-8"?>
+            <project xmlns="http://maven.apache.org/POM/4.0.0"
+                     xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+                     xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
+              <modelVersion>4.0.0</modelVersion>
+              <groupId>com.example</groupId>
+              <artifactId>framework-patterns</artifactId>
+              <version>1.0-SNAPSHOT</version>
+
+              <properties>
+                <maven.compiler.release>17</maven.compiler.release>
+                <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
+              </properties>
+
+              <dependencyManagement>
+                <dependencies>
+                  <dependency>
+                    <groupId>org.junit</groupId>
+                    <artifactId>junit-bom</artifactId>
+                    <version>6.1.3</version>
+                    <type>pom</type>
+                    <scope>import</scope>
+                  </dependency>
+                </dependencies>
+              </dependencyManagement>
+
+              <dependencies>
+                <dependency>
+                  <groupId>org.seleniumhq.selenium</groupId>
+                  <artifactId>selenium-java</artifactId>
+                  <version>4.54.0</version>
+                  <scope>test</scope>
+                </dependency>
+                <dependency>
+                  <groupId>org.junit.jupiter</groupId>
+                  <artifactId>junit-jupiter</artifactId>
+                  <scope>test</scope>
+                </dependency>
+              </dependencies>
+
+              <build>
+                <plugins>
+                  <plugin>
+                    <groupId>org.apache.maven.plugins</groupId>
+                    <artifactId>maven-surefire-plugin</artifactId>
+                    <version>3.6.1</version>
+                  </plugin>
+                </plugins>
+              </build>
+            </project>
+        - type: code
+          language: java
+          caption: src/test/java/com/example/patterns/config/Config.java
+          code: |
+            package com.example.patterns.config;
+
+            /** Settings from system properties, e.g. mvn test -Dbrowser=firefox -Dheadless=false */
+            public final class Config {
+
+                private Config() {
+                }
+
+                public static String baseUrl() {
+                    return System.getProperty("base.url", "http://localhost:3413");
+                }
+
+                public static String browser() {
+                    return System.getProperty("browser", "chrome");
+                }
+
+                public static boolean headless() {
+                    return Boolean.parseBoolean(System.getProperty("headless", "true"));
+                }
+            }
+        - type: code
+          language: java
+          caption: src/test/java/com/example/patterns/pages/BasePage.java
+          code: |
+            package com.example.patterns.pages;
+
+            import com.example.patterns.config.Config;
+            import java.time.Duration;
+            import org.openqa.selenium.By;
+            import org.openqa.selenium.WebDriver;
+            import org.openqa.selenium.WebElement;
+            import org.openqa.selenium.support.ui.ExpectedConditions;
+            import org.openqa.selenium.support.ui.WebDriverWait;
+
+            /** Shared mechanics: every interaction waits the same way. */
+            public abstract class BasePage {
+
+                protected final WebDriver driver;
+                protected final WebDriverWait wait;
+
+                protected BasePage(WebDriver driver) {
+                    this.driver = driver;
+                    this.wait = new WebDriverWait(driver, Duration.ofSeconds(5));
+                }
+
+                protected void open(String path) {
+                    driver.get(Config.baseUrl() + path);
+                }
+
+                protected WebElement visible(By locator) {
+                    return wait.until(ExpectedConditions.visibilityOfElementLocated(locator));
+                }
+
+                protected void click(By locator) {
+                    wait.until(ExpectedConditions.elementToBeClickable(locator)).click();
+                }
+
+                protected void type(By locator, String text) {
+                    WebElement field = visible(locator);
+                    field.clear();
+                    field.sendKeys(text);
+                }
+
+                protected String text(By locator) {
+                    return visible(locator).getText();
+                }
+            }
+        - type: code
+          language: java
+          caption: src/test/java/com/example/patterns/pages/LoginPage.java
+          code: |
+            package com.example.patterns.pages;
+
+            import org.openqa.selenium.By;
+            import org.openqa.selenium.WebDriver;
+
+            public class LoginPage extends BasePage {
+
+                private static final By USERNAME = By.id("username");
+                private static final By PASSWORD = By.id("password");
+                private static final By LOG_IN = By.cssSelector("[data-testid='login-button']");
+                private static final By FLASH = By.id("flash");
+
+                public LoginPage(WebDriver driver) {
+                    super(driver);
+                }
+
+                public LoginPage open() {
+                    open("/login");
+                    return this;
+                }
+
+                /** Happy path: returns the page a successful login lands on. */
+                public SecurePage loginAs(String username, String password) {
+                    submit(username, password);
+                    return new SecurePage(driver);
+                }
+
+                /** Negative path: stays on the login page. */
+                public LoginPage loginExpectingError(String username, String password) {
+                    submit(username, password);
+                    return this;
+                }
+
+                public String flashMessage() {
+                    return text(FLASH);
+                }
+
+                private void submit(String username, String password) {
+                    type(USERNAME, username);
+                    type(PASSWORD, password);
+                    click(LOG_IN);
+                }
+            }
+        - type: code
+          language: java
+          caption: src/test/java/com/example/patterns/pages/SecurePage.java
+          code: |
+            package com.example.patterns.pages;
+
+            import org.openqa.selenium.By;
+            import org.openqa.selenium.WebDriver;
+
+            public class SecurePage extends BasePage {
+
+                private static final By FLASH = By.id("flash");
+
+                public SecurePage(WebDriver driver) {
+                    super(driver);
+                }
+
+                public String welcomeMessage() {
+                    return text(FLASH);
+                }
+            }
+        - type: code
+          language: java
+          caption: src/test/java/com/example/patterns/pages/ShopPage.java
+          code: |
+            package com.example.patterns.pages;
+
+            import org.openqa.selenium.By;
+            import org.openqa.selenium.WebDriver;
+            import org.openqa.selenium.WebElement;
+            import org.openqa.selenium.support.ui.ExpectedConditions;
+
+            public class ShopPage extends BasePage {
+
+                private static final By CART_COUNT = By.id("cart-count");
+                private static final By CART_LINK = By.id("cart-link");
+
+                public ShopPage(WebDriver driver) {
+                    super(driver);
+                }
+
+                public ShopPage open() {
+                    open("/shop");
+                    return this;
+                }
+
+                /** A dynamic locator: the product is chosen by its visible name. */
+                public ShopPage addToCart(String productName) {
+                    By product = By.xpath("//li[@data-testid='product'][span[@class='name' and text()='"
+                            + productName + "']]");
+                    WebElement button = visible(product).findElement(By.cssSelector("button.add"));
+                    button.click();
+                    wait.until(ExpectedConditions.textToBePresentInElement(button, "Added"));
+                    return this;   // still on the shop page: the chain continues
+                }
+
+                public int cartCount() {
+                    return Integer.parseInt(text(CART_COUNT));
+                }
+
+                public CartPage openCart() {
+                    click(CART_LINK);
+                    return new CartPage(driver);
+                }
+            }
+        - type: code
+          language: java
+          caption: src/test/java/com/example/patterns/pages/CartPage.java
+          code: |
+            package com.example.patterns.pages;
+
+            import java.util.List;
+            import org.openqa.selenium.By;
+            import org.openqa.selenium.WebDriver;
+            import org.openqa.selenium.WebElement;
+
+            public class CartPage extends BasePage {
+
+                private static final By ITEMS = By.cssSelector("#cart-items .cart-item");
+                private static final By TOTAL = By.id("total");
+                private static final By CHECKOUT = By.id("checkout");
+
+                public CartPage(WebDriver driver) {
+                    super(driver);
+                }
+
+                public List<String> itemNames() {
+                    visible(TOTAL);
+                    return driver.findElements(ITEMS).stream().map(WebElement::getText).toList();
+                }
+
+                public String total() {
+                    return text(TOTAL);
+                }
+
+                public CheckoutPage checkout() {
+                    click(CHECKOUT);
+                    return new CheckoutPage(driver);
+                }
+            }
+        - type: code
+          language: java
+          caption: src/test/java/com/example/patterns/pages/CheckoutPage.java
+          code: |
+            package com.example.patterns.pages;
+
+            import com.example.patterns.data.CheckoutDetails;
+            import org.openqa.selenium.By;
+            import org.openqa.selenium.WebDriver;
+
+            public class CheckoutPage extends BasePage {
+
+                private static final By FIRST_NAME = By.id("first-name");
+                private static final By LAST_NAME = By.id("last-name");
+                private static final By POSTCODE = By.id("postcode");
+                private static final By PLACE_ORDER = By.id("continue");
+                private static final By ERROR = By.id("error");
+
+                public CheckoutPage(WebDriver driver) {
+                    super(driver);
+                }
+
+                public CheckoutPage enter(CheckoutDetails details) {
+                    type(FIRST_NAME, details.firstName());
+                    type(LAST_NAME, details.lastName());
+                    type(POSTCODE, details.postcode());
+                    return this;
+                }
+
+                public OrderCompletePage placeOrder() {
+                    click(PLACE_ORDER);
+                    return new OrderCompletePage(driver);
+                }
+
+                public String placeOrderExpectingError() {
+                    click(PLACE_ORDER);
+                    return text(ERROR);
+                }
+            }
+        - type: code
+          language: java
+          caption: src/test/java/com/example/patterns/pages/OrderCompletePage.java
+          code: |
+            package com.example.patterns.pages;
+
+            import org.openqa.selenium.By;
+            import org.openqa.selenium.WebDriver;
+
+            public class OrderCompletePage extends BasePage {
+
+                private static final By HEADING = By.id("complete");
+
+                public OrderCompletePage(WebDriver driver) {
+                    super(driver);
+                }
+
+                public String heading() {
+                    return text(HEADING);
+                }
+            }
+        - type: code
+          language: java
+          caption: src/test/java/com/example/patterns/pages/LegacyLoginPage.java
+          code: |
+            package com.example.patterns.pages;
+
+            import org.openqa.selenium.WebDriver;
+            import org.openqa.selenium.WebElement;
+            import org.openqa.selenium.support.FindBy;
+            import org.openqa.selenium.support.PageFactory;
+
+            /** The same login page in the older Page Factory style, for comparison. */
+            public class LegacyLoginPage {
+
+                @FindBy(id = "username")
+                private WebElement username;
+
+                @FindBy(id = "password")
+                private WebElement password;
+
+                @FindBy(css = "[data-testid='login-button']")
+                private WebElement logIn;
+
+                public LegacyLoginPage(WebDriver driver) {
+                    PageFactory.initElements(driver, this);   // fills the fields with lazy proxies
+                }
+
+                public void loginAs(String user, String pass) {
+                    username.sendKeys(user);   // the element is looked up here, at first use
+                    password.sendKeys(pass);
+                    logIn.click();
+                }
+            }
+        - type: code
+          language: java
+          caption: src/test/java/com/example/patterns/PageObjectTest.java
+          code: |
+            package com.example.patterns;
+
+            import static org.junit.jupiter.api.Assertions.assertEquals;
+            import static org.junit.jupiter.api.Assertions.assertTrue;
+
+            import com.example.patterns.config.Config;
+            import com.example.patterns.driver.DriverManager;
+            import com.example.patterns.pages.CartPage;
+            import com.example.patterns.pages.LegacyLoginPage;
+            import com.example.patterns.pages.LoginPage;
+            import com.example.patterns.pages.ShopPage;
+            import java.time.Duration;
+            import java.util.List;
+            import org.junit.jupiter.api.Test;
+            import org.openqa.selenium.support.ui.ExpectedConditions;
+            import org.openqa.selenium.support.ui.WebDriverWait;
+
+            class PageObjectTest extends BaseUiTest {
+
+                @Test
+                void validUserSeesWelcome() {
+                    String welcome = new LoginPage(DriverManager.driver())
+                            .open()
+                            .loginAs("alice", "alice-pass")
+                            .welcomeMessage();
+
+                    assertEquals("Welcome, alice!", welcome);
+                }
+
+                @Test
+                void wrongPasswordShowsError() {
+                    String error = new LoginPage(DriverManager.driver())
+                            .open()
+                            .loginExpectingError("alice", "wrong")
+                            .flashMessage();
+
+                    assertEquals("Invalid username or password", error);
+                }
+
+                @Test
+                void cartShowsAddedProducts() {
+                    ShopPage shop = new ShopPage(DriverManager.driver())
+                            .open()
+                            .addToCart("Testing Mug")
+                            .addToCart("Automation Sticker Pack");
+                    assertEquals(2, shop.cartCount());
+
+                    CartPage cart = shop.openCart();
+                    assertEquals(List.of("Testing Mug", "Automation Sticker Pack"), cart.itemNames());
+                    assertEquals("£17.49", cart.total());
+                }
+
+                @Test
+                void pageFactoryStyleStillWorks() {
+                    DriverManager.driver().get(Config.baseUrl() + "/login");
+                    new LegacyLoginPage(DriverManager.driver()).loginAs("bob", "bob-pass");
+
+                    // LegacyLoginPage has no waits, so the test has to wait for the navigation itself.
+                    new WebDriverWait(DriverManager.driver(), Duration.ofSeconds(5))
+                            .until(ExpectedConditions.urlContains("/secure"));
+                    assertTrue(DriverManager.driver().getCurrentUrl().endsWith("/secure"));
+                }
+            }
+        - type: callout
+          tone: warning
+          text: >-
+            The first run of `pageFactoryStyleStillWorks` **failed**: it checked the URL straight after the click and
+            the browser had not navigated yet ("expected: <true> but was: <false>"). The Page Factory page has no waits,
+            so the test had to add one. The page objects built on `BasePage` never needed that — their waits are built
+            in. This is the practical reason plain page objects with `By` locators replaced Page Factory.
+    common_mistakes:
+      blocks:
+        - type: list
+          items:
+            - '**Assertions inside page objects.** `loginPage.verifyLoginFailed()` hides the expected value and cannot be reused; return data and assert in the test.'
+            - '**Exposing `WebElement`s or locators publicly.** Tests start calling `.click()` on them and the page object stops protecting you from UI changes.'
+            - '**One giant `BasePage` with 80 helpers.** Keep it to mechanics (waits, typing, clicking); put shared components (header, menu) in their own component classes.'
+            - '**Methods that return `void` everywhere.** Return the page you land on, or `this` — that is what makes flows readable and compile-checked.'
+            - '**`Thread.sleep` in page objects.** Wait for a condition instead (see the waits lesson).'
+    exercises_beginner:
+      blocks:
+        - type: exercise
+          prompt: Add `CartPage.itemCount()` and write a test that adds all three products and checks the count and the total (£37.49).
+          solution: |
+            ```java
+            // CartPage
+            public int itemCount() {
+                return itemNames().size();
+            }
+
+            // test
+            @Test
+            void allThreeProducts() {
+                CartPage cart = new ShopPage(DriverManager.driver()).open()
+                        .addToCart("Testing Mug")
+                        .addToCart("Bug Hunter T-Shirt")
+                        .addToCart("Automation Sticker Pack")
+                        .openCart();
+                assertEquals(3, cart.itemCount());
+                assertEquals("£37.49", cart.total());
+            }
+            ```
+        - type: exercise
+          prompt: Convert `SecurePage` to the Page Factory style. What changes, and what would you lose?
+          solution: 'Declare `@FindBy(id = "flash") private WebElement flash;` and call `PageFactory.initElements(driver, this)` in the constructor; `welcomeMessage()` returns `flash.getText()`. You lose the explicit `visibilityOfElementLocated` wait from `BasePage.text(By)`, because the field is a `WebElement` proxy, not a `By` locator.'
+    interview_questions:
+      blocks:
+        - type: qa
+          items:
+            - q: What is the Page Object Model and what are its rules?
+              a: >-
+                A design pattern where each page or component is a class that owns its locators and exposes user-level
+                operations. Methods return the next page object or data, never assert, and hide waits and locators, so a
+                UI change is fixed in one place. Tests read as user journeys.
+            - q: Why do many teams avoid Page Factory now?
+              a: >-
+                Its `@FindBy` proxies are `WebElement`s, while explicit waits work best with `By` locators; the lazy
+                lookups hide timing problems and stale elements; dynamic locators cannot be annotated. Plain page objects
+                with `By` constants and a base class of waits are simpler and more predictable.
+    topic_assessment:
+      blocks:
+        - type: qa
+          items:
+            - q: What should `LoginPage.loginAs` return after a successful login?
+              a: The page object of the page the user lands on — here `SecurePage`.
+            - q: Where should waits live in a page-object framework?
+              a: In shared helpers (a base page or component class) used by every interaction, not scattered through tests.
+  intermediate:
+    internals:
+      blocks:
+        - type: heading
+          text: Factory, Singleton and ThreadLocal
+        - type: paragraph
+          text: >-
+            A **Factory** centralises object creation: `DriverFactory.create("firefox", true)` returns a configured
+            browser, and adding Edge or a remote Grid driver changes one class. A classic **Singleton** ("one driver for
+            the whole run") breaks as soon as tests run in parallel — two threads would drive the same browser. The fix
+            keeps the "reachable from anywhere" convenience but stores one instance **per thread** in a `ThreadLocal`.
+            Each thread that calls `DriverManager.driver()` gets its own browser; `remove()` after `quit()` prevents
+            thread pools from reusing a dead driver.
+        - type: heading
+          text: Builder, Strategy and Facade
+        - type: list
+          items:
+            - '**Builder** — `CheckoutDetails.aCustomer().withPostcode("").build()` creates valid data by default and states only what the test cares about. Test-data builders are among the most valuable patterns in any framework.'
+            - '**Strategy** — an interface with interchangeable implementations. `LoginStrategy` has `UiLogin` (types into the form; use it in the few tests about login) and `CookieLogin` (logs in over HTTP and sets the session cookie; use it as fast setup for every other test).'
+            - '**Facade** — one simple method over a complex subsystem. `ShopFacade.buy(...)` drives shop, cart and checkout pages. Facades are for **setup**; tests about checkout itself should use the page objects so they can assert at each step.'
+    practical_implementation:
+      blocks:
+        - type: code
+          language: java
+          caption: src/test/java/com/example/patterns/driver/DriverFactory.java
+          code: |
+            package com.example.patterns.driver;
+
+            import org.openqa.selenium.WebDriver;
+            import org.openqa.selenium.chrome.ChromeDriver;
+            import org.openqa.selenium.chrome.ChromeOptions;
+            import org.openqa.selenium.edge.EdgeDriver;
+            import org.openqa.selenium.edge.EdgeOptions;
+            import org.openqa.selenium.firefox.FirefoxDriver;
+            import org.openqa.selenium.firefox.FirefoxOptions;
+
+            /** Factory: the only place that knows how to build each browser. */
+            public final class DriverFactory {
+
+                private DriverFactory() {
+                }
+
+                public static WebDriver create(String browser, boolean headless) {
+                    return switch (browser.toLowerCase()) {
+                        case "chrome" -> {
+                            ChromeOptions options = new ChromeOptions();
+                            if (headless) options.addArguments("--headless=new");
+                            options.addArguments("--window-size=1280,900");
+                            yield new ChromeDriver(options);
+                        }
+                        case "firefox" -> {
+                            FirefoxOptions options = new FirefoxOptions();
+                            if (headless) options.addArguments("-headless");
+                            yield new FirefoxDriver(options);
+                        }
+                        case "edge" -> {
+                            EdgeOptions options = new EdgeOptions();
+                            if (headless) options.addArguments("--headless=new");
+                            yield new EdgeDriver(options);
+                        }
+                        default -> throw new IllegalArgumentException("Unsupported browser: " + browser);
+                    };
+                }
+            }
+        - type: code
+          language: java
+          caption: src/test/java/com/example/patterns/driver/DriverManager.java
+          code: |
+            package com.example.patterns.driver;
+
+            import com.example.patterns.config.Config;
+            import org.openqa.selenium.WebDriver;
+
+            /** One driver per thread: a "singleton per thread" that is safe for parallel tests. */
+            public final class DriverManager {
+
+                private static final ThreadLocal<WebDriver> DRIVER = new ThreadLocal<>();
+
+                private DriverManager() {
+                }
+
+                public static void start() {
+                    DRIVER.set(DriverFactory.create(Config.browser(), Config.headless()));
+                }
+
+                public static WebDriver driver() {
+                    WebDriver driver = DRIVER.get();
+                    if (driver == null) {
+                        throw new IllegalStateException("No browser for this thread - call DriverManager.start() first");
+                    }
+                    return driver;
+                }
+
+                public static void quit() {
+                    WebDriver driver = DRIVER.get();
+                    if (driver != null) {
+                        driver.quit();
+                        DRIVER.remove();   // never leave a dead driver for the next test on this thread
+                    }
+                }
+            }
+        - type: code
+          language: java
+          caption: src/test/java/com/example/patterns/BaseUiTest.java
+          code: |
+            package com.example.patterns;
+
+            import com.example.patterns.driver.DriverManager;
+            import org.junit.jupiter.api.AfterEach;
+            import org.junit.jupiter.api.BeforeEach;
+
+            abstract class BaseUiTest {
+
+                @BeforeEach
+                void startBrowser() {
+                    DriverManager.start();
+                }
+
+                @AfterEach
+                void quitBrowser() {
+                    DriverManager.quit();
+                }
+            }
+        - type: code
+          language: java
+          caption: src/test/java/com/example/patterns/data/CheckoutDetails.java
+          code: |
+            package com.example.patterns.data;
+
+            /** Builder: valid defaults, override only what the test is about. */
+            public record CheckoutDetails(String firstName, String lastName, String postcode) {
+
+                public static Builder aCustomer() {
+                    return new Builder();
+                }
+
+                public static final class Builder {
+                    private String firstName = "Alice";
+                    private String lastName = "Tester";
+                    private String postcode = "AB1 2CD";
+
+                    public Builder withFirstName(String firstName) {
+                        this.firstName = firstName;
+                        return this;
+                    }
+
+                    public Builder withLastName(String lastName) {
+                        this.lastName = lastName;
+                        return this;
+                    }
+
+                    public Builder withPostcode(String postcode) {
+                        this.postcode = postcode;
+                        return this;
+                    }
+
+                    public CheckoutDetails build() {
+                        return new CheckoutDetails(firstName, lastName, postcode);
+                    }
+                }
+            }
+        - type: code
+          language: java
+          caption: src/test/java/com/example/patterns/login/LoginStrategy.java
+          code: |
+            package com.example.patterns.login;
+
+            import com.example.patterns.pages.SecurePage;
+            import org.openqa.selenium.WebDriver;
+
+            /** Strategy: different ways to reach the same state. */
+            public interface LoginStrategy {
+
+                SecurePage login(WebDriver driver, String username, String password);
+            }
+        - type: code
+          language: java
+          caption: src/test/java/com/example/patterns/login/UiLogin.java
+          code: |
+            package com.example.patterns.login;
+
+            import com.example.patterns.pages.LoginPage;
+            import com.example.patterns.pages.SecurePage;
+            import org.openqa.selenium.WebDriver;
+
+            public class UiLogin implements LoginStrategy {
+
+                @Override
+                public SecurePage login(WebDriver driver, String username, String password) {
+                    return new LoginPage(driver).open().loginAs(username, password);
+                }
+
+                @Override
+                public String toString() {
+                    return "UI login";
+                }
+            }
+        - type: code
+          language: java
+          caption: src/test/java/com/example/patterns/login/CookieLogin.java
+          code: |
+            package com.example.patterns.login;
+
+            import com.example.patterns.config.Config;
+            import com.example.patterns.pages.SecurePage;
+            import java.net.URI;
+            import java.net.URLEncoder;
+            import java.net.http.HttpClient;
+            import java.net.http.HttpRequest;
+            import java.net.http.HttpResponse;
+            import java.nio.charset.StandardCharsets;
+            import org.openqa.selenium.Cookie;
+            import org.openqa.selenium.WebDriver;
+
+            /** Logs in over HTTP and hands the session cookie to the browser: much faster than the form. */
+            public class CookieLogin implements LoginStrategy {
+
+                private final HttpClient http = HttpClient.newHttpClient();   // does not follow redirects
+
+                @Override
+                public SecurePage login(WebDriver driver, String username, String password) {
+                    String form = "username=" + URLEncoder.encode(username, StandardCharsets.UTF_8)
+                            + "&password=" + URLEncoder.encode(password, StandardCharsets.UTF_8);
+                    HttpRequest request = HttpRequest.newBuilder(URI.create(Config.baseUrl() + "/login"))
+                            .header("Content-Type", "application/x-www-form-urlencoded")
+                            .POST(HttpRequest.BodyPublishers.ofString(form))
+                            .build();
+                    try {
+                        HttpResponse<Void> response = http.send(request, HttpResponse.BodyHandlers.discarding());
+                        String sessionId = response.headers().firstValue("Set-Cookie")
+                                .map(header -> header.split(";")[0].split("=", 2)[1])
+                                .orElseThrow(() -> new IllegalStateException("login failed for " + username));
+
+                        driver.get(Config.baseUrl() + "/login");   // cookies can only be set for the open domain
+                        driver.manage().addCookie(new Cookie("session", sessionId));
+                        driver.get(Config.baseUrl() + "/secure");
+                        return new SecurePage(driver);
+                    } catch (java.io.IOException e) {
+                        throw new IllegalStateException(e);
+                    } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                        throw new IllegalStateException(e);
+                    }
+                }
+
+                @Override
+                public String toString() {
+                    return "cookie login";
+                }
+            }
+        - type: code
+          language: java
+          caption: src/test/java/com/example/patterns/facade/ShopFacade.java
+          code: |
+            package com.example.patterns.facade;
+
+            import com.example.patterns.data.CheckoutDetails;
+            import com.example.patterns.pages.OrderCompletePage;
+            import com.example.patterns.pages.ShopPage;
+            import java.util.List;
+            import org.openqa.selenium.WebDriver;
+
+            /** Facade: one call for a workflow that many tests need as setup. */
+            public class ShopFacade {
+
+                private final WebDriver driver;
+
+                public ShopFacade(WebDriver driver) {
+                    this.driver = driver;
+                }
+
+                public OrderCompletePage buy(List<String> products, CheckoutDetails details) {
+                    ShopPage shop = new ShopPage(driver).open();
+                    products.forEach(shop::addToCart);
+                    return shop.openCart().checkout().enter(details).placeOrder();
+                }
+            }
+        - type: code
+          language: java
+          caption: src/test/java/com/example/patterns/PatternsTest.java
+          code: |
+            package com.example.patterns;
+
+            import static org.junit.jupiter.api.Assertions.assertEquals;
+
+            import com.example.patterns.data.CheckoutDetails;
+            import com.example.patterns.driver.DriverManager;
+            import com.example.patterns.facade.ShopFacade;
+            import com.example.patterns.login.CookieLogin;
+            import com.example.patterns.login.LoginStrategy;
+            import com.example.patterns.login.UiLogin;
+            import com.example.patterns.pages.ShopPage;
+            import java.util.List;
+            import java.util.stream.Stream;
+            import org.junit.jupiter.api.Test;
+            import org.junit.jupiter.params.ParameterizedTest;
+            import org.junit.jupiter.params.provider.MethodSource;
+
+            class PatternsTest extends BaseUiTest {
+
+                static Stream<LoginStrategy> loginStrategies() {
+                    return Stream.of(new UiLogin(), new CookieLogin());
+                }
+
+                @ParameterizedTest(name = "{0}")
+                @MethodSource("loginStrategies")
+                void everyLoginStrategyReachesTheSecureArea(LoginStrategy strategy) {
+                    String welcome = strategy.login(DriverManager.driver(), "bob", "bob-pass").welcomeMessage();
+                    assertEquals("Welcome, bob!", welcome);
+                }
+
+                @Test
+                void facadeBuysProducts() {
+                    String heading = new ShopFacade(DriverManager.driver())
+                            .buy(List.of("Bug Hunter T-Shirt"), CheckoutDetails.aCustomer().build())
+                            .heading();
+
+                    assertEquals("Thank you for your order!", heading);
+                }
+
+                @Test
+                void builderChangesOnlyWhatMatters() {
+                    String error = new ShopPage(DriverManager.driver()).open()
+                            .addToCart("Testing Mug")
+                            .openCart()
+                            .checkout()
+                            .enter(CheckoutDetails.aCustomer().withPostcode("").build())
+                            .placeOrderExpectingError();
+
+                    assertEquals("Postcode is required", error);
+                }
+            }
+        - type: code
+          language: text
+          caption: Output of mvn test (summary)
+          code: |
+            [INFO] Running com.example.patterns.PageObjectTest
+            [INFO] Tests run: 4, Failures: 0, Errors: 0, Skipped: 0
+            [INFO] Running com.example.patterns.PatternsTest
+            [INFO] Tests run: 4, Failures: 0, Errors: 0, Skipped: 0
+            [INFO] Tests run: 8, Failures: 0, Errors: 0, Skipped: 0
+    scenarios:
+      blocks:
+        - type: paragraph
+          text: >-
+            **Setup that takes longer than the test.** A suite of 200 shop tests each logged in through the form,
+            costing several seconds per test. Introducing `CookieLogin` as the default setup strategy and keeping
+            `UiLogin` for the handful of login tests cut the run time noticeably, without changing any test body — only
+            the strategy passed in.
+        - type: paragraph
+          text: >-
+            **A static driver meets parallel runs.** An inherited framework kept `public static WebDriver driver` in a
+            base class. With parallel execution switched on, screenshots showed one browser receiving keystrokes from two
+            tests. Replacing the static field with `DriverManager` (ThreadLocal) and calling `DriverManager.quit()` in
+            `@AfterEach` fixed it; the end-to-end framework lesson runs the same design in parallel with TestNG.
+    common_mistakes:
+      blocks:
+        - type: list
+          items:
+            - '**Forgetting `ThreadLocal.remove()`.** Thread pools reuse threads; the next test on that thread gets a quit driver and fails with "Session ID is null".'
+            - '**Facades that assert or hide failures.** A facade that swallows exceptions turns a checkout bug into a confusing failure in an unrelated test.'
+            - '**Builders without defaults.** If every test must set every field, the builder adds nothing; defaults must produce valid data.'
+            - '**Pattern overload.** An abstract factory of strategies for a suite with one browser and one login is over-engineering. Introduce a pattern when the duplication or variation is real.'
+    exercises_intermediate:
+      blocks:
+        - type: exercise
+          prompt: Add a `remote` case to `DriverFactory` that connects to a Selenium Grid at the URL in the system property `grid.url`, using Chrome options.
+          solution: |
+            ```java
+            case "remote" -> {
+                ChromeOptions options = new ChromeOptions();
+                if (headless) options.addArguments("--headless=new");
+                try {
+                    yield new RemoteWebDriver(
+                            URI.create(System.getProperty("grid.url", "http://localhost:4444")).toURL(), options);
+                } catch (MalformedURLException e) {
+                    throw new IllegalArgumentException(e);
+                }
+            }
+            ```
+            (Import `org.openqa.selenium.remote.RemoteWebDriver`, `java.net.URI` and `java.net.MalformedURLException`.)
+        - type: exercise
+          prompt: Write a test that uses the facade for setup but checks a different behaviour — after an order, the cart count on the shop page is 0.
+          solution: |
+            ```java
+            @Test
+            void cartIsEmptyAfterAnOrder() {
+                new ShopFacade(DriverManager.driver()).buy(List.of("Testing Mug"), CheckoutDetails.aCustomer().build());
+
+                assertEquals(0, new ShopPage(DriverManager.driver()).open().cartCount());
+            }
+            ```
+            The facade is setup; the assertion is about something else. That is the intended use.
+        - type: exercise
+          prompt: Why does `CookieLogin` open `/login` before adding the cookie?
+          solution: 'WebDriver can only add a cookie for the domain of the page that is currently open. A new browser starts on `about:blank` (or `data:`), so adding the cookie there fails; opening any page of the site first sets the domain.'
+    interview_questions:
+      blocks:
+        - type: qa
+          items:
+            - q: Which design patterns have you used in your automation framework?
+              a: >-
+                Page Object with fluent navigation for UI; a Factory that builds browsers from configuration; a ThreadLocal
+                driver holder instead of a static singleton so tests can run in parallel; Builders for test data with
+                valid defaults; Strategy for interchangeable behaviour such as UI vs cookie or API login; and Facades for
+                multi-step setup. Each solves a concrete problem — duplication, parallel safety or readability.
+            - q: Why ThreadLocal for WebDriver?
+              a: >-
+                A static driver is shared by every thread, so parallel tests would control the same browser. A
+                `ThreadLocal<WebDriver>` gives each thread its own instance while keeping one access point. Always
+                `quit()` and `remove()` after each test, because thread pools reuse threads.
+            - q: What is the difference between a page object and a facade?
+              a: >-
+                A page object models one page or component and exposes its operations. A facade sits above several page
+                objects (or API clients) and offers one operation for a whole workflow, mainly as test setup. Tests about
+                the workflow itself use the page objects directly.

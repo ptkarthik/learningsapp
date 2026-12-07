@@ -1,0 +1,551 @@
+slug: sql-joins-and-aggregation
+title: SQL Joins and Aggregation for Testers
+summary: Combine tables with inner, left, right and full joins, summarise data with GROUP BY, HAVING, COUNT, SUM and AVG, and use both to find the duplicates and orphan rows that hide real bugs.
+baseDifficulty: beginner
+estMinutes: 50
+technologies: [sql]
+techVersionNote: All queries were run on PostgreSQL 18.7 (Docker image postgres:18) with psql.
+provenance:
+  authorKind: ai
+  model: claude-opus-5-5
+  promptVersion: batch10-1
+prerequisites:
+  - { slug: sql-for-testers-basics, strength: required }
+objectives:
+  beginner:
+    - Join two or more tables with INNER JOIN and LEFT JOIN on matching keys.
+    - Count, sum and average rows with aggregate functions.
+    - Group rows with GROUP BY and filter groups with HAVING.
+    - Find duplicate rows and orphan rows with joins and grouping.
+  intermediate:
+    - Explain RIGHT and FULL joins and choose the join that answers a reconciliation question.
+    - Avoid the LEFT JOIN + WHERE trap and the COUNT(*) trap on outer joins.
+    - Explain why joining before aggregating can multiply totals.
+references:
+  - url: https://www.postgresql.org/docs/18/tutorial-join.html
+    title: Joins Between Tables (tutorial)
+    publisher: PostgreSQL documentation
+    isOfficial: true
+  - url: https://www.postgresql.org/docs/18/queries-table-expressions.html
+    title: Table Expressions (FROM, WHERE, GROUP BY, HAVING)
+    publisher: PostgreSQL documentation
+    isOfficial: true
+  - url: https://www.postgresql.org/docs/18/functions-aggregate.html
+    title: Aggregate Functions
+    publisher: PostgreSQL documentation
+    isOfficial: true
+  - url: https://www.postgresql.org/docs/18/tutorial-agg.html
+    title: Aggregate Functions (tutorial)
+    publisher: PostgreSQL documentation
+    isOfficial: true
+
+levels:
+  beginner:
+    what_is:
+      blocks:
+        - type: paragraph
+          text: >-
+            Real data is split over several tables: a customer row, their order rows, the item rows of each order.
+            A **join** puts related rows side by side by matching a key — for example `orders.customer_id =
+            customers.id`. **Aggregation** turns many rows into one number per group: how many orders per status,
+            the total of each order, the average price.
+        - type: table
+          headers: [Join, Keeps]
+          rows:
+            - ['INNER JOIN (or just JOIN)', 'Only rows that have a match on both sides']
+            - ['LEFT JOIN', 'Every row of the left table; NULLs where the right side has no match']
+            - ['RIGHT JOIN', 'Every row of the right table; NULLs where the left side has no match']
+            - ['FULL JOIN', 'Every row of both tables, matched where possible']
+    why_exists:
+      blocks:
+        - type: paragraph
+          text: >-
+            Many of the bugs a tester can find in a database are relationships that went wrong: an order with no
+            items, a payment for an order that does not exist, the same payment recorded twice, a report total that
+            does not match the sum of its lines. Joins and GROUP BY are the tools that make these problems visible in
+            one query instead of hours of clicking.
+    analogy:
+      blocks:
+        - type: paragraph
+          text: >-
+            Imagine two printed lists: the guest list for a wedding and the list of people who actually came. An inner
+            join is "guests who were invited **and** came". A left join from the guest list is "every invited guest,
+            with a tick if they came" — the guests without a tick are the no-shows. A full join also shows the people
+            who came without an invitation. Aggregation is counting the ticks per table number.
+    simple_explanation:
+      blocks:
+        - type: paragraph
+          text: >-
+            All examples use the shop database from `sql-for-testers-basics` (load `shop-setup.sql` from that lesson
+            first). Its tables: `customers`, `products`, `orders` (each belongs to a customer), `order_items` (each
+            belongs to an order and a product) and `payments` (imported from a payment provider, with no foreign key).
+        - type: code
+          language: sql
+          caption: INNER JOIN — orders with their customer's name
+          code: |
+            SELECT o.id AS order_id, c.full_name, o.status
+            FROM orders o
+            JOIN customers c ON c.id = o.customer_id
+            ORDER BY o.id;
+            --  order_id | full_name  |  status
+            -- ----------+------------+-----------
+            --         1 | Asha Rao   | PAID
+            --         2 | Asha Rao   | SHIPPED
+            --         3 | Ben Carter | NEW
+            --         4 | Chen Li    | CANCELLED
+            --         5 | Chen Li    | PAID
+            --         6 | Dana Novak | NEW
+            -- (6 rows)
+        - type: paragraph
+          text: >-
+            `o` and `c` are **aliases** — short names for the tables so you can write `o.id` instead of `orders.id`.
+            Eli Haddad has no orders, so the inner join leaves him out. A LEFT JOIN keeps him:
+        - type: code
+          language: sql
+          caption: LEFT JOIN — every customer, with or without orders
+          code: |
+            SELECT c.full_name, o.id AS order_id
+            FROM customers c
+            LEFT JOIN orders o ON o.customer_id = c.id
+            ORDER BY c.full_name, o.id;
+            --  full_name  | order_id
+            -- ------------+----------
+            --  Asha Rao   |        1
+            --  Asha Rao   |        2
+            --  Ben Carter |        3
+            --  Chen Li    |        4
+            --  Chen Li    |        5
+            --  Dana Novak |        6
+            --  Eli Haddad |   (null)
+            -- (7 rows)
+    practical_implementation:
+      blocks:
+        - type: heading
+          text: Joining three tables
+        - type: code
+          language: sql
+          caption: The lines of order 1 with product names and line totals
+          code: |
+            SELECT o.id, p.name, oi.quantity, oi.unit_price, oi.quantity * oi.unit_price AS line_total
+            FROM orders o
+            JOIN order_items oi ON oi.order_id = o.id
+            JOIN products p ON p.id = oi.product_id
+            WHERE o.id = 1;
+            --  id |       name       | quantity | unit_price | line_total
+            -- ----+------------------+----------+------------+------------
+            --   1 | Clean Test Code  |        1 |      29.99 |      29.99
+            --   1 | Gel Pen (3 pack) |        2 |       4.25 |       8.50
+            -- (2 rows)
+        - type: heading
+          text: Aggregate functions
+        - type: paragraph
+          text: >-
+            `count(*)` counts rows; `count(column)` counts only non-NULL values; `count(DISTINCT column)` counts
+            different values. `sum`, `avg`, `min` and `max` ignore NULLs.
+        - type: code
+          language: sql
+          caption: Counting with and without NULLs
+          code: |
+            SELECT count(*) AS all_rows, count(phone) AS with_phone, count(DISTINCT country) AS countries
+            FROM customers;
+            --  all_rows | with_phone | countries
+            -- ----------+------------+-----------
+            --         5 |          3 |         4
+            -- (1 row)
+
+            SELECT round(avg(price), 2) AS avg_price, min(price), max(price), sum(stock) AS units_in_stock
+            FROM products;
+            --  avg_price | min  |  max  | units_in_stock
+            -- -----------+------+-------+----------------
+            --      13.70 | 4.25 | 29.99 |            262
+            -- (1 row)
+        - type: heading
+          text: GROUP BY — one result row per group
+        - type: code
+          language: sql
+          caption: Orders per status and the total of each order
+          code: |
+            SELECT status, count(*) AS orders FROM orders GROUP BY status ORDER BY status;
+            --   status   | orders
+            -- -----------+--------
+            --  CANCELLED |      1
+            --  NEW       |      2
+            --  PAID      |      2
+            --  SHIPPED   |      1
+            -- (4 rows)
+
+            SELECT order_id, sum(quantity * unit_price) AS order_total, count(*) AS lines
+            FROM order_items GROUP BY order_id ORDER BY order_id;
+            --  order_id | order_total | lines
+            -- ----------+-------------+-------
+            --         1 |       38.49 |     2
+            --         2 |       19.50 |     1
+            --         3 |       50.24 |     2
+            --         4 |       16.00 |     1
+            --         5 |       43.25 |     2
+            -- (5 rows)
+        - type: callout
+          tone: note
+          text: >-
+            Order 6 is missing from the totals — it has no items, so it has no rows in `order_items` to group.
+            Every column in the SELECT list must either be inside an aggregate or listed in GROUP BY.
+        - type: heading
+          text: HAVING — filter groups (WHERE filters rows)
+        - type: code
+          language: sql
+          caption: Customers with at least two orders
+          code: |
+            SELECT c.full_name, count(o.id) AS orders
+            FROM customers c LEFT JOIN orders o ON o.customer_id = c.id
+            GROUP BY c.id, c.full_name
+            HAVING count(o.id) >= 2
+            ORDER BY c.full_name;
+            --  full_name | orders
+            -- -----------+--------
+            --  Asha Rao  |      2
+            --  Chen Li   |      2
+            -- (2 rows)
+        - type: paragraph
+          text: >-
+            WHERE runs before grouping and works on single rows; HAVING runs after grouping and can use aggregates.
+            This query joins, groups and filters in one go — revenue per country, ignoring cancelled orders:
+        - type: code
+          language: sql
+          caption: Revenue per country without cancelled orders
+          code: |
+            SELECT c.country, count(DISTINCT o.id) AS orders, sum(oi.quantity * oi.unit_price) AS revenue
+            FROM customers c
+            JOIN orders o ON o.customer_id = c.id AND o.status <> 'CANCELLED'
+            JOIN order_items oi ON oi.order_id = o.id
+            GROUP BY c.country
+            ORDER BY revenue DESC;
+            --  country | orders | revenue
+            -- ---------+--------+---------
+            --  IN      |      2 |   57.99
+            --  GB      |      1 |   50.24
+            --  SG      |      1 |   43.25
+            -- (3 rows)
+        - type: heading
+          text: Finding duplicates
+        - type: paragraph
+          text: >-
+            Group by the columns that should be unique together and keep groups with more than one row. The payments
+            table has no unique rule, and the provider sent one charge twice:
+        - type: code
+          language: sql
+          caption: The same payment recorded twice
+          code: |
+            SELECT order_id, amount, count(*) AS times_charged
+            FROM payments
+            GROUP BY order_id, amount
+            HAVING count(*) > 1;
+            --  order_id | amount | times_charged
+            -- ----------+--------+---------------
+            --         5 |  43.25 |             2
+            -- (1 row)
+        - type: paragraph
+          text: >-
+            Duplicates often differ only in case or spaces. Group by a normalised value to catch them. After a second
+            Ben registers as `Ben@Example.com` (the UNIQUE rule accepts it because the text differs):
+        - type: code
+          language: sql
+          caption: Case-insensitive duplicate emails
+          code: |
+            INSERT INTO customers (email, full_name, country) VALUES ('Ben@Example.com', 'Ben Carter', 'GB');
+            -- INSERT 0 1
+            SELECT lower(email) AS email, count(*) FROM customers GROUP BY lower(email) HAVING count(*) > 1;
+            --       email      | count
+            -- -----------------+-------
+            --  ben@example.com |     2
+            -- (1 row)
+        - type: heading
+          text: Finding orphans
+        - type: paragraph
+          text: >-
+            An **orphan** is a row whose parent is missing (a payment for order 99), or a parent that is missing
+            required children (an order with no items). LEFT JOIN … WHERE right side IS NULL finds rows **without**
+            a match; `NOT EXISTS` says the same thing and is often clearer.
+        - type: code
+          language: sql
+          caption: Customers without orders, orders without items, payments without orders
+          code: |
+            SELECT c.full_name
+            FROM customers c
+            LEFT JOIN orders o ON o.customer_id = c.id
+            WHERE o.id IS NULL;
+            --  full_name
+            -- ------------
+            --  Eli Haddad
+            -- (1 row)
+
+            SELECT o.id AS order_id, oi.product_id
+            FROM order_items oi
+            RIGHT JOIN orders o ON o.id = oi.order_id
+            WHERE oi.order_id IS NULL;
+            --  order_id | product_id
+            -- ----------+------------
+            --         6 |     (null)
+            -- (1 row)
+
+            SELECT p.id, p.order_id, p.amount
+            FROM payments p
+            WHERE NOT EXISTS (SELECT 1 FROM orders o WHERE o.id = p.order_id);
+            --  id | order_id | amount
+            -- ----+----------+--------
+            --   5 |       99 |  10.00
+            -- (1 row)
+    common_mistakes:
+      blocks:
+        - type: list
+          items:
+            - 'Forgetting the ON condition or joining on the wrong column, which produces far too many rows (every row matched with every row).'
+            - 'Using INNER JOIN when you need to see missing matches — the rows you are looking for silently disappear.'
+            - 'Putting an aggregate in WHERE (`WHERE count(*) > 1`). Aggregates belong in HAVING.'
+            - 'Selecting a column that is neither grouped nor aggregated; PostgreSQL rejects it with "must appear in the GROUP BY clause or be used in an aggregate function".'
+            - 'Looking for duplicates only by exact value and missing ''Ben@Example.com'' vs ''ben@example.com''.'
+    exercises_beginner:
+      blocks:
+        - type: exercise
+          prompt: List every product with the total quantity sold, including products that were never ordered (show 0 for them).
+          solution: |-
+            ```
+            SELECT p.sku, COALESCE(sum(oi.quantity), 0) AS sold
+            FROM products p
+            LEFT JOIN order_items oi ON oi.product_id = p.id
+            GROUP BY p.id, p.sku
+            ORDER BY p.sku;
+            ```
+            LEFT JOIN keeps unsold products; sum over no rows is NULL, so COALESCE turns it into 0. On the practice data every product has sold at least once (BK-001 2, BK-002 3, MG-001 2, NB-001 3, PN-001 3) — add a new product to see a 0.
+        - type: exercise
+          prompt: Find all orders whose status is PAID or SHIPPED but that have no row in payments.
+          solution: |-
+            ```
+            SELECT o.id FROM orders o
+            WHERE o.status IN ('PAID', 'SHIPPED')
+              AND NOT EXISTS (SELECT 1 FROM payments p WHERE p.order_id = o.id);
+            ```
+            On the practice data it returns no rows — orders 1, 2 and 5 all have payments.
+        - type: exercise
+          prompt: How many orders does each country have? Include countries whose customers have no orders.
+          solution: |-
+            `SELECT c.country, count(o.id) FROM customers c LEFT JOIN orders o ON o.customer_id = c.id GROUP BY c.country ORDER BY c.country;` — use count(o.id), not count(*), so customers without orders count as 0.
+    interview_questions:
+      blocks:
+        - type: qa
+          items:
+            - q: What is the difference between INNER JOIN and LEFT JOIN?
+              a: >-
+                INNER JOIN returns only rows that match on both sides. LEFT JOIN returns every row of the left table
+                and fills the right table's columns with NULL where there is no match, so it can show "missing"
+                relationships.
+            - q: What is the difference between WHERE and HAVING?
+              a: >-
+                WHERE filters individual rows before grouping and cannot use aggregates. HAVING filters groups after
+                GROUP BY and can use aggregates such as `count(*) > 1`.
+            - q: How do you find duplicate emails in a users table?
+              a: >-
+                `SELECT lower(trim(email)), count(*) FROM users GROUP BY lower(trim(email)) HAVING count(*) > 1;` —
+                normalising case and spaces catches duplicates that a plain UNIQUE constraint lets through.
+            - q: How do you find orphan records?
+              a: >-
+                Rows whose foreign key points to a missing parent — `child LEFT JOIN parent ON … WHERE parent.id IS
+                NULL` or `WHERE NOT EXISTS (SELECT 1 FROM parent WHERE parent.id = child.parent_id)`. With a real
+                foreign key they cannot exist; they appear when data is imported or the constraint is missing.
+            - q: What is the difference between count(*) and count(column)?
+              a: 'count(*) counts rows; count(column) counts rows where that column is not NULL.'
+    topic_assessment:
+      blocks:
+        - type: qa
+          items:
+            - q: Which join shows customers who have never ordered?
+              a: 'customers LEFT JOIN orders, keeping rows where the order side IS NULL.'
+            - q: Why does order 6 not appear in a GROUP BY over order_items?
+              a: 'It has no rows in order_items, so there is nothing to group. Start from orders with a LEFT JOIN to include it.'
+            - q: Write the HAVING clause that keeps groups with more than one row.
+              a: '`HAVING count(*) > 1`'
+            - q: What does the FULL JOIN of orders and payments show that a LEFT JOIN from orders does not?
+              a: 'Payments whose order does not exist (order 99) — the rows that only exist on the right side.'
+
+  intermediate:
+    internals:
+      blocks:
+        - type: heading
+          text: Logical order of a query
+        - type: paragraph
+          text: >-
+            SQL is written SELECT-first, but it is evaluated in this logical order. Knowing it explains most join and
+            grouping surprises.
+        - type: steps
+          items:
+            - title: FROM and JOIN … ON
+              text: 'Build the combined rows. ON conditions decide which rows match; for outer joins, rows without a match are kept with NULLs.'
+            - title: WHERE
+              text: 'Remove rows. A WHERE on the right table of a LEFT JOIN removes the NULL rows the join just kept.'
+            - title: GROUP BY
+              text: 'Put the remaining rows into groups.'
+            - title: HAVING
+              text: 'Remove groups.'
+            - title: SELECT
+              text: 'Compute the output columns and aggregates. Column aliases are created here, which is why WHERE cannot use them.'
+            - title: ORDER BY and LIMIT
+              text: 'Sort and cut the result. ORDER BY can use SELECT aliases.'
+        - type: heading
+          text: The FULL JOIN as a reconciliation tool
+        - type: paragraph
+          text: >-
+            Comparing two sources — our orders and the provider's payments — is a FULL JOIN question: rows only on
+            the left, rows only on the right, and rows on both.
+        - type: code
+          language: sql
+          caption: Orders and payments side by side
+          code: |
+            SELECT o.id AS order_id, p.order_id AS paid_order, p.amount
+            FROM orders o
+            FULL JOIN payments p ON p.order_id = o.id
+            ORDER BY o.id, p.id;
+            --  order_id | paid_order | amount
+            -- ----------+------------+--------
+            --         1 |          1 |  38.49
+            --         2 |          2 |  19.50
+            --         3 |     (null) | (null)
+            --         4 |     (null) | (null)
+            --         5 |          5 |  43.25
+            --         5 |          5 |  43.25
+            --         6 |     (null) | (null)
+            --    (null) |         99 |  10.00
+            -- (8 rows)
+        - type: paragraph
+          text: >-
+            Read it as a test report: orders 3, 4 and 6 are unpaid (fine — NEW or CANCELLED), order 5 appears twice
+            (double charge), and the last row is a payment with no order at all. A RIGHT JOIN is simply a LEFT JOIN
+            with the tables swapped; most people write LEFT JOINs only.
+    practical_implementation:
+      blocks:
+        - type: heading
+          text: The LEFT JOIN + WHERE trap
+        - type: paragraph
+          text: >-
+            Goal: every customer, with their PAID order if they have one. Filtering the order status in WHERE throws
+            away the customers without a paid order, turning the LEFT JOIN into an inner join. Put the condition in
+            ON instead.
+        - type: code
+          language: sql
+          caption: Condition in WHERE vs condition in ON
+          code: |
+            SELECT c.full_name, o.id AS order_id
+            FROM customers c
+            LEFT JOIN orders o ON o.customer_id = c.id
+            WHERE o.status = 'PAID';
+            --  full_name | order_id
+            -- -----------+----------
+            --  Asha Rao  |        1
+            --  Chen Li   |        5
+            -- (2 rows)
+
+            SELECT c.full_name, o.id AS order_id
+            FROM customers c
+            LEFT JOIN orders o ON o.customer_id = c.id AND o.status = 'PAID'
+            ORDER BY c.full_name;
+            --  full_name  | order_id
+            -- ------------+----------
+            --  Asha Rao   |        1
+            --  Ben Carter |   (null)
+            --  Chen Li    |        5
+            --  Dana Novak |   (null)
+            --  Eli Haddad |   (null)
+            -- (5 rows)
+        - type: heading
+          text: The COUNT(*) trap on outer joins
+        - type: code
+          language: sql
+          caption: count(*) counts the NULL row, count(o.id) does not
+          code: |
+            SELECT c.full_name, count(*) AS wrong, count(o.id) AS right_count
+            FROM customers c LEFT JOIN orders o ON o.customer_id = c.id
+            GROUP BY c.full_name ORDER BY c.full_name;
+            --  full_name  | wrong | right_count
+            -- ------------+-------+-------------
+            --  Asha Rao   |     2 |           2
+            --  Ben Carter |     1 |           1
+            --  Chen Li    |     2 |           2
+            --  Dana Novak |     1 |           1
+            --  Eli Haddad |     1 |           0
+            -- (5 rows)
+        - type: heading
+          text: Joins that multiply totals
+        - type: paragraph
+          text: >-
+            If you join orders to both `order_items` and `payments` and then `sum(amount)`, every payment row is
+            repeated once per item line, so an order with two items and one payment reports twice the payment. The
+            fix is to aggregate each child table **first** (one row per order) and then join the summaries — the
+            advanced SQL lesson does exactly this with CTEs.
+    scenarios:
+      blocks:
+        - type: qa
+          items:
+            - q: A dashboard says 120 orders were placed yesterday; the orders table has 118. How do you investigate?
+              a: >-
+                Check how the dashboard counts: if it joins orders to items or payments and uses count(*), orders
+                with several lines are counted more than once — compare with count(DISTINCT o.id). Also compare time
+                zone and date boundaries, and whether cancelled or test orders are included.
+            - q: After a data migration, how do you prove no order lost its customer?
+              a: >-
+                Count orders in source and target, then run an orphan check in the target — `orders LEFT JOIN
+                customers … WHERE customers.id IS NULL` must return zero rows — and compare per-customer order counts
+                between source and target with GROUP BY.
+            - q: Support reports that some customers were charged twice. Which query do you run?
+              a: >-
+                Group payments by order (and amount, and optionally the day) with `HAVING count(*) > 1`, then join to
+                orders and customers to produce a list support can act on.
+    common_mistakes:
+      blocks:
+        - type: list
+          items:
+            - 'Filtering the right-hand table of a LEFT JOIN in WHERE instead of ON.'
+            - 'Using count(*) with outer joins and reporting 1 for parents that have no children.'
+            - 'Summing a parent value after joining to several child rows, which multiplies it.'
+            - 'Grouping by a name instead of the id — two different customers called "Ben Carter" become one group.'
+    exercises_intermediate:
+      blocks:
+        - type: exercise
+          prompt: For each order, show the item total and the paid total in one row without multiplying anything.
+          hint: Aggregate items and payments separately before joining.
+          solution: |-
+            ```
+            SELECT o.id, t.items_total, p.paid_total
+            FROM orders o
+            LEFT JOIN (SELECT order_id, sum(quantity * unit_price) AS items_total
+                       FROM order_items GROUP BY order_id) t ON t.order_id = o.id
+            LEFT JOIN (SELECT order_id, sum(amount) AS paid_total
+                       FROM payments GROUP BY order_id) p ON p.order_id = o.id
+            ORDER BY o.id;
+            ```
+            Order 5 shows items 43.25 and paid 86.50 — the double charge.
+        - type: exercise
+          prompt: List customers whose orders were all cancelled (customers with no orders do not count).
+          solution: |-
+            ```
+            SELECT c.full_name
+            FROM customers c JOIN orders o ON o.customer_id = c.id
+            GROUP BY c.id, c.full_name
+            HAVING count(*) = count(*) FILTER (WHERE o.status = 'CANCELLED');
+            ```
+            On the practice data it returns nothing — Chen Li has one cancelled and one paid order. `FILTER (WHERE …)` counts only matching rows inside a group.
+    interview_questions:
+      blocks:
+        - type: qa
+          items:
+            - q: Why can a LEFT JOIN return the same result as an INNER JOIN?
+              a: >-
+                When the WHERE clause tests a column of the right table (for example `WHERE o.status = 'PAID'`), the
+                NULL rows the LEFT JOIN kept fail the test and are removed. Move the condition into ON to keep them.
+            - q: What does a FULL OUTER JOIN help you test?
+              a: >-
+                Reconciliation between two data sets: rows only in A, rows only in B, and rows in both — for example
+                orders vs payments, or source vs target after a migration.
+            - q: How do you avoid inflated sums when joining several child tables?
+              a: >-
+                Aggregate each child table to one row per parent first (subquery or CTE), then join those summaries;
+                or use count(DISTINCT …) where counting is all you need.
+            - q: In what order are WHERE, GROUP BY, HAVING and SELECT evaluated?
+              a: 'FROM/JOIN, then WHERE, GROUP BY, HAVING, SELECT, and finally ORDER BY and LIMIT.'

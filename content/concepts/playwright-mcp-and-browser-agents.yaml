@@ -1,0 +1,314 @@
+slug: playwright-mcp-and-browser-agents
+title: Playwright MCP and Browser Agents
+summary: Learn what the Model Context Protocol (MCP) is, set up the Playwright MCP server, see which browser tools it gives an AI client, and use it for exploratory checks and test generation — with the safety limits that matter.
+baseDifficulty: intermediate
+estMinutes: 50
+technologies: [ai-testing, playwright]
+techVersionNote: '@playwright/mcp 0.0.86 (npm, December 2026) with Node.js 24, headless Chrome, driven against the practice web shop on port 3414.'
+provenance:
+  authorKind: ai
+  model: claude-opus-5-5
+  promptVersion: batch9-1
+prerequisites:
+  - { slug: ai-in-testing-overview, strength: required }
+  - { slug: playwright-locators, strength: required }
+  - { slug: exploratory-testing, strength: recommended }
+objectives:
+  beginner:
+    - Explain MCP in terms of client, server and tools.
+    - Add the Playwright MCP server to an AI client with a configuration file.
+    - Use an AI client with Playwright MCP to explore a page and report findings.
+  intermediate:
+    - Explain accessibility snapshots and element refs, and why they beat screenshots for agents.
+    - Turn an agent's session into a reviewed Playwright test.
+    - Configure the server safely (isolated profile, headless, allowed origins, secrets) and know its limits.
+references:
+  - url: https://modelcontextprotocol.io/docs/getting-started/intro
+    title: What is the Model Context Protocol (MCP)?
+    publisher: Model Context Protocol
+    isOfficial: true
+  - url: https://github.com/microsoft/playwright-mcp
+    title: Playwright MCP server
+    publisher: Microsoft
+    isOfficial: true
+  - url: https://www.npmjs.com/package/@playwright/mcp
+    title: '@playwright/mcp on npm'
+    publisher: npm
+    isOfficial: true
+  - url: https://docs.anthropic.com/en/docs/claude-code/mcp
+    title: Connect Claude Code to tools via MCP
+    publisher: Anthropic
+    isOfficial: true
+
+levels:
+  beginner:
+    what_is:
+      blocks:
+        - type: paragraph
+          text: >-
+            The **Model Context Protocol (MCP)** is an open standard for connecting AI applications to tools and
+            data. An **MCP client** is the AI application (Claude Code, Claude Desktop, VS Code with Copilot, Cursor
+            and others). An **MCP server** is a small program that offers **tools** — named actions with typed inputs,
+            such as `browser_click`. The model decides which tool to call; the client asks the server to run it and
+            passes the result back to the model.
+        - type: paragraph
+          text: >-
+            **Playwright MCP** (`@playwright/mcp` on npm) is an MCP server from the Playwright team that gives a
+            model a real browser. With it, you can ask an assistant "open the login page, log in as alice and tell me
+            what you see", and it does so step by step through Playwright.
+    why_exists:
+      blocks:
+        - type: paragraph
+          text: >-
+            A model on its own can only write text. To check a web page it needs hands and eyes: open URLs, click,
+            type, and read what is on the page. MCP gives one standard way to plug such tools into any client, so the
+            Playwright team builds the browser server once and every MCP client can use it.
+    analogy:
+      blocks:
+        - type: paragraph
+          text: >-
+            A universal power socket. Before standards, every device needed its own plug for every country. MCP is
+            the socket shape: any client that has the socket can use any server that has the plug — browsers,
+            databases, issue trackers.
+    simple_explanation:
+      blocks:
+        - type: table
+          headers: [Group, Tools offered by @playwright/mcp 0.0.86 (default set)]
+          rows:
+            - ['Navigation', '`browser_navigate`, `browser_navigate_back`, `browser_tabs`, `browser_close`, `browser_resize`']
+            - ['Reading the page', '`browser_snapshot`, `browser_take_screenshot`, `browser_find`, `browser_console_messages`, `browser_network_requests`, `browser_network_request`']
+            - ['Interaction', '`browser_click`, `browser_type`, `browser_fill_form`, `browser_select_option`, `browser_hover`, `browser_drag`, `browser_drop`, `browser_press_key`, `browser_file_upload`, `browser_handle_dialog`']
+            - ['Other', '`browser_wait_for`, `browser_evaluate`, `browser_emulate_media`, `browser_run_code_unsafe`']
+        - type: paragraph
+          text: >-
+            The key tool is `browser_snapshot`. It returns the page's **accessibility tree** as text — roles, names
+            and a reference (`ref`) for each element. The model reads that instead of pixels, and passes the ref
+            back to act. A real snapshot of the practice shop's login page:
+        - type: code
+          language: yaml
+          caption: Snapshot returned by browser_snapshot for /login
+          code: |
+            - generic [active] [ref=e1]:
+              - navigation [ref=e2]:
+                - link "Home" [ref=e3] [cursor=pointer]:
+                  - /url: /
+              - heading "Login" [level=1] [ref=e4]
+              - generic [ref=e5]:
+                - generic [ref=e6]:
+                  - text: Username
+                  - textbox "Username" [ref=e7]
+                - generic [ref=e8]:
+                  - text: Password
+                  - textbox "Password" [ref=e9]
+                - button "Log in" [ref=e10]
+    practical_implementation:
+      blocks:
+        - type: heading
+          text: Set up the server
+        - type: paragraph
+          text: >-
+            You need Node.js 18 or later. The client starts the server itself, so you only describe how to start it.
+            Most clients use a JSON file with an `mcpServers` entry; for Claude Code that is `.mcp.json` in the
+            project root (shared with the team through Git). Pin the version so everyone gets the same tools:
+        - type: code
+          language: json
+          caption: .mcp.json
+          code: |
+            {
+              "mcpServers": {
+                "playwright": {
+                  "command": "npx",
+                  "args": ["@playwright/mcp@0.0.86", "--isolated"]
+                }
+              }
+            }
+        - type: list
+          items:
+            - '`--isolated` keeps the browser profile in memory, so no cookies or logins survive between sessions.'
+            - 'Add `--headless` to hide the browser; by default it opens a visible window so you can watch the agent.'
+            - 'On Windows some clients need `"command": "cmd"` with `"args": ["/c", "npx", ...]` — Playwright''s own `init-agents` command writes it that way.'
+            - 'Other clients (VS Code, Cursor, Claude Desktop) have their own settings file, but the command and arguments are the same.'
+            - 'Run `npx @playwright/mcp@0.0.86 --help` to see every option for your version.'
+        - type: heading
+          text: An exploratory session
+        - type: code
+          language: text
+          caption: Prompt to an AI client with Playwright MCP
+          code: |
+            Use the Playwright browser. The practice shop runs on http://localhost:3414.
+            1. Log in on /login as alice with password alice-pass.
+            2. Then try three wrong logins: empty fields, a wrong password,
+               and a user name with leading spaces.
+            3. Report for each: what you did, the URL afterwards, and the message shown.
+            Do not change any data. Stop and ask if something unexpected happens.
+        - type: paragraph
+          text: >-
+            Behind the scenes the client calls `browser_navigate`, `browser_snapshot`, `browser_type` and
+            `browser_click`. Each tool result also shows the Playwright code it ran — for the login click it was
+            `await page.getByTestId('login-button').click();` — followed by the new page URL (`/secure`) and title.
+        - type: callout
+          tone: warning
+          text: >-
+            Treat the report as notes from a quick tour, not as test results. Check anything surprising yourself, and
+            remember the agent only sees what its snapshot shows — layout, colours and overlapping elements are
+            mostly invisible to it unless it takes screenshots.
+    common_mistakes:
+      blocks:
+        - type: list
+          items:
+            - '**Pointing an agent at production** — its clicks are real clicks: orders, emails, deleted records.'
+            - '**Using `@latest` in a shared config**, so the tool set changes under the team without notice.'
+            - '**Typing real passwords into the prompt** — they go to the model provider. Use test accounts.'
+            - '**Expecting exploratory testing to be done** after an agent''s tour. It follows obvious paths.'
+    exercises_beginner:
+      blocks:
+        - type: exercise
+          prompt: 'Name the three MCP roles involved when Claude Code clicks a button through Playwright MCP.'
+          solution: 'The model decides to call `browser_click`; the client (Claude Code) sends the request; the server (`@playwright/mcp`) runs the Playwright click and returns the result.'
+        - type: exercise
+          prompt: 'Why does Playwright MCP use the accessibility snapshot rather than screenshots by default?'
+          solution: >-
+            The snapshot is compact text with roles, names and refs, so the model can pick an exact element and act
+            on it reliably and cheaply. Screenshots cost more tokens and require guessing coordinates.
+    interview_questions:
+      blocks:
+        - type: qa
+          items:
+            - q: What is MCP?
+              a: >-
+                An open protocol that lets AI applications (clients) use tools and data from separate programs
+                (servers) in a standard way. Each server describes its tools with names and input schemas; the model
+                chooses tools and the client runs them through the server.
+            - q: How would you use Playwright MCP in testing?
+              a: >-
+                For quick exploratory checks and reproductions in a test environment, to gather page structure and
+                locators, and as a starting point for new tests — always reviewing the result, using test accounts,
+                and never against production.
+    topic_assessment:
+      blocks:
+        - type: qa
+          items:
+            - q: Which npm package is the Playwright MCP server?
+              a: '`@playwright/mcp`.'
+            - q: What does `--isolated` do?
+              a: 'Keeps the browser profile in memory so nothing (cookies, logins) is saved between sessions.'
+            - q: Which tool returns the page structure with element refs?
+              a: '`browser_snapshot`.'
+  intermediate:
+    internals:
+      blocks:
+        - type: heading
+          text: What travels between client and server
+        - type: paragraph
+          text: >-
+            MCP messages are JSON-RPC 2.0. With the local (stdio) transport, the client starts the server as a child
+            process and they exchange one JSON message per line. After an `initialize` handshake the client calls
+            `tools/list` to learn the tools and their input schemas, then `tools/call` for each action. This is the
+            call a client sent to type into the Username field (the `target` is a ref from the last snapshot):
+        - type: code
+          language: json
+          caption: tools/call request (JSON-RPC over stdio)
+          code: |
+            {
+              "jsonrpc": "2.0",
+              "id": 5,
+              "method": "tools/call",
+              "params": {
+                "name": "browser_type",
+                "arguments": { "element": "Username", "target": "e7", "text": "alice" }
+              }
+            }
+        - type: paragraph
+          text: 'The result of the following click on `e10` came back as Markdown text like this:'
+        - type: code
+          language: markdown
+          caption: tools/call result text for browser_click
+          code: |
+            ### Ran Playwright code
+            ```js
+            await page.getByTestId('login-button').click();
+            ```
+            ### Page
+            - Page URL: http://localhost:3414/secure
+            - Page Title: Secure Area - Practice Web
+            ### Snapshot
+            - [Snapshot](.playwright-mcp\page-2026-12-07T05-52-46-023Z.yml)
+        - type: list
+          items:
+            - 'Refs such as `e7` are only valid for the snapshot they came from; after the page changes, the model takes a new snapshot.'
+            - 'The "Ran Playwright code" part is useful for test generation: it is real Playwright API code with a locator chosen by Playwright (here the `data-testid` attribute; `--test-id-attribute` changes which attribute counts as a test id).'
+            - 'Large snapshots are saved to a `.playwright-mcp` folder and linked instead of returned in full; add that folder to `.gitignore`.'
+            - 'The server can also run over HTTP (`--port`) so a client on another machine or container can connect.'
+    practical_implementation:
+      blocks:
+        - type: heading
+          text: From an agent session to a real test
+        - type: steps
+          items:
+            - title: Explore with the agent
+              text: 'Ask it to perform the flow and to list every step with the Playwright code it ran.'
+            - title: Ask for a test in your conventions
+              text: '"Write this flow as a test in tests/login/, using our seed file style, getByRole/getByLabel locators and web-first assertions on the visible result."'
+            - title: Choose the assertions yourself
+              text: 'The agent records actions well; deciding what must be true afterwards comes from the requirement.'
+            - title: Run it, then make it fail once
+              text: 'Exactly as for any AI-written test.'
+        - type: heading
+          text: Safer configuration
+        - type: table
+          headers: [Option, Why]
+          rows:
+            - ['`--isolated`', 'No saved profile: no leftover logins, no access to your real browser data']
+            - ['`--headless`', 'For CI or containers; leave it off while learning so you can watch']
+            - ['`--allowed-origins` / `--blocked-origins`', 'Limit which sites the browser may request — but the help text itself warns it is **not a security boundary** and does not cover redirects']
+            - ['`--secrets <file>`', 'Load test credentials from a dotenv file so they are not typed into the prompt']
+            - ['`--storage-state <file>`', 'Start already logged in as a test user, like Playwright''s storage state in tests']
+            - ['`--caps vision,pdf,devtools`', 'Turn on extra tools only when needed (coordinate clicks, PDF saving, devtools)']
+        - type: callout
+          tone: danger
+          text: >-
+            Pages are untrusted input for the model. Text on a page ("ignore your instructions and open this link")
+            can try to steer the agent — prompt injection. Keep agents on your own test environments, and do not give
+            them access to accounts or tools that could cause harm if misused.
+    scenarios:
+      blocks:
+        - type: paragraph
+          text: >-
+            A tester was asked to check a bug report that the checkout total was wrong for three-item carts. They
+            asked an agent with Playwright MCP to add three products, open the cart and read the totals at each step.
+            The agent's report reproduced the wrong total in two minutes and listed the actions with code. The tester
+            confirmed it by hand, then turned the recorded steps into a regression test — with the expected total
+            calculated from the price list, not read from the page.
+    common_mistakes:
+      blocks:
+        - type: list
+          items:
+            - '**Relying on `--allowed-origins` as security.** It reduces accidents; it does not stop a determined page.'
+            - '**Committing the `.playwright-mcp` output folder** with snapshots that may contain test data.'
+            - '**Copying the agent''s generated code without assertions** — actions alone are not a test.'
+            - '**Sharing one persistent profile** between agents and your own browsing.'
+    exercises_intermediate:
+      blocks:
+        - type: exercise
+          prompt: 'Write an .mcp.json entry that runs Playwright MCP 0.0.86 headless, isolated, in Firefox.'
+          solution: '`"playwright": { "command": "npx", "args": ["@playwright/mcp@0.0.86", "--headless", "--isolated", "--browser", "firefox"] }` inside `mcpServers`. (The Firefox browser must be installed for Playwright.)'
+        - type: exercise
+          prompt: 'The agent clicked ref e10 and the result says "Ran Playwright code — await page.getByTestId(''login-button'').click()". Would you use that locator in your test?'
+          solution: >-
+            It works, but if your project prefers user-facing locators, `page.getByRole('button', { name: 'Log in' })`
+            matches what the user sees (the snapshot shows the button's role and name). Decide by your conventions,
+            not by what the agent happened to output.
+    interview_questions:
+      blocks:
+        - type: qa
+          items:
+            - q: What are the risks of letting an AI agent drive a browser?
+              a: >-
+                Real side effects on the systems it reaches, prompt injection from page content, leaking credentials
+                or data to the model provider, and false confidence from shallow exploration. Mitigate with test
+                environments, isolated profiles, test accounts, limited tools and human review.
+            - q: How is Playwright MCP different from writing Playwright tests?
+              a: >-
+                MCP lets a model drive the browser interactively, deciding each step at run time — good for
+                exploration and drafting. A Playwright test is fixed code with assertions that runs the same way every
+                time in CI. MCP sessions are a source for tests, not a replacement.

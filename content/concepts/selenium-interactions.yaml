@@ -1,0 +1,639 @@
+slug: selenium-interactions
+title: Selenium Interactions — Forms, Alerts, Frames, Windows and Actions
+summary: Automate everything users do on a page with Selenium — text fields, drop-downs, checkboxes, dates and file uploads; alerts, iframes and new windows; mouse and keyboard actions, JavaScript, shadow DOM and screenshots.
+baseDifficulty: intermediate
+estMinutes: 55
+technologies: [selenium]
+techVersionNote: Selenium 4.54 (Python and Java), tested with Chrome 158.
+provenance:
+  authorKind: ai
+  model: claude-opus-5-5
+  promptVersion: batch6-1
+prerequisites:
+  - { slug: selenium-waits, strength: required }
+objectives:
+  beginner:
+    - Fill in text fields, drop-downs, checkboxes, radio buttons and file uploads.
+    - Accept, dismiss and type into JavaScript alerts and prompts.
+    - Switch into iframes and between windows and tabs.
+  intermediate:
+    - Use the Actions API for hover, double-click, right-click and keyboard input.
+    - Run JavaScript, work inside shadow DOM and take screenshots.
+    - Handle locale-dependent inputs such as dates reliably.
+references:
+  - url: https://www.selenium.dev/documentation/webdriver/elements/interactions/
+    title: Interacting with web elements
+    publisher: Selenium
+    isOfficial: true
+  - url: https://www.selenium.dev/documentation/webdriver/support_features/select_lists/
+    title: Working with select list elements
+    publisher: Selenium
+    isOfficial: true
+  - url: https://www.selenium.dev/documentation/webdriver/interactions/
+    title: Browser interactions (alerts, frames, windows)
+    publisher: Selenium
+    isOfficial: true
+  - url: https://www.selenium.dev/documentation/webdriver/actions_api/
+    title: Actions API
+    publisher: Selenium
+    isOfficial: true
+
+levels:
+  beginner:
+    what_is:
+      blocks:
+        - type: paragraph
+          text: >-
+            Beyond clicking and typing, real pages have drop-downs, checkboxes, file pickers, pop-up alerts, embedded
+            frames and links that open new windows. Selenium has a specific tool for each: the `Select` helper,
+            `switch_to.alert`, `switch_to.frame`, `switch_to.window` and the Actions API.
+    why_exists:
+      blocks:
+        - type: paragraph
+          text: >-
+            These are exactly the places where beginners' tests fail: typing into a field that is inside an iframe,
+            clicking while an alert is open, or looking for an element in the wrong window. Each has a simple, reliable
+            technique once you know it.
+    analogy:
+      blocks:
+        - type: paragraph
+          text: >-
+            A building with many rooms. The driver can only act in the room it is standing in: to use something inside an
+            iframe it must walk into that room (switch to the frame), and to work in another window it must go to that
+            building (switch to the window) — and remember to walk back out afterwards.
+    simple_explanation:
+      blocks:
+        - type: table
+          headers: [Task, Python, Java]
+          rows:
+            - ['Clear and type', '`el.clear(); el.send_keys("x")`', '`el.clear(); el.sendKeys("x")`']
+            - ['Choose a drop-down option', '`Select(el).select_by_visible_text("India")`', '`new Select(el).selectByVisibleText("India")`']
+            - ['Tick a checkbox once', '`if not el.is_selected(): el.click()`', '`if (!el.isSelected()) el.click();`']
+            - ['Upload a file', '`file_input.send_keys("/abs/path/cv.txt")`', '`fileInput.sendKeys("/abs/path/cv.txt")`']
+            - ['Alert', '`a = driver.switch_to.alert; a.accept()`', '`Alert a = driver.switchTo().alert(); a.accept();`']
+            - ['Into an iframe and back', '`switch_to.frame("editor")` … `switch_to.default_content()`', '`switchTo().frame("editor")` … `switchTo().defaultContent()`']
+            - ['Another window', '`switch_to.window(handle)`', '`switchTo().window(handle)`']
+        - type: callout
+          tone: tip
+          text: >-
+            For file uploads, never click the "Choose file" button — that opens the operating system's dialog, which
+            Selenium cannot control. Send the file's absolute path to the `<input type="file">` element instead.
+    practical_implementation:
+      blocks:
+        - type: code_variants
+          caption: test_interactions.py / InteractionsTest.java
+          variants:
+            python: |
+              import pytest
+              from selenium import webdriver
+              from selenium.webdriver.common.by import By
+              from selenium.webdriver.support import expected_conditions as EC
+              from selenium.webdriver.support.ui import Select, WebDriverWait
+
+              BASE_URL = "http://localhost:3334"
+
+
+              @pytest.fixture
+              def driver():
+                  options = webdriver.ChromeOptions()
+                  options.add_argument("--headless=new")
+                  driver = webdriver.Chrome(options=options)
+                  yield driver
+                  driver.quit()
+
+
+              def test_fill_in_and_submit_a_form(driver, tmp_path):
+                  cv = tmp_path / "cv.txt"
+                  cv.write_text("My CV")
+                  driver.get(f"{BASE_URL}/form")
+
+                  name = driver.find_element(By.ID, "name")
+                  name.clear()
+                  name.send_keys("Asha Rao")
+                  Select(driver.find_element(By.ID, "country")).select_by_visible_text("India")
+                  skills = Select(driver.find_element(By.ID, "skills"))
+                  skills.select_by_visible_text("Java")
+                  skills.select_by_visible_text("Python")
+                  newsletter = driver.find_element(By.ID, "newsletter")
+                  if not newsletter.is_selected():
+                      newsletter.click()
+                  driver.find_element(By.ID, "senior").click()
+                  driver.find_element(By.ID, "cv").send_keys(str(cv))  # absolute path to the file input
+                  assert driver.find_element(By.ID, "cv-name").text == "Selected: cv.txt"
+                  assert not driver.find_element(By.ID, "disabled").is_enabled()
+
+                  driver.find_element(By.ID, "submit").click()
+
+                  WebDriverWait(driver, 5).until(EC.url_contains("/form/result"))
+                  result = {dd.get_attribute("data-field"): dd.text for dd in driver.find_elements(By.CSS_SELECTOR, "#result dd")}
+                  assert result["name"] == "Asha Rao"
+                  assert result["country"] == "in"
+                  assert result["skills"] == "Java, Python"
+                  assert result["newsletter"] == "yes"
+                  assert result["level"] == "senior"
+                  assert result["cv"] == "cv.txt"
+
+
+              def test_alerts_confirms_and_prompts(driver):
+                  driver.get(f"{BASE_URL}/alerts")
+                  wait = WebDriverWait(driver, 5)
+                  result = driver.find_element(By.ID, "result")
+
+                  driver.find_element(By.ID, "alert").click()
+                  alert = wait.until(EC.alert_is_present())
+                  assert alert.text == "Order saved"
+                  alert.accept()
+                  assert result.text == "Alert closed"
+
+                  driver.find_element(By.ID, "confirm").click()
+                  wait.until(EC.alert_is_present()).dismiss()  # clicks "Cancel"
+                  assert result.text == "You chose Cancel"
+
+                  driver.find_element(By.ID, "prompt").click()
+                  prompt = wait.until(EC.alert_is_present())
+                  prompt.send_keys("Asha")
+                  prompt.accept()
+                  assert result.text == "Hello, Asha"
+
+
+              def test_work_inside_an_iframe(driver):
+                  driver.get(f"{BASE_URL}/frames")
+
+                  driver.switch_to.frame("editor")  # by name or id; an element or index also works
+                  driver.find_element(By.ID, "note").send_keys("Call the customer")
+                  driver.find_element(By.ID, "save").click()
+                  assert driver.find_element(By.ID, "saved").text == "Saved: Call the customer"
+
+                  driver.switch_to.default_content()  # back to the main page
+                  assert driver.find_element(By.ID, "outside").text == "Text outside the frame"
+
+
+              def test_switch_to_a_new_window_and_back(driver):
+                  driver.get(f"{BASE_URL}/windows")
+                  original = driver.current_window_handle
+
+                  driver.find_element(By.ID, "open").click()
+                  WebDriverWait(driver, 5).until(EC.number_of_windows_to_be(2))
+                  new_window = next(handle for handle in driver.window_handles if handle != original)
+                  driver.switch_to.window(new_window)
+                  WebDriverWait(driver, 5).until(EC.title_is("New Window - Practice Web"))
+                  assert driver.find_element(By.ID, "new-window-text").text == "This is a new window"
+
+                  driver.close()  # closes only the new window
+                  driver.switch_to.window(original)
+                  assert driver.title == "Windows - Practice Web"
+            java: |
+              package com.example.ui;
+
+              import static org.junit.jupiter.api.Assertions.assertEquals;
+              import static org.junit.jupiter.api.Assertions.assertFalse;
+
+              import java.nio.file.Files;
+              import java.nio.file.Path;
+              import java.time.Duration;
+              import java.util.Map;
+              import java.util.stream.Collectors;
+              import org.junit.jupiter.api.AfterEach;
+              import org.junit.jupiter.api.BeforeEach;
+              import org.junit.jupiter.api.Test;
+              import org.junit.jupiter.api.io.TempDir;
+              import org.openqa.selenium.Alert;
+              import org.openqa.selenium.By;
+              import org.openqa.selenium.WebDriver;
+              import org.openqa.selenium.WebElement;
+              import org.openqa.selenium.chrome.ChromeDriver;
+              import org.openqa.selenium.chrome.ChromeOptions;
+              import org.openqa.selenium.support.ui.ExpectedConditions;
+              import org.openqa.selenium.support.ui.Select;
+              import org.openqa.selenium.support.ui.WebDriverWait;
+
+              class InteractionsTest {
+
+                  static final String BASE_URL = "http://localhost:3334";
+                  WebDriver driver;
+                  WebDriverWait wait;
+
+                  @BeforeEach
+                  void startBrowser() {
+                      driver = new ChromeDriver(new ChromeOptions().addArguments("--headless=new"));
+                      wait = new WebDriverWait(driver, Duration.ofSeconds(5));
+                  }
+
+                  @AfterEach
+                  void quitBrowser() {
+                      driver.quit();
+                  }
+
+                  @Test
+                  void fillInAndSubmitAForm(@TempDir Path tempDir) throws Exception {
+                      Path cv = Files.writeString(tempDir.resolve("cv.txt"), "My CV");
+                      driver.get(BASE_URL + "/form");
+
+                      WebElement name = driver.findElement(By.id("name"));
+                      name.clear();
+                      name.sendKeys("Asha Rao");
+                      new Select(driver.findElement(By.id("country"))).selectByVisibleText("India");
+                      Select skills = new Select(driver.findElement(By.id("skills")));
+                      skills.selectByVisibleText("Java");
+                      skills.selectByVisibleText("Python");
+                      WebElement newsletter = driver.findElement(By.id("newsletter"));
+                      if (!newsletter.isSelected()) {
+                          newsletter.click();
+                      }
+                      driver.findElement(By.id("senior")).click();
+                      driver.findElement(By.id("cv")).sendKeys(cv.toAbsolutePath().toString());
+                      assertEquals("Selected: cv.txt", driver.findElement(By.id("cv-name")).getText());
+                      assertFalse(driver.findElement(By.id("disabled")).isEnabled());
+
+                      driver.findElement(By.id("submit")).click();
+
+                      wait.until(ExpectedConditions.urlContains("/form/result"));
+                      Map<String, String> result = driver.findElements(By.cssSelector("#result dd")).stream()
+                          .collect(Collectors.toMap(dd -> dd.getAttribute("data-field"), WebElement::getText));
+                      assertEquals("Asha Rao", result.get("name"));
+                      assertEquals("in", result.get("country"));
+                      assertEquals("Java, Python", result.get("skills"));
+                      assertEquals("yes", result.get("newsletter"));
+                      assertEquals("senior", result.get("level"));
+                      assertEquals("cv.txt", result.get("cv"));
+                  }
+
+                  @Test
+                  void alertsConfirmsAndPrompts() {
+                      driver.get(BASE_URL + "/alerts");
+                      WebElement result = driver.findElement(By.id("result"));
+
+                      driver.findElement(By.id("alert")).click();
+                      Alert alert = wait.until(ExpectedConditions.alertIsPresent());
+                      assertEquals("Order saved", alert.getText());
+                      alert.accept();
+                      assertEquals("Alert closed", result.getText());
+
+                      driver.findElement(By.id("confirm")).click();
+                      wait.until(ExpectedConditions.alertIsPresent()).dismiss(); // clicks "Cancel"
+                      assertEquals("You chose Cancel", result.getText());
+
+                      driver.findElement(By.id("prompt")).click();
+                      Alert prompt = wait.until(ExpectedConditions.alertIsPresent());
+                      prompt.sendKeys("Asha");
+                      prompt.accept();
+                      assertEquals("Hello, Asha", result.getText());
+                  }
+
+                  @Test
+                  void workInsideAnIframe() {
+                      driver.get(BASE_URL + "/frames");
+
+                      driver.switchTo().frame("editor"); // by name or id; an element or index also works
+                      driver.findElement(By.id("note")).sendKeys("Call the customer");
+                      driver.findElement(By.id("save")).click();
+                      assertEquals("Saved: Call the customer", driver.findElement(By.id("saved")).getText());
+
+                      driver.switchTo().defaultContent(); // back to the main page
+                      assertEquals("Text outside the frame", driver.findElement(By.id("outside")).getText());
+                  }
+
+                  @Test
+                  void switchToANewWindowAndBack() {
+                      driver.get(BASE_URL + "/windows");
+                      String original = driver.getWindowHandle();
+
+                      driver.findElement(By.id("open")).click();
+                      wait.until(ExpectedConditions.numberOfWindowsToBe(2));
+                      String newWindow = driver.getWindowHandles().stream().filter(h -> !h.equals(original)).findFirst().orElseThrow();
+                      driver.switchTo().window(newWindow);
+                      wait.until(ExpectedConditions.titleIs("New Window - Practice Web"));
+                      assertEquals("This is a new window", driver.findElement(By.id("new-window-text")).getText());
+
+                      driver.close(); // closes only the new window
+                      driver.switchTo().window(original);
+                      assertEquals("Windows - Practice Web", driver.getTitle());
+                  }
+              }
+        - type: list
+          items:
+            - 'The `Select` helper works only with real `<select>` elements. Custom drop-downs built from `div`s are clicked like any other element.'
+            - 'While an alert is open, the page cannot be used — any other command fails until you accept or dismiss it.'
+            - 'After `close()` on the new window, the driver has no current window until you switch back to the original.'
+    common_mistakes:
+      blocks:
+        - type: list
+          items:
+            - '**Clicking a checkbox without checking its state**, which unticks it if it was already ticked.'
+            - '**Forgetting `default_content()`** after working in a frame, so every later lookup fails.'
+            - '**Assuming the new window is the last handle in the list** — the order of window handles is not guaranteed; pick the handle that is not the original.'
+            - '**Clicking the file chooser** instead of sending the path to the input.'
+    exercises_beginner:
+      blocks:
+        - type: exercise
+          prompt: 'Write the steps to accept the confirm on /alerts and check the result text.'
+          solution: '`driver.find_element(By.ID, "confirm").click()`, then `WebDriverWait(driver, 5).until(EC.alert_is_present()).accept()`, then `assert driver.find_element(By.ID, "result").text == "You chose OK"`.'
+        - type: exercise
+          prompt: 'Using the Select helper, how do you check which country is currently chosen on /form?'
+          solution: '`Select(driver.find_element(By.ID, "country")).first_selected_option.text` (Java: `new Select(el).getFirstSelectedOption().getText()`) — "Choose…" until another option is selected.'
+    interview_questions:
+      blocks:
+        - type: qa
+          items:
+            - q: How do you handle an iframe in Selenium?
+              a: >-
+                Switch into it with `switch_to.frame()` using its name, id, index or WebElement, interact with elements
+                inside it, then return with `switch_to.default_content()` (or `parent_frame()` for nested frames).
+                Elements inside a frame cannot be found from the main document.
+            - q: How do you upload a file with Selenium?
+              a: >-
+                Send the file's absolute path with `send_keys` to the `<input type="file">` element. Do not click the
+                button, because the operating system's file dialog is outside the browser and cannot be automated with
+                WebDriver. With Selenium Grid, a file detector sends the local file to the remote machine.
+    topic_assessment:
+      blocks:
+        - type: qa
+          items:
+            - q: Which method closes only the current window?
+              a: '`close()`. `quit()` closes all windows and ends the session.'
+            - q: Which Select method chooses an option by the text the user sees?
+              a: '`select_by_visible_text` (Java `selectByVisibleText`).'
+  intermediate:
+    internals:
+      blocks:
+        - type: heading
+          text: Actions, keyboard, JavaScript, shadow DOM and screenshots
+        - type: paragraph
+          text: >-
+            The **Actions API** builds low-level input sequences — mouse moves, double-clicks, right-clicks, key presses
+            — and runs them with `perform()`. **JavaScript execution** reaches what WebDriver commands cannot, but it
+            bypasses what a real user can do, so use it sparingly. **Shadow DOM** hides a component's internals from
+            normal lookups; Selenium 4 lets you open an element's shadow root and search inside it with CSS selectors.
+        - type: code_variants
+          caption: test_advanced_interactions.py / AdvancedInteractionsTest.java
+          variants:
+            python: |
+              import pytest
+              from selenium import webdriver
+              from selenium.webdriver.common.action_chains import ActionChains
+              from selenium.webdriver.common.by import By
+              from selenium.webdriver.common.keys import Keys
+              from selenium.webdriver.support import expected_conditions as EC
+              from selenium.webdriver.support.ui import WebDriverWait
+
+              BASE_URL = "http://localhost:3334"
+
+
+              @pytest.fixture
+              def driver():
+                  options = webdriver.ChromeOptions()
+                  options.add_argument("--headless=new")
+                  options.add_argument("--window-size=1280,800")
+                  driver = webdriver.Chrome(options=options)
+                  yield driver
+                  driver.quit()
+
+
+              def test_hover_double_click_and_right_click(driver):
+                  driver.get(f"{BASE_URL}/hover")
+                  profile = driver.find_element(By.ID, "profile")
+                  assert not profile.is_displayed()
+
+                  ActionChains(driver).move_to_element(driver.find_element(By.ID, "menu")).perform()
+                  assert profile.is_displayed()
+
+                  ActionChains(driver).double_click(driver.find_element(By.ID, "double")).perform()
+                  assert driver.find_element(By.ID, "result").text == "Double-clicked"
+                  ActionChains(driver).context_click(driver.find_element(By.ID, "context")).perform()
+                  assert driver.find_element(By.ID, "result").text == "Context menu opened"
+
+
+              def test_keyboard_input(driver):
+                  driver.get(f"{BASE_URL}/form")
+                  name = driver.find_element(By.ID, "name")
+
+                  name.send_keys("asha", Keys.TAB)
+
+                  assert driver.switch_to.active_element.get_attribute("id") == "email"  # Tab moved the focus
+                  ActionChains(driver).key_down(Keys.SHIFT).send_keys("rao").key_up(Keys.SHIFT).perform()
+                  assert driver.find_element(By.ID, "email").get_attribute("value") == "RAO"
+
+
+              def test_date_input_set_through_javascript(driver):
+                  driver.get(f"{BASE_URL}/form")
+                  start = driver.find_element(By.ID, "start")
+                  driver.find_element(By.ID, "name").send_keys("Asha")
+
+                  # Typing into <input type="date"> depends on the browser's locale; the value is always yyyy-mm-dd.
+                  driver.execute_script("arguments[0].value = arguments[1];", start, "2026-12-31")
+                  driver.find_element(By.ID, "submit").click()
+
+                  WebDriverWait(driver, 5).until(EC.url_contains("/form/result"))
+                  assert driver.find_element(By.CSS_SELECTOR, "dd[data-field='start']").text == "2026-12-31"
+
+
+              def test_execute_script_returns_values(driver):
+                  driver.get(f"{BASE_URL}/table")
+
+                  rows = driver.execute_script("return document.querySelectorAll('#books tbody tr').length;")
+                  title = driver.execute_script("return document.title;")
+
+                  assert (rows, title) == (4, "Books Table - Practice Web")
+
+
+              def test_shadow_dom(driver):
+                  driver.get(f"{BASE_URL}/shadow")
+
+                  root = driver.find_element(By.ID, "card").shadow_root
+                  root.find_element(By.CSS_SELECTOR, "#follow").click()  # CSS selectors only inside a shadow root
+
+                  assert root.find_element(By.CSS_SELECTOR, ".greeting").text == "Hello, alice"
+                  assert root.find_element(By.CSS_SELECTOR, "#status").text == "Following"
+                  assert driver.find_elements(By.CSS_SELECTOR, ".greeting") == []  # invisible to normal lookups
+
+
+              def test_screenshots(driver, tmp_path):
+                  driver.get(f"{BASE_URL}/shop")
+
+                  page_file = tmp_path / "shop.png"
+                  assert driver.save_screenshot(str(page_file))
+                  driver.find_element(By.ID, "products").screenshot(str(tmp_path / "products.png"))
+
+                  assert page_file.read_bytes()[:8] == b"\x89PNG\r\n\x1a\n"
+                  assert (tmp_path / "products.png").stat().st_size > 0
+            java: |
+              package com.example.ui;
+
+              import static org.junit.jupiter.api.Assertions.assertArrayEquals;
+              import static org.junit.jupiter.api.Assertions.assertEquals;
+              import static org.junit.jupiter.api.Assertions.assertFalse;
+              import static org.junit.jupiter.api.Assertions.assertTrue;
+
+              import java.nio.file.Files;
+              import java.nio.file.Path;
+              import java.time.Duration;
+              import java.util.Arrays;
+              import org.junit.jupiter.api.AfterEach;
+              import org.junit.jupiter.api.BeforeEach;
+              import org.junit.jupiter.api.Test;
+              import org.junit.jupiter.api.io.TempDir;
+              import org.openqa.selenium.By;
+              import org.openqa.selenium.JavascriptExecutor;
+              import org.openqa.selenium.Keys;
+              import org.openqa.selenium.OutputType;
+              import org.openqa.selenium.SearchContext;
+              import org.openqa.selenium.TakesScreenshot;
+              import org.openqa.selenium.WebDriver;
+              import org.openqa.selenium.WebElement;
+              import org.openqa.selenium.chrome.ChromeDriver;
+              import org.openqa.selenium.chrome.ChromeOptions;
+              import org.openqa.selenium.interactions.Actions;
+              import org.openqa.selenium.support.ui.ExpectedConditions;
+              import org.openqa.selenium.support.ui.WebDriverWait;
+
+              class AdvancedInteractionsTest {
+
+                  static final String BASE_URL = "http://localhost:3334";
+                  WebDriver driver;
+
+                  @BeforeEach
+                  void startBrowser() {
+                      driver = new ChromeDriver(new ChromeOptions().addArguments("--headless=new", "--window-size=1280,800"));
+                  }
+
+                  @AfterEach
+                  void quitBrowser() {
+                      driver.quit();
+                  }
+
+                  @Test
+                  void hoverDoubleClickAndRightClick() {
+                      driver.get(BASE_URL + "/hover");
+                      WebElement profile = driver.findElement(By.id("profile"));
+                      assertFalse(profile.isDisplayed());
+
+                      new Actions(driver).moveToElement(driver.findElement(By.id("menu"))).perform();
+                      assertTrue(profile.isDisplayed());
+
+                      new Actions(driver).doubleClick(driver.findElement(By.id("double"))).perform();
+                      assertEquals("Double-clicked", driver.findElement(By.id("result")).getText());
+                      new Actions(driver).contextClick(driver.findElement(By.id("context"))).perform();
+                      assertEquals("Context menu opened", driver.findElement(By.id("result")).getText());
+                  }
+
+                  @Test
+                  void keyboardInput() {
+                      driver.get(BASE_URL + "/form");
+
+                      driver.findElement(By.id("name")).sendKeys("asha", Keys.TAB);
+
+                      assertEquals("email", driver.switchTo().activeElement().getAttribute("id")); // Tab moved the focus
+                      new Actions(driver).keyDown(Keys.SHIFT).sendKeys("rao").keyUp(Keys.SHIFT).perform();
+                      assertEquals("RAO", driver.findElement(By.id("email")).getDomProperty("value"));
+                  }
+
+                  @Test
+                  void dateInputSetThroughJavaScript() {
+                      driver.get(BASE_URL + "/form");
+                      WebElement start = driver.findElement(By.id("start"));
+                      driver.findElement(By.id("name")).sendKeys("Asha");
+
+                      // Typing into <input type="date"> depends on the browser's locale; the value is always yyyy-mm-dd.
+                      ((JavascriptExecutor) driver).executeScript("arguments[0].value = arguments[1];", start, "2026-12-31");
+                      driver.findElement(By.id("submit")).click();
+
+                      new WebDriverWait(driver, Duration.ofSeconds(5)).until(ExpectedConditions.urlContains("/form/result"));
+                      assertEquals("2026-12-31", driver.findElement(By.cssSelector("dd[data-field='start']")).getText());
+                  }
+
+                  @Test
+                  void executeScriptReturnsValues() {
+                      driver.get(BASE_URL + "/table");
+                      JavascriptExecutor js = (JavascriptExecutor) driver;
+
+                      Object rows = js.executeScript("return document.querySelectorAll('#books tbody tr').length;");
+                      Object title = js.executeScript("return document.title;");
+
+                      assertEquals(4L, rows); // JavaScript numbers come back as Long
+                      assertEquals("Books Table - Practice Web", title);
+                  }
+
+                  @Test
+                  void shadowDom() {
+                      driver.get(BASE_URL + "/shadow");
+
+                      SearchContext root = driver.findElement(By.id("card")).getShadowRoot();
+                      root.findElement(By.cssSelector("#follow")).click(); // CSS selectors only inside a shadow root
+
+                      assertEquals("Hello, alice", root.findElement(By.cssSelector(".greeting")).getText());
+                      assertEquals("Following", root.findElement(By.cssSelector("#status")).getText());
+                      assertTrue(driver.findElements(By.cssSelector(".greeting")).isEmpty()); // invisible to normal lookups
+                  }
+
+                  @Test
+                  void screenshots(@TempDir Path tempDir) throws Exception {
+                      driver.get(BASE_URL + "/shop");
+
+                      byte[] page = ((TakesScreenshot) driver).getScreenshotAs(OutputType.BYTES);
+                      Files.write(tempDir.resolve("shop.png"), page);
+                      byte[] products = driver.findElement(By.id("products")).getScreenshotAs(OutputType.BYTES);
+
+                      assertArrayEquals(new byte[] {(byte) 0x89, 'P', 'N', 'G'}, Arrays.copyOf(page, 4));
+                      assertTrue(products.length > 0);
+                  }
+              }
+        - type: list
+          items:
+            - '`Keys.TAB`, `Keys.ENTER`, `Keys.ESCAPE` and other special keys can be sent to an element or through `ActionChains`/`Actions`.'
+            - 'Holding Shift with `key_down`/`key_up` types capitals, just as a user would.'
+            - '`execute_script` passes WebElements and values as `arguments[0]`, `arguments[1]` …, and returns JavaScript values converted to Python or Java types.'
+            - 'Inside a shadow root only CSS selectors work; XPath does not cross shadow boundaries.'
+    practical_implementation:
+      blocks:
+        - type: heading
+          text: When to use JavaScript — and when not to
+        - type: table
+          headers: [Reasonable uses, Avoid]
+          rows:
+            - ['Reading values that have no WebDriver command (counts, scroll position, localStorage)', 'Clicking elements a user cannot click — it hides real defects such as overlapping elements']
+            - ['Setting inputs that are locale-dependent, such as dates, when the test is about something else', 'Filling in forms that should be tested as a user would fill them']
+            - ['Scrolling an element into view: `arguments[0].scrollIntoView()`', 'Working around a missing wait']
+            - ['Preparing test state, such as clearing localStorage', 'Removing elements (pop-ups, banners) instead of handling them']
+        - type: heading
+          text: Screenshots on failure
+        - type: paragraph
+          text: >-
+            A screenshot taken when a test fails is often the fastest way to understand the failure. Take it in the
+            fixture tear-down or a test listener — the frameworks lesson shows how — and attach it to the report.
+    scenarios:
+      blocks:
+        - type: paragraph
+          text: >-
+            A test clicked "Place order" with JavaScript because a normal click failed with "element click intercepted".
+            The test passed; customers could not order on small laptop screens, because a cookie banner covered the
+            button. The JavaScript click had hidden a real defect. The team replaced it with a normal click after
+            accepting the banner, at a laptop-sized window — and the test then caught the overlap until it was fixed.
+    common_mistakes:
+      blocks:
+        - type: list
+          items:
+            - '**Forgetting `perform()`** at the end of an action chain — nothing happens.'
+            - '**Using JavaScript clicks to "fix" intercepted clicks** — investigate what is covering the element.'
+            - '**Typing dates in one fixed format** that works only on the author''s machine locale.'
+            - '**Expecting `find_element` from the page to reach inside shadow DOM.**'
+    exercises_intermediate:
+      blocks:
+        - type: exercise
+          prompt: 'Write the Python code to scroll the "Place order" button on /checkout into view and click it normally.'
+          solution: '`button = driver.find_element(By.ID, "continue")`, then `driver.execute_script("arguments[0].scrollIntoView({block: ''center''});", button)`, then `button.click()`. The click is still a real WebDriver click, so overlaps are still detected. (Selenium also scrolls automatically before clicking; explicit scrolling helps with sticky headers.)'
+        - type: exercise
+          prompt: 'How would you read the shop cart from localStorage after adding two products?'
+          solution: '`driver.execute_script("return JSON.parse(localStorage.getItem(''practice-cart''));")` returns a list of product ids, for example `[1, 3]`.'
+    interview_questions:
+      blocks:
+        - type: qa
+          items:
+            - q: How do you perform mouse hover and right-click in Selenium?
+              a: >-
+                With the Actions API: `ActionChains(driver).move_to_element(el).perform()` for hover and
+                `context_click(el)` for right-click (Java: `new Actions(driver).moveToElement(el).perform()` and
+                `contextClick(el)`). `double_click`, `drag_and_drop`, `key_down` and `key_up` work the same way.
+            - q: How do you handle shadow DOM elements?
+              a: >-
+                Find the shadow host element, get its shadow root (`element.shadow_root` in Python, `getShadowRoot()` in
+                Java) and search inside it with CSS selectors. Nested components need one step per shadow root.

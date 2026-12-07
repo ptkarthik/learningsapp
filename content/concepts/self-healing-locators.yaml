@@ -1,0 +1,270 @@
+slug: self-healing-locators
+title: Self-Healing Locators — How They Work and When to Trust Them
+summary: Understand how self-healing test tools find a replacement when a locator breaks, compare healing with simply writing resilient locators, and learn to spot when healing hides a real bug and how to judge vendor claims.
+baseDifficulty: intermediate
+estMinutes: 40
+technologies: [ai-testing, playwright, typescript]
+techVersionNote: Locator examples run with Playwright 1.65.2 (TypeScript, Chromium) against the practice web shop on port 3414. Tool descriptions as of December 2026.
+provenance:
+  authorKind: ai
+  model: claude-opus-5-5
+  promptVersion: batch9-1
+prerequisites:
+  - { slug: playwright-locators, strength: required }
+  - { slug: selenium-locators, strength: recommended }
+  - { slug: ai-in-testing-overview, strength: recommended }
+objectives:
+  beginner:
+    - Explain what a self-healing locator is and why tools offer it.
+    - Explain why resilient, user-facing locators reduce the need for healing.
+    - Name the main risk of healing — passing tests that hide real defects.
+  intermediate:
+    - Describe how healing tools choose a replacement element (attribute similarity, DOM history, AI).
+    - Set rules for reviewing healed locators.
+    - Evaluate a self-healing product's claims with a trial and the right questions.
+references:
+  - url: https://playwright.dev/docs/locators
+    title: Locators
+    publisher: Playwright
+    isOfficial: true
+  - url: https://playwright.dev/docs/best-practices#use-locators
+    title: Best Practices — Use locators
+    publisher: Playwright
+    isOfficial: true
+  - url: https://healenium.io/
+    title: Healenium
+    publisher: Healenium
+    isOfficial: true
+  - url: https://playwright.dev/docs/test-agents
+    title: Playwright Test Agents
+    publisher: Playwright
+    isOfficial: true
+
+levels:
+  beginner:
+    what_is:
+      blocks:
+        - type: paragraph
+          text: >-
+            A **self-healing locator** is a locator that a tool repairs automatically at run time. When the stored
+            locator (say `#login-btn`) no longer finds an element, the tool searches the page for the element that
+            *most looks like* the one it found before — same text, similar attributes, similar position in the page
+            — uses it, and usually reports the new locator.
+    why_exists:
+      blocks:
+        - type: paragraph
+          text: >-
+            UI tests often fail for boring reasons: a developer renamed an id, wrapped a button in a new `div`, or a
+            framework generated new class names. Each failure needs someone to investigate and update the locator.
+            On large suites that maintenance is expensive, so tools promise to do it automatically.
+    analogy:
+      blocks:
+        - type: paragraph
+          text: >-
+            A postman whose usual house number was repainted. A sensible postman notices that the house with the same
+            name, same colour door and same family is now number 14, delivers the letter, and tells the office the
+            address changed. A careless one delivers to whichever house looks closest — even if the family moved out.
+            Good healing is the first postman; dangerous healing is the second.
+    simple_explanation:
+      blocks:
+        - type: table
+          headers: [Approach, When the page changes]
+          rows:
+            - ['Brittle locator (`div > div:nth-child(3) > button`)', 'Breaks at the smallest layout change']
+            - ['Resilient locator (`getByRole(''button'', { name: ''Log in'' })`)', 'Survives changes to ids, classes and structure; breaks only if what the user sees changes']
+            - ['Self-healing locator', 'Tool guesses a replacement when the locator breaks; may be right or wrong']
+        - type: callout
+          tone: tip
+          text: >-
+            Most "healing" problems disappear when locators are based on what the user sees — role, label, text — or
+            on stable test ids agreed with developers. Fix locator quality first; consider healing only for what is
+            left.
+    practical_implementation:
+      blocks:
+        - type: paragraph
+          text: >-
+            The example shows three ideas in Playwright: user-facing locators, `locator.or()` for an alternative you
+            accept on purpose, and a tiny "healing" helper that tries fallbacks but **records every fallback** so a
+            person reviews it. All three tests passed against the practice shop.
+        - type: code
+          language: typescript
+          caption: tests/resilient-locators.spec.ts
+          code: |
+            import { test, expect, type Locator, type Page } from '@playwright/test';
+
+            // A tiny "healing" helper: try the preferred locator, fall back to others,
+            // and REPORT every fallback so a person reviews it. It never hides the change.
+            async function healingLocator(page: Page, name: string, candidates: Locator[]): Promise<Locator> {
+              for (const [index, candidate] of candidates.entries()) {
+                if ((await candidate.count()) === 1) {
+                  if (index > 0) {
+                    test.info().annotations.push({ type: 'healed-locator', description: `${name}: used fallback #${index}` });
+                  }
+                  return candidate;
+                }
+              }
+              throw new Error(`${name}: no candidate matched exactly one element`);
+            }
+
+            test('user-facing locators survive markup changes', async ({ page }) => {
+              await page.goto('/login');
+              // Role + accessible name: still works if ids, classes or the DOM structure change.
+              await page.getByLabel('Username').fill('alice');
+              await page.getByLabel('Password').fill('alice-pass');
+              await page.getByRole('button', { name: 'Log in' }).click();
+              await expect(page.getByRole('status')).toHaveText('Welcome, alice!');
+            });
+
+            test('locator.or() states an accepted alternative up front', async ({ page }) => {
+              await page.goto('/login');
+              const loginButton = page.getByRole('button', { name: 'Log in' }).or(page.getByRole('button', { name: 'Sign in' }));
+              await expect(loginButton).toBeVisible();
+            });
+
+            test('a fallback is recorded as an annotation, not silently accepted', async ({ page }) => {
+              await page.goto('/login');
+              const button = await healingLocator(page, 'login button', [
+                page.locator('#login-btn'), // old id that no longer exists
+                page.getByTestId('login-button'),
+              ]);
+              await button.click();
+              await expect(page).toHaveURL(/\/login\?error=1$/); // empty form: still a real check of the outcome
+              expect(test.info().annotations).toContainEqual({ type: 'healed-locator', description: 'login button: used fallback #1' });
+            });
+        - type: list
+          items:
+            - 'Annotations appear in the HTML report, so a healed locator is visible to the team instead of hidden in a green run.'
+            - '`locator.or()` is not healing: you decide in advance which alternatives are acceptable (for example during a planned button rename).'
+            - 'The helper only accepts a candidate that matches exactly one element — a guess that matches several elements is rejected.'
+            - 'Note the last assertion still checks the **outcome** (the error page). Healing a locator is only safe when the test also verifies the result.'
+    common_mistakes:
+      blocks:
+        - type: list
+          items:
+            - '**Healing as a substitute for good locators** — brittle CSS paths everywhere, "fixed" at run time.'
+            - '**Nobody reads the healing report**, so the stored locators drift further from reality every week.'
+            - '**Tests that check only that a click happened**, so healing onto the wrong element still passes.'
+    exercises_beginner:
+      blocks:
+        - type: exercise
+          prompt: 'A "Delete" button''s id changed from #del to #remove. A healing tool finds two buttons with similar attributes — "Delete" and "Delete all". What could go wrong, and what protects you?'
+          solution: >-
+            The tool might pick "Delete all" and the test would delete everything — and still pass if it only checks
+            that a click happened. Protection: user-facing locators (`getByRole('button', { name: 'Delete', exact:
+            true })`), rejecting ambiguous matches, and assertions on the outcome (exactly one item removed).
+        - type: exercise
+          prompt: 'Rewrite `page.locator(''form > div:nth-child(3) > button'')` for the practice login page as a resilient locator.'
+          solution: "`page.getByRole('button', { name: 'Log in' })` — or `page.getByTestId('login-button')` if the team prefers test ids."
+    interview_questions:
+      blocks:
+        - type: qa
+          items:
+            - q: What is a self-healing locator, and what is its main risk?
+              a: >-
+                A locator that a tool replaces automatically when it stops matching, by finding the most similar
+                element. The main risk is healing onto the wrong element, or onto an element that should no longer
+                be there, so a test passes while the product is broken.
+            - q: Would you use self-healing in a new Playwright project?
+              a: >-
+                I would start with resilient, user-facing locators and test ids, which remove most locator
+                breakage. If healing is used later, every healed locator must be reported and reviewed, and tests
+                must assert outcomes, not just actions.
+    topic_assessment:
+      blocks:
+        - type: qa
+          items:
+            - q: What reduces the need for healing more than any tool?
+              a: 'Resilient locators based on role, label, text or agreed test ids.'
+            - q: Why must a healed test still assert the outcome?
+              a: 'Because the healed element may be the wrong one; only an outcome check shows the action did what was intended.'
+            - q: Is `locator.or()` self-healing?
+              a: 'No — it lists alternatives you chose in advance; nothing is guessed at run time.'
+  intermediate:
+    internals:
+      blocks:
+        - type: heading
+          text: How healing tools pick a replacement
+        - type: table
+          headers: [Technique, How it works, Weakness]
+          rows:
+            - ['Multiple stored attributes', 'Records id, name, text, classes, position when the test passes; on failure, scores candidates by how many attributes still match', 'Similar-looking elements (Save / Save as) score alike']
+            - ['DOM history comparison', 'Stores the page structure from the last passing run and finds the element whose path and surroundings changed least (Healenium works this way for Selenium)', 'Needs a passing run first; large redesigns confuse it']
+            - ['Visual matching', 'Compares the element''s image or position with a stored screenshot', 'Theme changes, translations and responsive layouts']
+            - ['AI / LLM-based', 'Gives a model the failing step and a page snapshot and asks which element is meant (Playwright''s healer agent edits the test this way)', 'Can be confidently wrong; costs time and money per heal']
+        - type: paragraph
+          text: >-
+            Two styles matter for review. **Run-time healing** (many commercial tools, Healenium) swaps the element
+            during the run and reports the change afterwards; the test code may stay unchanged until someone accepts
+            the suggestion. **Code-level healing** (an agent such as Playwright's healer) edits the test file, which
+            you review as a normal diff. Code-level changes are easier to audit; run-time healing can keep a test
+            green for weeks without anyone looking.
+    practical_implementation:
+      blocks:
+        - type: heading
+          text: Rules for using healing safely
+        - type: steps
+          items:
+            - title: Report every heal
+              text: 'A healed run is a warning, not a pass: show it in the report (annotation, label, separate status) and on the team dashboard.'
+            - title: Review and accept explicitly
+              text: 'A person accepts the new locator into the code or rejects it. Unreviewed heals expire.'
+            - title: Never heal assertions
+              text: 'Healing may change how an element is found, never what the test expects (texts, values, counts).'
+            - title: Reject ambiguous matches
+              text: 'If several candidates score alike, fail the test instead of choosing.'
+            - title: Do not heal in release gates
+              text: 'For the final checks before a release, a broken locator should fail, so a person looks.'
+        - type: heading
+          text: Evaluating a self-healing product
+        - type: list
+          items:
+            - '**Ask for the failure mode:** what happens when it heals onto the wrong element? How would we notice?'
+            - '**Trial with planted changes:** rename ids, add a similar second button, remove a feature entirely. Count correct heals, wrong heals, and correctly failed tests — the last one matters most.'
+            - '**Measure review effort:** time to understand and accept each heal.'
+            - '**Check data flow:** does the tool send page content (which may include test data) to a cloud service?'
+            - '**Compare with the cheap alternative:** how many of the broken locators would resilient locators have avoided?'
+    scenarios:
+      blocks:
+        - type: paragraph
+          text: >-
+            A team's healing tool reported a 99% pass rate for months. A customer then reported that the "Apply
+            voucher" button did nothing. The investigation showed that the button had been removed by mistake in a
+            refactor, and the tool had healed the test onto the "Apply" button of the newsletter form next to it. The
+            test only checked that no error appeared. The team made heals fail the build until reviewed, and added an
+            assertion that the order total changes after applying a voucher.
+    common_mistakes:
+      blocks:
+        - type: list
+          items:
+            - '**Trusting the pass rate** of a suite that heals silently.'
+            - '**Evaluating a tool only on renamed ids** — the easy case. Test removed features and look-alike elements.'
+            - '**Letting AI healers change expected values** along with locators.'
+            - '**No owner for heal reviews**, so accepted and rejected heals are never decided.'
+    exercises_intermediate:
+      blocks:
+        - type: exercise
+          prompt: 'Design a 30-minute trial of a healing tool with four planted changes. What do you plant and what result do you expect for each?'
+          solution: >-
+            (1) Rename a button id → should heal correctly. (2) Change a CSS class used by a locator → should heal.
+            (3) Add a look-alike button ("Save as" next to "Save") and rename the original → should fail or ask, not
+            guess. (4) Remove a feature entirely → must fail. Record correct heals, wrong heals and correct failures;
+            any wrong heal or a heal in case 4 is a serious finding.
+        - type: exercise
+          prompt: 'Why is code-level healing (an agent editing the test file) easier to audit than run-time healing?'
+          solution: >-
+            The change appears as a diff in a pull request, is reviewed and recorded in Git history, and the test code
+            always shows what is really used. Run-time healing can use a different element than the code says,
+            without anyone reviewing it.
+    interview_questions:
+      blocks:
+        - type: qa
+          items:
+            - q: How would you evaluate a vendor's "self-healing reduces maintenance by 80%" claim?
+              a: >-
+                Ask what was measured and on which apps, then run our own trial with planted changes, including
+                look-alike elements and removed features. Count wrong heals and missed failures, measure review time,
+                check data flow, and compare with the effect of simply improving our locators.
+            - q: How do you stop self-healing from hiding bugs?
+              a: >-
+                Report and review every heal, never heal assertions, reject ambiguous matches, assert outcomes in
+                every test, and turn healing off for release-gate runs.

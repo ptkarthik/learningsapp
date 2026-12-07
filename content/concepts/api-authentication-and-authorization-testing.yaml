@@ -1,0 +1,456 @@
+slug: api-authentication-and-authorization-testing
+title: Testing API Authentication and Authorization
+summary: How APIs identify callers (API keys, Basic, bearer tokens, JWT, OAuth 2.0) and decide what they may do — and how to test 401 versus 403, token handling, and the authorization flaws in the OWASP API Security Top 10.
+baseDifficulty: intermediate
+estMinutes: 55
+technologies: [api-testing]
+provenance:
+  authorKind: ai
+  model: claude-opus-5-5
+  promptVersion: batch5-1
+prerequisites:
+  - { slug: api-testing-fundamentals, strength: required }
+  - { slug: api-testing-with-python-requests, strength: recommended }
+objectives:
+  beginner:
+    - Explain the difference between authentication and authorization.
+    - Describe API keys, Basic authentication, bearer tokens and JWTs.
+    - Choose between 401 and 403 and test both.
+  intermediate:
+    - Test token handling — missing, malformed, tampered, wrongly signed and expired tokens.
+    - Test object-level, property-level and function-level authorization with a role matrix.
+    - Explain the OAuth 2.0 client credentials flow and how to use it safely in test automation.
+references:
+  - url: https://www.rfc-editor.org/rfc/rfc9110#name-401-unauthorized
+    title: 'RFC 9110: 401 Unauthorized and 403 Forbidden'
+    publisher: IETF
+    isOfficial: true
+  - url: https://www.rfc-editor.org/rfc/rfc7519
+    title: 'RFC 7519: JSON Web Token (JWT)'
+    publisher: IETF
+    isOfficial: true
+  - url: https://www.rfc-editor.org/rfc/rfc6750
+    title: 'RFC 6750: OAuth 2.0 Bearer Token Usage'
+    publisher: IETF
+    isOfficial: true
+  - url: https://www.rfc-editor.org/rfc/rfc6749
+    title: 'RFC 6749: The OAuth 2.0 Authorization Framework'
+    publisher: IETF
+    isOfficial: true
+  - url: https://api-security.owasp.org/editions/2023/en/0x11-t10/
+    title: OWASP API Security Top 10 — 2023
+    publisher: OWASP
+    isOfficial: true
+
+levels:
+  beginner:
+    what_is:
+      blocks:
+        - type: list
+          items:
+            - '**Authentication** answers *who are you?* — the caller proves an identity with a password, key or token.'
+            - '**Authorization** answers *what are you allowed to do?* — the server checks whether that identity may perform this action on this resource.'
+        - type: paragraph
+          text: >-
+            Both happen on every protected API request. Testing them means proving that the right callers get in, the
+            wrong ones are kept out, and nobody can do more than their role allows.
+    why_exists:
+      blocks:
+        - type: paragraph
+          text: >-
+            APIs expose data and actions directly, without a user interface to hide buttons. If the server forgets one
+            check, anyone who can send an HTTP request can read other customers' orders or delete records. Broken
+            authorization is the most common serious API vulnerability — it holds first place in the OWASP API Security
+            Top 10 (2023) — and functional tests that only use one happy-path user never find it.
+    analogy:
+      blocks:
+        - type: paragraph
+          text: >-
+            A hotel: showing your passport at reception is authentication. The key card you receive is your token. The
+            card opening your room and the gym, but not other guests' rooms or the staff office, is authorization. A
+            tester tries the card on every door it should *not* open.
+    simple_explanation:
+      blocks:
+        - type: table
+          caption: Common ways APIs authenticate callers
+          headers: [Scheme, How the caller sends it, Notes]
+          rows:
+            - [API key, 'A header such as `X-API-Key: abc123` (sometimes a query parameter)', 'Identifies an application rather than a user; keep it out of URLs, which end up in logs']
+            - [Basic authentication, '`Authorization: Basic <base64 of user:password>`', 'Base64 is an encoding, not encryption — only safe over HTTPS (RFC 7617)']
+            - [Bearer token, '`Authorization: Bearer <token>`', 'Whoever holds ("bears") the token can use it, so protect it like a password (RFC 6750)']
+            - [Session cookie, 'A `Cookie` header set by the server at login', 'Common for browser apps']
+        - type: code_variants
+          caption: Base64 is not encryption — anyone can decode Basic credentials
+          variants:
+            python: |
+              import base64
+
+              encoded = base64.b64encode(b"alice:alice-pass").decode()
+              print(f"Authorization: Basic {encoded}")  # Authorization: Basic YWxpY2U6YWxpY2UtcGFzcw==
+              print(base64.b64decode(encoded).decode())  # alice:alice-pass
+            javascript: |
+              const encoded = Buffer.from('alice:alice-pass').toString('base64');
+              console.log(`Authorization: Basic ${encoded}`); // Authorization: Basic YWxpY2U6YWxpY2UtcGFzcw==
+              console.log(Buffer.from(encoded, 'base64').toString()); // alice:alice-pass
+            java: |
+              import java.util.Base64;
+
+              public class Main {
+                  public static void main(String[] args) {
+                      String encoded = Base64.getEncoder().encodeToString("alice:alice-pass".getBytes());
+                      System.out.println("Authorization: Basic " + encoded); // Authorization: Basic YWxpY2U6YWxpY2UtcGFzcw==
+                      System.out.println(new String(Base64.getDecoder().decode(encoded))); // alice:alice-pass
+                  }
+              }
+        - type: heading
+          text: JSON Web Tokens (JWT)
+        - type: paragraph
+          text: >-
+            Many bearer tokens are **JWTs** (RFC 7519): three Base64url-encoded parts separated by dots —
+            `header.payload.signature`. The payload holds **claims** such as `sub` (subject, the user id), `exp`
+            (expiry time) and often a role. The signature lets the server detect any change to the header or payload.
+            A standard signed JWT is **not encrypted**: anyone holding it can read the claims, so it must never contain
+            secrets.
+        - type: heading
+          text: 401 or 403?
+        - type: table
+          headers: [Status, Meaning, Example]
+          rows:
+            - ['`401 Unauthorized`', 'Not authenticated: credentials are missing, invalid or expired. The response must include a `WWW-Authenticate` header naming the scheme (RFC 9110).', 'No token, a tampered token, an expired token']
+            - ['`403 Forbidden`', 'Authenticated (or not needed), but not allowed to do this.', 'A normal user tries to delete a book, or to edit another user''s book']
+        - type: callout
+          tone: note
+          text: >-
+            Despite its name, `401 Unauthorized` is about authentication. RFC 9110 also allows a server to answer `404 Not
+            Found` instead of `403` to hide that a resource exists. Either can be correct — test that the API does what
+            its documentation says, consistently.
+    practical_implementation:
+      blocks:
+        - type: heading
+          text: Authentication tests against the practice API
+        - type: code
+          language: python
+          caption: test_authentication.py
+          code: |
+            import base64
+            import hashlib
+            import hmac
+            import json
+            import time
+
+            import pytest
+            import requests
+
+            BASE_URL = "http://localhost:3333"
+            TIMEOUT = 5
+            BOOK = {"title": "T", "author": "A", "year": 2000}
+
+
+            def b64url_decode(part):
+                return json.loads(base64.urlsafe_b64decode(part + "=" * (-len(part) % 4)))
+
+
+            def b64url_encode(data):
+                return base64.urlsafe_b64encode(json.dumps(data).encode()).rstrip(b"=").decode()
+
+
+            def login(username, password):
+                return requests.post(
+                    f"{BASE_URL}/auth/login", json={"username": username, "password": password}, timeout=TIMEOUT
+                )
+
+
+            def token_for(username):
+                response = login(username, f"{username}-pass")
+                assert response.status_code == 200, response.text
+                return response.json()["token"]
+
+
+            def create_book(authorization):
+                headers = {"Authorization": authorization} if authorization else {}
+                return requests.post(f"{BASE_URL}/books", json=BOOK, headers=headers, timeout=TIMEOUT)
+
+
+            def test_valid_token_is_accepted():
+                assert create_book(f"Bearer {token_for('alice')}").status_code == 201
+
+
+            def test_wrong_password_and_unknown_user_get_the_same_answer():
+                wrong_password = login("alice", "wrong")
+                unknown_user = login("mallory", "wrong")
+
+                assert wrong_password.status_code == unknown_user.status_code == 401
+                # Identical responses stop attackers discovering which user names exist.
+                assert wrong_password.json() == unknown_user.json()
+
+
+            def test_jwt_claims_are_readable_by_anyone():
+                header, payload, _signature = token_for("alice").split(".")
+
+                assert b64url_decode(header) == {"alg": "HS256", "typ": "JWT"}
+                claims = b64url_decode(payload)
+                assert (claims["name"], claims["role"]) == ("alice", "user")
+                assert claims["exp"] - claims["iat"] == 3600  # valid for one hour
+                assert "password" not in claims
+
+
+            def tampered(token, kind):
+                header, payload, signature = token.split(".")
+                claims = b64url_decode(payload)
+                if kind == "role changed to admin":
+                    return f"{header}.{b64url_encode({**claims, 'role': 'admin'})}.{signature}"
+                if kind == "alg none":
+                    return f"{b64url_encode({'alg': 'none', 'typ': 'JWT'})}.{payload}."
+                if kind == "signed with a guessed key":
+                    body = f"{header}.{payload}"
+                    forged = hmac.new(b"secret", body.encode(), hashlib.sha256).digest()
+                    return f"{body}.{base64.urlsafe_b64encode(forged).rstrip(b'=').decode()}"
+                raise ValueError(kind)
+
+
+            @pytest.mark.parametrize(
+                "make_header",
+                [
+                    lambda token: None,
+                    lambda token: token,
+                    lambda token: f"Token {token}",
+                    lambda token: "Bearer not-a-jwt",
+                    lambda token: f"Bearer {tampered(token, 'role changed to admin')}",
+                    lambda token: f"Bearer {tampered(token, 'alg none')}",
+                    lambda token: f"Bearer {tampered(token, 'signed with a guessed key')}",
+                ],
+                ids=["no header", "no scheme", "wrong scheme", "malformed", "tampered payload", "alg none", "wrong key"],
+            )
+            def test_bad_credentials_are_rejected_with_401(make_header):
+                response = create_book(make_header(token_for("alice")))
+
+                assert response.status_code == 401
+                assert response.headers["WWW-Authenticate"] == "Bearer"
+
+
+            def test_expired_token_is_rejected():
+                # The practice API's signing key is public (it is in practice-api.mjs), so this test can sign an
+                # expired token. For real systems, ask developers for short-lived test tokens or a test signing key.
+                now = int(time.time())
+                header = b64url_encode({"alg": "HS256", "typ": "JWT"})
+                payload = b64url_encode({"sub": "1", "name": "alice", "role": "user", "iat": now - 7200, "exp": now - 3600})
+                signature = hmac.new(b"practice-only-secret", f"{header}.{payload}".encode(), hashlib.sha256).digest()
+                expired = f"{header}.{payload}.{base64.urlsafe_b64encode(signature).rstrip(b'=').decode()}"
+
+                assert create_book(f"Bearer {expired}").status_code == 401
+        - type: list
+          items:
+            - '**tampered payload** — changing `role` to `admin` without re-signing must fail; otherwise anyone can promote themselves.'
+            - '**alg none** — a classic JWT attack: the token claims it needs no signature. Servers must accept only the algorithms they expect.'
+            - '**wrong key** — a token signed with a guessed key must fail signature checking.'
+            - 'Every rejection checks for `WWW-Authenticate: Bearer`, which RFC 9110 requires on a `401`.'
+    common_mistakes:
+      blocks:
+        - type: list
+          items:
+            - '**Testing every endpoint with one admin user** — authorization defects are invisible to a user who may do everything.'
+            - '**Accepting 401 and 403 interchangeably.** They mean different things to clients: a 401 tells them to log in again.'
+            - '**Putting real tokens or passwords in test code or repositories.** Read them from environment variables or the CI secret store.'
+            - '**Logging full tokens** in test output or reports, where anyone with CI access can reuse them.'
+    exercises_beginner:
+      blocks:
+        - type: exercise
+          prompt: 'For each case, which status should the practice API return? (a) DELETE /books/1 with no token. (b) DELETE /books/1 as alice. (c) DELETE /books/1 as admin. (d) DELETE /books/999 as admin.'
+          solution: '(a) `401` — not authenticated. (b) `403` — authenticated but only admins may delete. (c) `204` — deleted. (d) `404` — allowed, but the book does not exist.'
+        - type: exercise
+          prompt: 'A JWT payload decodes to `{"sub": "42", "role": "user", "exp": 1767225600, "email": "a@example.com", "pwd": "S3cret!"}`. What is wrong?'
+          solution: 'The token contains a password (`pwd`). JWT payloads are only Base64url-encoded, so anyone who sees the token can read it. Report it as a security defect; tokens should carry only the claims the server needs.'
+    interview_questions:
+      blocks:
+        - type: qa
+          items:
+            - q: What is the difference between 401 and 403?
+              a: >-
+                401 Unauthorized means the request is not authenticated — credentials are missing, invalid or expired —
+                and the response includes a WWW-Authenticate header. 403 Forbidden means the server knows who you are
+                (or authentication would not help) but you are not permitted to perform the action.
+            - q: How do you test JWT-based authentication?
+              a: >-
+                Check that valid tokens work and that missing, malformed, wrong-scheme, tampered, `alg: none`, wrongly
+                signed and expired tokens all return 401; decode the payload to confirm it carries no secrets and has a
+                sensible expiry; and check that changing claims such as the role or user id is detected.
+    topic_assessment:
+      blocks:
+        - type: qa
+          items:
+            - q: Is a standard signed JWT encrypted?
+              a: No. Its payload is Base64url-encoded and readable by anyone who has the token; the signature only protects it from changes.
+            - q: Which header must a 401 response include?
+              a: '`WWW-Authenticate`, naming the authentication scheme (for example `Bearer`).'
+  intermediate:
+    internals:
+      blocks:
+        - type: heading
+          text: Authorization flaws in the OWASP API Security Top 10 (2023)
+        - type: table
+          headers: [Risk, What goes wrong, How to test]
+          rows:
+            - ['API1 Broken Object Level Authorization (BOLA)', 'A user can read or change *another user''s* object by changing an id in the request', 'Create an object as user A; read, update and delete it as user B']
+            - ['API2 Broken Authentication', 'Weak login, token or session handling', 'Bad, expired and forged tokens; brute-force protection; credential errors that reveal which users exist']
+            - ['API3 Broken Object Property Level Authorization', 'The API returns properties the caller should not see, or lets the caller set properties they should not (mass assignment)', 'Check responses contain no internal fields; send extra properties such as `role` or `ownerId` and check they are rejected or ignored']
+            - ['API5 Broken Function Level Authorization', 'A normal user can call administrative functions', 'Call every admin endpoint as each non-admin role']
+        - type: paragraph
+          text: >-
+            The systematic tool is a **role matrix**: list every endpoint and method down one side, every role across the
+            top, and the expected status in each cell. Then automate every cell — not only the ones the UI exposes.
+        - type: code
+          language: python
+          caption: test_authorization.py
+          code: |
+            import pytest
+            import requests
+
+            BASE_URL = "http://localhost:3333"
+            TIMEOUT = 5
+            BOOK = {"title": "T", "author": "A", "year": 2000}
+
+
+            @pytest.fixture(autouse=True)
+            def reset_data():
+                requests.post(f"{BASE_URL}/reset", timeout=TIMEOUT).raise_for_status()
+
+
+            def headers_for(username):
+                if username is None:
+                    return {}
+                response = requests.post(
+                    f"{BASE_URL}/auth/login",
+                    json={"username": username, "password": f"{username}-pass"},
+                    timeout=TIMEOUT,
+                )
+                return {"Authorization": f"Bearer {response.json()['token']}"}
+
+
+            # Book 1 belongs to admin. Expected status for each role (None = anonymous).
+            MATRIX = [
+                ("GET", "/books/1", None, 200),
+                ("GET", "/books/1", "alice", 200),
+                ("POST", "/books", None, 401),
+                ("POST", "/books", "alice", 201),
+                ("PUT", "/books/1", None, 401),
+                ("PUT", "/books/1", "alice", 403),  # not her book
+                ("PUT", "/books/1", "admin", 200),
+                ("DELETE", "/books/1", None, 401),
+                ("DELETE", "/books/1", "alice", 403),  # admin-only function
+                ("DELETE", "/books/1", "admin", 204),
+            ]
+
+
+            @pytest.mark.parametrize("method, path, user, expected", MATRIX, ids=lambda v: str(v))
+            def test_role_matrix(method, path, user, expected):
+                body = BOOK if method in ("POST", "PUT") else None
+
+                response = requests.request(method, BASE_URL + path, json=body, headers=headers_for(user), timeout=TIMEOUT)
+
+                assert response.status_code == expected, response.text
+
+
+            def test_object_level_authorization_between_users():
+                alice, bob = headers_for("alice"), headers_for("bob")
+                book_id = requests.post(f"{BASE_URL}/books", json=BOOK, headers=alice, timeout=TIMEOUT).json()["id"]
+
+                as_bob = requests.put(
+                    f"{BASE_URL}/books/{book_id}", json={**BOOK, "title": "Changed by Bob"}, headers=bob, timeout=TIMEOUT
+                )
+                as_alice = requests.put(
+                    f"{BASE_URL}/books/{book_id}", json={**BOOK, "title": "Changed by Alice"}, headers=alice, timeout=TIMEOUT
+                )
+
+                assert (as_bob.status_code, as_alice.status_code) == (403, 200)
+                assert requests.get(f"{BASE_URL}/books/{book_id}", timeout=TIMEOUT).json()["title"] == "Changed by Alice"
+
+
+            @pytest.mark.parametrize("extra", [{"ownerId": 1}, {"id": 999}, {"role": "admin"}])
+            def test_mass_assignment_is_rejected(extra):
+                response = requests.post(f"{BASE_URL}/books", json={**BOOK, **extra}, headers=headers_for("alice"), timeout=TIMEOUT)
+
+                assert response.status_code == 400
+                assert any(detail.startswith("unknown field") for detail in response.json()["details"])
+
+
+            def test_internal_properties_are_never_returned():
+                books = requests.get(f"{BASE_URL}/books", timeout=TIMEOUT).json()["items"]
+
+                assert all(set(book) == {"id", "title", "author", "year", "available"} for book in books)
+        - type: callout
+          tone: warning
+          text: >-
+            Run security tests only against systems you own or are explicitly authorised to test, such as your team's
+            test environment. Forged tokens and access-control probes against someone else's API can be illegal.
+    practical_implementation:
+      blocks:
+        - type: heading
+          text: OAuth 2.0 in test automation
+        - type: paragraph
+          text: >-
+            **OAuth 2.0** (RFC 6749) is a framework in which an **authorization server** issues access tokens that a
+            client then sends to the API as bearer tokens. For automated tests and service-to-service calls, the usual
+            flow is the **client credentials grant**: the test suite authenticates as a registered client, not as a
+            person.
+        - type: code
+          language: text
+          caption: Client credentials grant (RFC 6749, section 4.4)
+          code: |
+            POST /oauth/token HTTP/1.1
+            Host: auth.example.com
+            Authorization: Basic <base64 of client_id:client_secret>
+            Content-Type: application/x-www-form-urlencoded
+
+            grant_type=client_credentials&scope=books.read
+
+            HTTP/1.1 200 OK
+            Content-Type: application/json
+
+            {"access_token": "eyJ...", "token_type": "Bearer", "expires_in": 3600}
+        - type: list
+          items:
+            - '**Get one token per test run** (in a session-scoped fixture or global setup) and refresh it before it expires — do not request a token for every test.'
+            - '**Keep the client secret in the CI secret store** and read it from an environment variable; use a test-only client with minimal scopes.'
+            - '**For flows involving a user** (the authorization code grant with PKCE), automated tests usually use pre-provisioned test users and an API to obtain tokens, rather than driving the login page every time.'
+            - '**Test the scopes:** a token with only `books.read` must be refused when it tries to write. RFC 6750 recommends `403` with the error code `insufficient_scope` in the `WWW-Authenticate` header.'
+    scenarios:
+      blocks:
+        - type: paragraph
+          text: >-
+            A tester notices that the URL of their own invoice is `/api/invoices/10234`. They log in as a second test
+            customer and request `/api/invoices/10233` — and receive another customer's invoice, address included. Every
+            functional test had passed because each test only read its own data. This is BOLA, the top API risk; the fix
+            checks ownership on every object access, and the team adds a two-user test for every endpoint that takes an
+            id.
+    common_mistakes:
+      blocks:
+        - type: list
+          items:
+            - '**Checking authorization only in the UI** (hiding buttons) instead of on the server for every request.'
+            - '**Only testing GET for BOLA.** Updates and deletes by id need the same cross-user tests.'
+            - '**Sequential, guessable ids** make BOLA easier to exploit — but random ids are not a fix; the ownership check is.'
+            - '**Tokens that never expire**, or are not invalidated when a user''s role is removed.'
+    exercises_intermediate:
+      blocks:
+        - type: exercise
+          prompt: 'Extend the role matrix with bob for `PUT /books/1` and `DELETE /books/1`, and with admin for `POST /books`. What are the expected statuses?'
+          solution: '`("PUT", "/books/1", "bob", 403)` — not his book; `("DELETE", "/books/1", "bob", 403)` — admin only; `("POST", "/books", "admin", 201)` — any logged-in user may create books.'
+        - type: exercise
+          prompt: 'An API returns `404` when bob requests alice''s private document, and `404` for a document id that does not exist. Is this a defect?'
+          solution: 'Not necessarily. RFC 9110 allows answering `404` instead of `403` to hide that a resource exists, which also prevents bob from discovering valid ids. Check that the behaviour is consistent and documented, and that bob still cannot read, change or delete the document.'
+    interview_questions:
+      blocks:
+        - type: qa
+          items:
+            - q: What is BOLA and how do you test for it?
+              a: >-
+                Broken Object Level Authorization: the API does not check that the caller may access the specific object
+                whose id is in the request, so changing the id exposes other users' data. Test by creating an object as
+                one user and trying to read, update and delete it as another user (and anonymously), expecting 403 or
+                404 and no change to the object.
+            - q: How do you manage authentication in an automated API test suite?
+              a: >-
+                Use dedicated test users or OAuth clients with minimal permissions; obtain tokens once per run through an
+                API (for example the client credentials grant) in a fixture or global setup; refresh before expiry; read
+                secrets from environment variables or the CI secret store; never log full tokens; and include negative
+                tests for missing, invalid and expired tokens and for every role.

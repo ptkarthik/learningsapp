@@ -1,0 +1,414 @@
+slug: security-testing-for-testers
+title: Security Testing for Testers (OWASP Top 10)
+summary: What security testing means for a QA engineer, how the OWASP Top 10:2025 maps to tests you can write, and a runnable
+  pytest suite that checks authentication, access control and input handling of an API.
+baseDifficulty: intermediate
+estMinutes: 60
+technologies:
+- security-testing
+- python
+- api-testing
+techVersionNote: Tests run with Python 3, pytest 9.0.2 and requests 2.32.5 against the course practice API (Node.js). Categories
+  follow the OWASP Top 10:2025.
+provenance:
+  authorKind: ai
+  model: claude-opus-5-5
+  promptVersion: gaps-1
+prerequisites:
+- slug: api-testing-fundamentals
+  strength: required
+- slug: selenium-with-pytest-and-testng
+  strength: recommended
+objectives:
+  beginner:
+  - Explain what security testing is and how it differs from penetration testing
+  - Name the OWASP Top 10:2025 categories and give one tester check for each
+  - Write a test that proves an endpoint rejects requests without a valid token
+  intermediate:
+  - Automate access-control tests (horizontal and vertical privilege escalation) for an API
+  - Test token tampering, mass assignment and error-message leakage
+  - Decide which security checks belong in every CI run and which need a specialist
+references:
+- url: https://owasp.org/Top10/
+  title: OWASP Top 10
+  publisher: OWASP Foundation
+  isOfficial: true
+- url: https://owasp.org/www-project-web-security-testing-guide/
+  title: OWASP Web Security Testing Guide
+  publisher: OWASP Foundation
+  isOfficial: true
+- url: https://owasp.org/www-project-api-security/
+  title: OWASP API Security Project
+  publisher: OWASP Foundation
+  isOfficial: true
+- url: https://cheatsheetseries.owasp.org/
+  title: OWASP Cheat Sheet Series
+  publisher: OWASP Foundation
+  isOfficial: true
+levels:
+  beginner:
+    what_is:
+      blocks:
+      - type: paragraph
+        text: 'Security testing checks that a system protects its data and functions from people who should not reach them,
+          and keeps working safely when someone sends it hostile input. For a QA engineer it is mostly about rules you can
+          state and check: "a normal user cannot delete books", "a forged token is refused", "an error page does not show
+          the stack trace".'
+      - type: paragraph
+        text: 'Penetration testing is different: a security specialist actively attacks a system, chains weaknesses together
+          and tries to get as far as possible. Testers do not replace that work. Testers add automated security checks that
+          run on every build, so the most common mistakes are caught long before a pen test.'
+    why_exists:
+      blocks:
+      - type: paragraph
+        text: 'Most real breaches come from ordinary bugs, not clever hacks: an endpoint that forgot to check the owner, a
+          debug setting left on in production, a library with a known hole. These are exactly the kind of mistakes functional
+          tests miss, because functional tests use the happy path with the right user.'
+      - type: callout
+        tone: tip
+        text: A security test is often a normal functional test run as the wrong user, with the wrong token, or with input
+          nobody expected. You already have the skills; you need the habit of asking "who else could call this?"
+    analogy:
+      blocks:
+      - type: paragraph
+        text: Think of a hotel. Functional testing checks that your key card opens your room. Security testing checks that
+          your card does not open the room next door, that a photocopy of the card does not work, and that the front desk
+          does not read out other guests' room numbers when you ask the wrong question.
+    simple_explanation:
+      blocks:
+      - type: paragraph
+        text: The OWASP Top 10 is a list, published by the OWASP Foundation, of the most important risk categories for web
+          applications. The 2025 edition is the current one. It is not a checklist of tests, but it is a good map of where
+          to look.
+      - type: table
+        caption: OWASP Top 10:2025 and a check a tester can automate for each
+        headers:
+        - Category
+        - What goes wrong
+        - Tester check
+        rows:
+        - - A01 Broken Access Control
+          - Users act outside their permissions
+          - Call each endpoint as another user or role and expect 403
+        - - A02 Security Misconfiguration
+          - Unsafe defaults or debug settings
+          - Scan response headers; check that error pages and admin consoles are not exposed
+        - - A03 Software Supply Chain Failures
+          - Vulnerable or tampered dependencies and build tools
+          - Run a dependency scanner in CI; fail on known critical issues
+        - - A04 Cryptographic Failures
+          - Sensitive data not protected
+          - Check HTTPS only; passwords and tokens never in URLs or logs
+        - - A05 Injection
+          - Input treated as code (SQL and others)
+          - Send quotes and script text; expect safe storage and no errors
+        - - A06 Insecure Design
+          - The design itself allows abuse
+          - Test business rules such as limits and workflow order
+        - - A07 Authentication Failures
+          - Weak login or session handling
+          - Wrong password; forged or expired token; generic error messages
+        - - A08 Software or Data Integrity Failures
+          - Unverified updates or data
+          - Reject tampered signed data; check unsigned updates are refused
+        - - A09 Security Logging and Alerting Failures
+          - Attacks are not recorded
+          - Check that failed logins and 403s create log entries
+        - - A10 Mishandling of Exceptional Conditions
+          - Errors leave the system unsafe or leak details
+          - Send broken input; expect clean 4xx with no internals
+      - type: callout
+        tone: warning
+        text: Only test systems you own or have written permission to test. Running security tools against someone else's
+          site can be illegal even if you mean no harm. Everything in this lesson runs against the local practice API.
+    practical_implementation:
+      blocks:
+      - type: paragraph
+        text: 'Start the practice API from the API testing lessons (node practice-api.mjs, it listens on port 3333). It has
+          three users: alice and bob are normal users, admin is an admin. Normal users can create books and edit their own;
+          only admins can delete. Install the test tools:'
+      - type: code
+        language: bash
+        caption: Set up
+        code: |
+          python -m venv .venv
+          # Windows: .venv\Scripts\activate    macOS/Linux: source .venv/bin/activate
+          pip install pytest requests
+      - type: paragraph
+        text: 'The suite below is grouped by risk. Read the comments: each test states the rule it protects. Note that every
+          "cannot" test is paired with a "can" test, so a 403 proves a rule rather than a broken endpoint.'
+      - type: code
+        language: python
+        caption: tests/test_access_control.py
+        code: |
+          """Security checks a tester can automate: authentication and access control (OWASP A01, A07)."""
+          import base64
+          import json
+          import os
+
+          import pytest
+          import requests
+
+          BASE = os.environ.get("API_URL", "http://localhost:3333")
+
+
+          def login(username, password):
+              r = requests.post(f"{BASE}/auth/login", json={"username": username, "password": password}, timeout=5)
+              r.raise_for_status()
+              return r.json()["token"]
+
+
+          def auth(token):
+              return {"Authorization": f"Bearer {token}"}
+
+
+          def b64url(data: dict) -> str:
+              return base64.urlsafe_b64encode(json.dumps(data).encode()).rstrip(b"=").decode()
+
+
+          NEW_BOOK = {"title": "Security Testing Notes", "author": "QA Team", "year": 2024}
+
+
+          @pytest.fixture(autouse=True)
+          def fresh_data():
+              requests.post(f"{BASE}/reset", timeout=5)
+
+
+          @pytest.fixture
+          def alice():
+              return login("alice", "alice-pass")
+
+
+          @pytest.fixture
+          def bob():
+              return login("bob", "bob-pass")
+
+
+          # --- authentication -------------------------------------------------------
+          @pytest.mark.parametrize("headers", [
+              {},                                         # no header at all
+              {"Authorization": "Bearer"},                # scheme but no token
+              {"Authorization": "Basic YWRtaW46YWRtaW4="},  # wrong scheme
+              {"Authorization": "Bearer not.a.jwt"},      # garbage token
+          ])
+          def test_write_without_valid_token_is_rejected(headers):
+              r = requests.post(f"{BASE}/books", json=NEW_BOOK, headers=headers, timeout=5)
+              assert r.status_code == 401
+              assert r.headers["WWW-Authenticate"] == "Bearer"
+
+
+          def test_wrong_password_gives_generic_message():
+              r1 = requests.post(f"{BASE}/auth/login", json={"username": "alice", "password": "nope"}, timeout=5)
+              r2 = requests.post(f"{BASE}/auth/login", json={"username": "nobody", "password": "nope"}, timeout=5)
+              # Same status and text, so an attacker cannot tell which usernames exist.
+              assert r1.status_code == r2.status_code == 401
+              assert r1.json() == r2.json()
+
+
+          def test_token_with_edited_role_is_rejected(alice):
+              header, payload, signature = alice.split(".")
+              claims = json.loads(base64.urlsafe_b64decode(payload + "=="))
+              claims["role"] = "admin"                    # privilege escalation attempt
+              forged = f"{header}.{b64url(claims)}.{signature}"
+              r = requests.delete(f"{BASE}/books/1", headers=auth(forged), timeout=5)
+              assert r.status_code == 401
+
+
+          def test_unsigned_alg_none_token_is_rejected():
+              forged = f"{b64url({'alg': 'none', 'typ': 'JWT'})}.{b64url({'sub': '3', 'role': 'admin', 'exp': 9999999999})}."
+              r = requests.delete(f"{BASE}/books/1", headers=auth(forged), timeout=5)
+              assert r.status_code == 401
+
+
+          # --- access control -------------------------------------------------------
+          def test_user_cannot_delete_books(alice):
+              r = requests.delete(f"{BASE}/books/1", headers=auth(alice), timeout=5)
+              assert r.status_code == 403
+              assert requests.get(f"{BASE}/books/1", timeout=5).status_code == 200  # still there
+
+
+          def test_user_cannot_change_someone_elses_book(alice, bob):
+              created = requests.post(f"{BASE}/books", json=NEW_BOOK, headers=auth(alice), timeout=5).json()
+              changed = {**NEW_BOOK, "title": "Changed by Bob"}
+              r = requests.put(f"{BASE}/books/{created['id']}", json=changed, headers=auth(bob), timeout=5)
+              assert r.status_code == 403
+              assert requests.get(f"{BASE}/books/{created['id']}", timeout=5).json()["title"] == NEW_BOOK["title"]
+
+
+          def test_owner_can_change_own_book(alice):
+              created = requests.post(f"{BASE}/books", json=NEW_BOOK, headers=auth(alice), timeout=5).json()
+              r = requests.put(f"{BASE}/books/{created['id']}", json={**NEW_BOOK, "year": 2025}, headers=auth(alice), timeout=5)
+              assert r.status_code == 200          # the positive case proves the 403s are not a broken endpoint
+
+
+          # --- input handling -------------------------------------------------------
+          def test_client_cannot_set_owner_field(alice):
+              r = requests.post(f"{BASE}/books", json={**NEW_BOOK, "ownerId": 2}, headers=auth(alice), timeout=5)
+              assert r.status_code == 400                          # mass assignment blocked
+              assert "unknown field: ownerId" in r.json()["details"]
+
+
+          @pytest.mark.parametrize("title", ["' OR '1'='1", "<script>alert(1)</script>", "Robert'); DROP TABLE books;--"])
+          def test_hostile_text_is_stored_as_plain_data(alice, title):
+              r = requests.post(f"{BASE}/books", json={**NEW_BOOK, "title": title}, headers=auth(alice), timeout=5)
+              assert r.status_code == 201
+              assert r.headers["Content-Type"].startswith("application/json")   # never served as HTML
+              assert requests.get(f"{BASE}/books/{r.json()['id']}", timeout=5).json()["title"] == title
+              assert requests.get(f"{BASE}/books", timeout=5).json()["total"] == 4   # nothing dropped or leaked
+
+
+          def test_error_responses_do_not_leak_internals(alice):
+              r = requests.post(f"{BASE}/books", data="{broken", headers={**auth(alice), "Content-Type": "application/json"}, timeout=5)
+              assert r.status_code == 400
+              body = r.text.lower()
+              for leak in ("stack", "syntaxerror", "at json.parse", "node:", "\\\\", "/home/"):
+                  assert leak not in body
+      - type: code
+        language: text
+        caption: Run it
+        code: |
+          $ API_URL=http://localhost:3333 python -m pytest -q tests
+          ...............                                          [100%]
+          15 passed in 0.90s
+      - type: paragraph
+        text: 'All 15 pass because the practice API is written to be safe. The value of the suite is what happens when a developer
+          later breaks a rule: the build goes red the same day.'
+    common_mistakes:
+      blocks:
+      - type: list
+        items:
+        - Testing only with the admin account, so missing permission checks never show up.
+        - Asserting only "not 200". A 500 is also "not 200" and usually means the check crashed rather than worked; assert
+          the exact 401 or 403.
+        - Putting real passwords or tokens in the test code. Use test accounts and read secrets from environment variables.
+        - Treating a clean scanner report as proof of security. Scanners find common patterns; access-control bugs need tests
+          that know your business rules.
+        - Running attack payloads against a shared or production environment.
+    exercises_beginner:
+      blocks:
+      - type: exercise
+        prompt: Add a test that checks a normal user (bob) cannot delete a book that bob created himself. Which status code
+          should you expect, and why is this still a security test?
+        solution: 'Log in as bob, create a book, then DELETE /books/{id} with bob''s token and assert 403. The rule is "only
+          admins delete", so ownership does not matter. It is a vertical privilege check: a lower role trying an admin action.'
+      - type: exercise
+        prompt: 'Write a test that confirms a token works for reading nothing extra: GET /books/1 must not return the ownerId
+          field.'
+        solution: requests.get(f"{BASE}/books/1").json() and assert "ownerId" not in body. Hiding internal fields keeps data
+          exposure low (an access-control and design concern).
+    interview_questions:
+      blocks:
+      - type: qa
+        items:
+        - q: What is the difference between authentication and authorization?
+          a: 'Authentication answers "who are you?" (login, tokens). Authorization answers "what are you allowed to do?" (roles,
+            ownership). Most serious API bugs are authorization bugs: the user is real but reaches data that is not theirs.'
+        - q: How would you start security testing on a project with none?
+          a: Add access-control and authentication tests for the most sensitive endpoints, run a dependency scanner and a
+            baseline scanner such as ZAP in CI, and agree with developers which failures block a release. Bring in specialists
+            for a pen test before major releases.
+        - q: Why pair a negative security test with a positive one?
+          a: A 403 could come from a broken endpoint or bad test data. The positive test (the owner can do it) proves the
+            endpoint works, so the 403 really shows the rule.
+    topic_assessment:
+      blocks:
+      - type: qa
+        items:
+        - q: Which OWASP Top 10:2025 category is first, and what is a typical test for it?
+          a: A01 Broken Access Control. Call an endpoint as a user who should not have access and assert 403 (and that nothing
+            changed).
+        - q: A login endpoint returns "user not found" for unknown names and "wrong password" for known ones. Why is this
+            a problem?
+          a: It lets an attacker find valid usernames (user enumeration). Both cases should return the same status and message.
+        - q: Is it safe to run injection payloads against the staging site of another company "just to look"?
+          a: No. Only test systems you own or have written permission to test.
+  intermediate:
+    internals:
+      blocks:
+      - type: paragraph
+        text: 'The practice API signs tokens with HMAC-SHA256 (a JSON Web Token, JWT). A token is three base64url parts: header,
+          claims and signature. Anyone can decode and edit the first two; only the server can make a matching signature. That
+          is why the forged-role test changes the claims but keeps the old signature: the server recomputes the signature,
+          sees a mismatch, and returns 401.'
+      - type: paragraph
+        text: 'The alg none test checks a classic library bug: some JWT libraries used to accept a token that says "no signature
+          needed". A good server ignores the algorithm the client claims and always verifies with its own key and algorithm.'
+      - type: list
+        items:
+        - 'Horizontal escalation: same role, someone else''s data (bob edits alice''s book). Needs ownership checks on every
+          object ID; OWASP API Security calls this broken object level authorization.'
+        - 'Vertical escalation: a higher role''s action (alice deletes). Needs role checks on every endpoint, not only hidden
+          buttons in the UI.'
+        - 'Mass assignment: the client sends fields it should not control (ownerId, role, price). The server must accept only
+          an allow-list of fields.'
+    practical_implementation:
+      blocks:
+      - type: paragraph
+        text: Scale the access-control tests with a matrix instead of writing one test per case. List each endpoint, each
+          role, and the expected status, and let pytest generate the cases. When a new endpoint is added, the matrix forces
+          someone to decide who may call it.
+      - type: code
+        language: python
+        caption: Access matrix pattern
+        code: |
+          MATRIX = [
+              # method, path,        role,    expected
+              ("DELETE", "/books/1", "alice", 403),
+              ("DELETE", "/books/1", "admin", 204),
+              ("DELETE", "/books/1", None,    401),
+          ]
+
+          @pytest.mark.parametrize("method,path,role,expected", MATRIX)
+          def test_access_matrix(method, path, role, expected):
+              headers = auth(login(role, f"{role}-pass")) if role else {}
+              r = requests.request(method, f"{BASE}{path}", headers=headers, timeout=5)
+              assert r.status_code == expected
+      - type: paragraph
+        text: In CI, run these tests with the rest of the API suite. They are fast (under a second here) and deterministic,
+          so they can block a merge. Slower scans, such as the ZAP baseline scan in the next lesson, can run nightly or on
+          the main branch.
+    scenarios:
+      blocks:
+      - type: paragraph
+        text: A shop adds GET /orders/{id}. The UI only shows a user's own orders, so manual testing found nothing. An automated
+          test that logs in as user B and requests user A's order ID returns 200 with A's address. That is broken object level
+          authorization, the most common serious API bug, found by a ten-line test.
+      - type: paragraph
+        text: A developer adds a field isAdmin to the user model and binds the request body directly to it. The mass-assignment
+          test (send an unexpected field, expect 400 or the field ignored) fails, and the change is fixed before release.
+    common_mistakes:
+      blocks:
+      - type: list
+        items:
+        - Testing access only through the UI. Attackers call the API directly; hidden buttons are not a control.
+        - Using sequential test data so that "someone else's ID" is always ID 1. Create the other user's object inside the
+          test.
+        - Forgetting to check that the forbidden action had no effect. A 403 after the delete already happened is still a
+          bug.
+        - Logging tokens or passwords in test output. Do not print them, and do not run pytest with -l (show locals) where
+          tokens are held in variables.
+    exercises_intermediate:
+      blocks:
+      - type: exercise
+        prompt: Extend the access matrix to cover PUT /books/{id} for alice (owner), bob (not owner), admin and no token.
+          Create the book as alice inside a fixture. What statuses do you expect?
+        solution: alice 200, bob 403, admin 200, no token 401. The fixture should create the book with alice's token and give
+          the ID to the test, so the matrix does not depend on seed data.
+      - type: exercise
+        prompt: Write a test that sends an expired token. How can you produce one without waiting an hour?
+        solution: You cannot sign a valid token without the server key, so ask developers for a test hook or a short-lived
+          token setting in the test environment. A forged expired token only proves the signature check. Discuss this with
+          the team rather than weakening the server.
+    interview_questions:
+      blocks:
+      - type: qa
+        items:
+        - q: What is broken object level authorization and how do you test for it?
+          a: An API returns or changes an object without checking that the caller may access that specific object. Test it
+            by creating an object as user A and requesting it with user B's token; expect 403 or 404 and no data.
+        - q: Which security checks would you put in every pull request pipeline?
+          a: Fast, deterministic ones - access-control and authentication API tests, secret scanning and dependency scanning.
+            Longer dynamic scans run nightly or before release.
+        - q: Why should a server ignore the alg field sent in a JWT?
+          a: The client controls it. If the server trusts it, an attacker can choose a weak or "none" algorithm. The server
+            should verify with its own fixed key and algorithm.

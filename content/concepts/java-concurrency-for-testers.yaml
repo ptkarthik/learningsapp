@@ -1,0 +1,1112 @@
+slug: java-concurrency-for-testers
+title: Java Concurrency for Testers
+summary: What every automation engineer needs to know about threads — Thread and ExecutorService, futures and CompletableFuture, race conditions and thread safety, atomic and concurrent classes, ThreadLocal and why parallel tests need one WebDriver per thread, JUnit parallel execution and testing a system for race conditions.
+baseDifficulty: intermediate
+estMinutes: 75
+technologies: [java]
+techVersionNote: Run on JDK 21.0.3 with Maven 3.9.9 and JUnit 6.1.3 (release 21). Virtual threads and ExecutorService as AutoCloseable need Java 21 / 19+.
+provenance:
+  authorKind: ai
+  model: claude-opus-5-5
+  promptVersion: java-core-1
+prerequisites:
+  - { slug: java-lambdas-and-streams, strength: required }
+  - { slug: java-exceptions, strength: required }
+  - { slug: selenium-grid-and-ci, strength: recommended }
+objectives:
+  beginner:
+    - Explain threads, why parallel test runs need them and what can go wrong.
+    - Run tasks on an ExecutorService and collect results with Future, with a timeout.
+    - Recognise a race condition and fix it with AtomicInteger, synchronized or a concurrent collection.
+    - Explain why a static WebDriver breaks parallel tests and how ThreadLocal fixes it.
+  intermediate:
+    - Combine asynchronous calls with CompletableFuture, including timeouts and error handling.
+    - Enable JUnit parallel execution and keep shared resources safe.
+    - Write a concurrency test that starts many threads at the same moment with CountDownLatch.
+  advanced:
+    - Explain visibility, happens-before and volatile, and why "it worked on my machine" is not proof of thread safety.
+    - Avoid ThreadLocal leaks in thread pools and deadlocks between locks.
+    - Choose between platform threads, virtual threads and pool sizes for I/O-heavy test work.
+references:
+  - url: https://docs.oracle.com/en/java/javase/21/core/concurrency.html
+    title: Concurrency (Java SE 21 Core Libraries)
+    publisher: Oracle
+    isOfficial: true
+  - url: https://docs.oracle.com/en/java/javase/21/core/virtual-threads.html
+    title: Virtual Threads (Java 21)
+    publisher: Oracle
+    isOfficial: true
+  - url: https://docs.oracle.com/en/java/javase/21/docs/api/java.base/java/util/concurrent/CompletableFuture.html
+    title: CompletableFuture (Java 21 API)
+    publisher: Oracle
+    isOfficial: true
+  - url: https://docs.oracle.com/en/java/javase/21/docs/api/java.base/java/lang/ThreadLocal.html
+    title: ThreadLocal (Java 21 API)
+    publisher: Oracle
+    isOfficial: true
+  - url: https://docs.junit.org/current/user-guide/#writing-tests-parallel-execution
+    title: JUnit User Guide — Parallel Execution
+    publisher: JUnit
+    isOfficial: true
+  - url: https://docs.oracle.com/javase/specs/jls/se21/html/jls-17.html
+    title: Java Language Specification — Threads and Locks
+    publisher: Oracle
+    isOfficial: true
+
+levels:
+  beginner:
+    what_is:
+      blocks:
+        - type: paragraph
+          text: >-
+            A **thread** is a path of execution inside a program. Every Java program starts with one (the main thread),
+            and can start more so that several things happen at the same time: four browsers running tests in
+            parallel, twenty API calls sent at once in a load check, a background job polled while a test continues.
+            **Concurrency** is about structuring code so that these threads cooperate correctly — without corrupting
+            shared data.
+        - type: table
+          headers: [Tool, Use it for]
+          rows:
+            - ['`Thread`', 'Understanding the basics; rarely created by hand in real code']
+            - ['`ExecutorService`', 'A pool of threads that runs submitted tasks; returns `Future`s']
+            - ['`CompletableFuture`', 'Chaining and combining asynchronous results']
+            - ['`AtomicInteger`, `ConcurrentHashMap`', 'Shared counters and maps that are safe without locks']
+            - ['`synchronized`', 'Letting only one thread at a time run a block of code']
+            - ['`ThreadLocal<T>`', 'One separate value per thread — such as one WebDriver per test thread']
+    why_exists:
+      blocks:
+        - type: paragraph
+          text: >-
+            Test suites grow, and running them one test at a time becomes too slow, so teams run tests in parallel —
+            JUnit and TestNG parallel modes, Surefire forks, Selenium Grid. The moment tests share a thread pool, every
+            `static` field, shared list or shared driver becomes a source of random failures that never happen when a
+            test runs alone. Testers also need concurrency to **test** systems: does the shop oversell the last item
+            when ten customers click "Buy" at the same moment? Understanding threads turns these from mysterious
+            flakiness into explainable, fixable bugs.
+    analogy:
+      blocks:
+        - type: paragraph
+          text: >-
+            Threads are cooks in one kitchen. With one cook nothing collides. With four cooks sharing one knife (a shared
+            WebDriver), one cook picks it up while another is mid-cut. ThreadLocal gives each cook their own knife. A
+            race condition is two cooks both checking "is there still an egg?", both seeing "yes", and both using it —
+            but there was only one.
+    simple_explanation:
+      blocks:
+        - type: code
+          language: java
+          caption: The basic tools in a few lines
+          code: |
+            // A thread runs a Runnable; join() waits for it to finish
+            Thread worker = new Thread(() -> System.out.println("running in " + Thread.currentThread().getName()));
+            worker.start();
+            worker.join();
+
+            // A pool runs many tasks; a Future holds a result that arrives later
+            try (ExecutorService pool = Executors.newFixedThreadPool(4)) {   // closes and waits at the end (Java 19+)
+                Future<Integer> status = pool.submit(() -> callHealthEndpoint());
+                int code = status.get(5, TimeUnit.SECONDS);                   // wait at most 5 s
+            }
+
+            // One value per thread
+            ThreadLocal<WebDriver> driver = ThreadLocal.withInitial(ChromeDriver::new);
+            driver.get();      // each thread gets (and keeps) its own browser
+            driver.remove();   // clean up when the thread's test is done
+        - type: list
+          items:
+            - '**Race condition:** the result depends on the timing of threads. `count++` looks like one step but is read–add–write; two threads can read the same old value and one update is lost.'
+            - '**Thread-safe:** works correctly when used by several threads at once. `String`, records with immutable fields, `AtomicInteger` and `ConcurrentHashMap` are; `ArrayList`, `HashMap`, `StringBuilder` and Selenium''s `WebDriver` are not.'
+            - '**The safest shared state is no shared state:** give each thread its own objects, or share only immutable ones.'
+    practical_implementation:
+      blocks:
+        - type: code
+          language: xml
+          caption: pom.xml
+          code: |
+            <?xml version="1.0" encoding="UTF-8"?>
+            <project xmlns="http://maven.apache.org/POM/4.0.0"
+                     xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+                     xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
+              <modelVersion>4.0.0</modelVersion>
+              <groupId>com.example</groupId>
+              <artifactId>java-concurrency</artifactId>
+              <version>1.0-SNAPSHOT</version>
+
+              <properties>
+                <maven.compiler.release>21</maven.compiler.release>
+                <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
+              </properties>
+
+              <dependencies>
+                <dependency>
+                  <groupId>org.junit.jupiter</groupId>
+                  <artifactId>junit-jupiter</artifactId>
+                  <version>6.1.3</version>
+                  <scope>test</scope>
+                </dependency>
+              </dependencies>
+
+              <build>
+                <plugins>
+                  <plugin>
+                    <groupId>org.apache.maven.plugins</groupId>
+                    <artifactId>maven-compiler-plugin</artifactId>
+                    <version>3.16.0</version>
+                  </plugin>
+                  <plugin>
+                    <groupId>org.apache.maven.plugins</groupId>
+                    <artifactId>maven-surefire-plugin</artifactId>
+                    <version>3.6.1</version>
+                  </plugin>
+                </plugins>
+              </build>
+            </project>
+        - type: code
+          language: java
+          caption: src/main/java/com/example/concurrency/FakeDriver.java
+          code: |
+            package com.example.concurrency;
+
+            import java.util.concurrent.atomic.AtomicInteger;
+
+            /** Stands in for a WebDriver: like a real browser, it is NOT thread-safe. */
+            public class FakeDriver {
+
+                private static final AtomicInteger NEXT_ID = new AtomicInteger(1);
+
+                private final int id = NEXT_ID.getAndIncrement();
+                private final String createdBy = Thread.currentThread().getName();
+                private String currentUrl = "about:blank";
+                private boolean quit;
+
+                public void get(String url) {
+                    if (quit) {
+                        throw new IllegalStateException("driver " + id + " was already quit");
+                    }
+                    currentUrl = url;
+                }
+
+                public String currentUrl() {
+                    return currentUrl;
+                }
+
+                public void quit() {
+                    quit = true;
+                }
+
+                public int id() {
+                    return id;
+                }
+
+                public String createdBy() {
+                    return createdBy;
+                }
+            }
+        - type: code
+          language: java
+          caption: src/main/java/com/example/concurrency/DriverManager.java
+          code: |
+            package com.example.concurrency;
+
+            /** One driver per thread. Tests call DriverManager.driver() instead of sharing a static field. */
+            public final class DriverManager {
+
+                private static final ThreadLocal<FakeDriver> DRIVER = ThreadLocal.withInitial(FakeDriver::new);
+
+                private DriverManager() {
+                }
+
+                public static FakeDriver driver() {
+                    return DRIVER.get();   // created on the first call in each thread
+                }
+
+                public static void quit() {
+                    DRIVER.get().quit();
+                    DRIVER.remove();       // essential: pool threads are reused by later tests
+                }
+            }
+        - type: code
+          language: java
+          caption: src/main/java/com/example/concurrency/SeatInventory.java
+          code: |
+            package com.example.concurrency;
+
+            /** A system under test with a classic check-then-act race, and a fixed version. */
+            public class SeatInventory {
+
+                private int available;
+                private int sold;
+
+                public SeatInventory(int seats) {
+                    this.available = seats;
+                }
+
+                /** BROKEN: two threads can both see "1 seat left" and both sell it. */
+                public boolean buyUnsafe() {
+                    if (available > 0) {
+                        pause();               // widens the window, like a slow database call would
+                        available--;
+                        sold++;
+                        return true;
+                    }
+                    return false;
+                }
+
+                /** Fixed: only one thread at a time may check and update. */
+                public synchronized boolean buySafe() {
+                    if (available > 0) {
+                        pause();
+                        available--;
+                        sold++;
+                        return true;
+                    }
+                    return false;
+                }
+
+                public synchronized int sold() {
+                    return sold;
+                }
+
+                private static void pause() {
+                    try {
+                        Thread.sleep(5);
+                    } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                    }
+                }
+            }
+        - type: code
+          language: java
+          caption: src/test/java/com/example/concurrency/ConcurrencyBasicsTest.java
+          code: |
+            package com.example.concurrency;
+
+            import static org.junit.jupiter.api.Assertions.assertEquals;
+            import static org.junit.jupiter.api.Assertions.assertNotEquals;
+            import static org.junit.jupiter.api.Assertions.assertThrows;
+
+            import java.util.ArrayList;
+            import java.util.List;
+            import java.util.Map;
+            import java.util.concurrent.ConcurrentHashMap;
+            import java.util.concurrent.CountDownLatch;
+            import java.util.concurrent.ExecutionException;
+            import java.util.concurrent.ExecutorService;
+            import java.util.concurrent.Executors;
+            import java.util.concurrent.Future;
+            import java.util.concurrent.TimeUnit;
+            import java.util.concurrent.TimeoutException;
+            import java.util.concurrent.atomic.AtomicInteger;
+            import org.junit.jupiter.api.Test;
+
+            class ConcurrencyBasicsTest {
+
+                @Test
+                void threadsRunInParallelAndJoinWaits() throws InterruptedException {
+                    List<String> names = new java.util.concurrent.CopyOnWriteArrayList<>();
+                    Thread a = new Thread(() -> names.add(Thread.currentThread().getName()), "worker-a");
+                    Thread b = new Thread(() -> names.add(Thread.currentThread().getName()), "worker-b");
+                    a.start();
+                    b.start();
+                    a.join();
+                    b.join();
+                    assertEquals(2, names.size());   // order of the two names is not guaranteed
+                }
+
+                @Test
+                void executorRunsTasksAndFuturesDeliverResults() throws Exception {
+                    try (ExecutorService pool = Executors.newFixedThreadPool(3)) {
+                        List<Future<Integer>> futures = new ArrayList<>();
+                        for (int i = 1; i <= 5; i++) {
+                            int n = i;
+                            futures.add(pool.submit(() -> n * n));   // Callable: returns a value
+                        }
+                        int sum = 0;
+                        for (Future<Integer> future : futures) {
+                            sum += future.get(2, TimeUnit.SECONDS);
+                        }
+                        assertEquals(55, sum);   // 1 + 4 + 9 + 16 + 25
+                    }
+                }
+
+                @Test
+                void futureGetWithTimeoutAndFailures() {
+                    try (ExecutorService pool = Executors.newSingleThreadExecutor()) {
+                        Future<String> slow = pool.submit(() -> {
+                            Thread.sleep(2_000);
+                            return "late";
+                        });
+                        assertThrows(TimeoutException.class, () -> slow.get(100, TimeUnit.MILLISECONDS));
+                        slow.cancel(true);   // interrupt it, we no longer need it
+
+                        Future<String> broken = pool.submit(() -> {
+                            throw new IllegalStateException("service down");
+                        });
+                        ExecutionException error = assertThrows(ExecutionException.class, broken::get);
+                        assertEquals("service down", error.getCause().getMessage());   // the real exception is the cause
+                    }
+                }
+
+                @Test
+                void lostUpdatesVersusAtomicCounter() throws InterruptedException {
+                    int[] unsafe = {0};
+                    AtomicInteger safe = new AtomicInteger();
+                    try (ExecutorService pool = Executors.newFixedThreadPool(8)) {
+                        for (int i = 0; i < 8; i++) {
+                            pool.submit(() -> {
+                                for (int j = 0; j < 100_000; j++) {
+                                    unsafe[0]++;              // read-add-write: not atomic
+                                    safe.incrementAndGet();   // atomic
+                                }
+                            });
+                        }
+                    }   // close() waits for all tasks
+                    System.out.println("unsafe counter: " + unsafe[0] + ", atomic counter: " + safe.get());
+                    assertEquals(800_000, safe.get());
+                }
+
+                @Test
+                void concurrentMapForSharedResults() {
+                    Map<String, Integer> failuresPerModule = new ConcurrentHashMap<>();
+                    try (ExecutorService pool = Executors.newFixedThreadPool(4)) {
+                        for (int i = 0; i < 1_000; i++) {
+                            String module = i % 2 == 0 ? "cart" : "login";
+                            pool.submit(() -> failuresPerModule.merge(module, 1, Integer::sum));   // atomic per key
+                        }
+                    }
+                    assertEquals(Map.of("cart", 500, "login", 500), failuresPerModule);
+                }
+
+                @Test
+                void raceConditionInTheSystemUnderTest() throws InterruptedException {
+                    SeatInventory unsafeShop = new SeatInventory(1);
+                    SeatInventory safeShop = new SeatInventory(1);
+                    int unsafeSold = buyAtTheSameMoment(unsafeShop, true, 10);
+                    int safeSold = buyAtTheSameMoment(safeShop, false, 10);
+
+                    System.out.println("1 seat, 10 buyers -> unsafe sold " + unsafeSold + ", safe sold " + safeSold);
+                    assertEquals(1, safeSold);
+                }
+
+                /** Starts all buyers at once with a latch, so their requests really overlap. */
+                private int buyAtTheSameMoment(SeatInventory shop, boolean unsafe, int buyers) throws InterruptedException {
+                    CountDownLatch start = new CountDownLatch(1);
+                    AtomicInteger successes = new AtomicInteger();
+                    try (ExecutorService pool = Executors.newFixedThreadPool(buyers)) {
+                        for (int i = 0; i < buyers; i++) {
+                            pool.submit(() -> {
+                                start.await();
+                                if (unsafe ? shop.buyUnsafe() : shop.buySafe()) {
+                                    successes.incrementAndGet();
+                                }
+                                return null;
+                            });
+                        }
+                        start.countDown();   // release everyone
+                    }
+                    return successes.get();
+                }
+
+                @Test
+                void staticSharedDriverMixesUpTests() throws Exception {
+                    FakeDriver shared = new FakeDriver();                  // like a static WebDriver in a base class
+                    CountDownLatch loginOpened = new CountDownLatch(1);
+                    CountDownLatch cartOpened = new CountDownLatch(1);
+
+                    try (ExecutorService pool = Executors.newFixedThreadPool(2)) {
+                        Future<String> loginTest = pool.submit(() -> {
+                            shared.get("/login");
+                            loginOpened.countDown();
+                            cartOpened.await();                              // the other test acts meanwhile
+                            return shared.currentUrl();                      // the login test checks "its" page
+                        });
+                        pool.submit(() -> {
+                            loginOpened.await();
+                            shared.get("/cart");
+                            cartOpened.countDown();
+                            return null;
+                        });
+                        assertEquals("/cart", loginTest.get(2, TimeUnit.SECONDS));   // wrong page!
+                    }
+                }
+
+                @Test
+                void threadLocalGivesEachThreadItsOwnDriver() throws Exception {
+                    try (ExecutorService pool = Executors.newFixedThreadPool(2)) {
+                        Future<Integer> first = pool.submit(() -> {
+                            DriverManager.driver().get("/login");
+                            int id = DriverManager.driver().id();          // same thread -> same driver
+                            DriverManager.quit();
+                            return id;
+                        });
+                        Future<Integer> second = pool.submit(() -> {
+                            DriverManager.driver().get("/cart");
+                            int id = DriverManager.driver().id();
+                            DriverManager.quit();
+                            return id;
+                        });
+                        assertNotEquals(first.get(), second.get());
+                    }
+                }
+            }
+        - type: code
+          language: text
+          caption: mvn test (summary with the printed lines; the unsafe numbers change every run)
+          code: |
+            unsafe counter: 379197, atomic counter: 800000
+            1 seat, 10 buyers -> unsafe sold 10, safe sold 1
+            [INFO] Tests run: 8, Failures: 0, Errors: 0, Skipped: 0 -- in com.example.concurrency.ConcurrencyBasicsTest
+            [INFO] BUILD SUCCESS
+        - type: list
+          items:
+            - 'The unsafe counter lost most of its 800 000 increments; the `AtomicInteger` did not. The unsafe result is printed, never asserted — a test must not depend on a race.'
+            - '`try (ExecutorService pool = ...)` (Java 19+) calls `close()` at the end, which waits for submitted tasks to finish.'
+            - '`ExecutionException` wraps whatever the task threw; the useful exception is `getCause()`.'
+            - 'With one seat and ten buyers released by a latch, the unsafe shop sold the seat ten times. That is the kind of bug a concurrency test exists to find.'
+            - '`staticSharedDriverMixesUpTests` uses latches to force the bad interleaving every time, so it shows the shared-driver problem deterministically.'
+    common_mistakes:
+      blocks:
+        - type: list
+          items:
+            - '**`static WebDriver driver`** in a base class with parallel tests — tests drive each other''s browsers.'
+            - '**Sharing `ArrayList`, `HashMap` or `SimpleDateFormat`** between threads. Use concurrent collections, per-thread objects or immutable ones (`DateTimeFormatter` is immutable and safe).'
+            - '**`Future.get()` without a timeout** in a test — a stuck task hangs the whole build.'
+            - '**Forgetting to shut down executors.** Non-daemon threads can keep the JVM (and Maven) alive.'
+            - '**`Thread.sleep` to "fix" a race.** It only makes the bad timing rarer; synchronise or redesign.'
+            - '**Not calling `ThreadLocal.remove()`.** The next test on the same pool thread gets the previous test''s (already quit) driver.'
+    exercises_beginner:
+      blocks:
+        - type: exercise
+          prompt: Use an ExecutorService with 4 threads to "call" 10 fake endpoints (a Callable that returns the endpoint name's length after Thread.sleep(50)). Collect all results with invokeAll and assert their sum.
+          solution: |
+            ```java
+            List<String> endpoints = List.of("/health", "/books", "/books/1", "/auth/login", "/reset",
+                                             "/orders", "/cart", "/users", "/users/1", "/search");
+            try (ExecutorService pool = Executors.newFixedThreadPool(4)) {
+                List<Callable<Integer>> calls = endpoints.stream()
+                    .<Callable<Integer>>map(e -> () -> { Thread.sleep(50); return e.length(); })
+                    .toList();
+                int total = 0;
+                for (Future<Integer> f : pool.invokeAll(calls)) {   // waits for all
+                    total += f.get();
+                }
+                assertEquals(endpoints.stream().mapToInt(String::length).sum(), total);
+            }
+            ```
+            With 4 threads the ten 50 ms calls take about 150 ms instead of 500 ms.
+        - type: exercise
+          prompt: A test base class has `protected static List<String> createdUserIds = new ArrayList<>();` and tests run in parallel. What can go wrong, and what are two fixes?
+          solution: >-
+            Several threads call `add` at the same time on a non-thread-safe ArrayList: elements can be lost, or an
+            ArrayIndexOutOfBoundsException thrown during resizing; cleanup then misses users. Fix 1: make it an
+            instance field so each test has its own list. Fix 2: if it must be shared (for a global cleanup), use a
+            thread-safe collection such as `ConcurrentLinkedQueue` or `Collections.synchronizedList`.
+        - type: exercise
+          prompt: Rewrite `int[] counter` + `counter[0]++` from the lost-updates test with a synchronized method instead of AtomicInteger.
+          solution: |
+            ```java
+            class Counter {
+                private int value;
+
+                synchronized void increment() {
+                    value++;
+                }
+
+                synchronized int get() {
+                    return value;
+                }
+            }
+            ```
+            `synchronized` lets only one thread at a time run either method on the same Counter, and also makes the
+            updated value visible to the thread that calls `get()` afterwards.
+    interview_questions:
+      blocks:
+        - type: qa
+          items:
+            - q: Why do parallel Selenium tests need ThreadLocal<WebDriver>?
+              a: >-
+                WebDriver instances are not thread-safe and represent one browser session. With a static shared driver,
+                parallel tests navigate and click in each other's browser. ThreadLocal gives each test thread its own
+                driver while keeping the convenient static access (`DriverManager.driver()`); `remove()` after each test
+                prevents a reused pool thread from getting a stale driver.
+            - q: What is a race condition? Give an example from testing.
+              a: >-
+                A bug where the result depends on the timing of threads. Example in the product: two users buying the
+                last item and both succeeding. Example in test code: two parallel tests incrementing a shared counter or
+                using the same test user and changing its data.
+            - q: What is the difference between Runnable and Callable?
+              a: >-
+                `Runnable.run()` returns nothing and cannot throw checked exceptions. `Callable.call()` returns a value
+                and may throw checked exceptions; submitting it to an executor gives a `Future` with the result.
+            - q: How do you make a counter thread-safe?
+              a: '`AtomicInteger`/`AtomicLong` (lock-free), a `synchronized` method, or `LongAdder` for very high contention.'
+            - q: What does ExecutorService.close() do in Java 21?
+              a: >-
+                It initiates an orderly shutdown and waits until all submitted tasks have completed, which makes
+                try-with-resources the simplest way to use a short-lived pool.
+    topic_assessment:
+      blocks:
+        - type: qa
+          items:
+            - q: Is ArrayList thread-safe?
+              a: No. Use a concurrent collection, synchronisation, or keep lists per thread.
+            - q: Which exception does Future.get() throw when the task itself failed?
+              a: '`ExecutionException`, with the task''s exception as its cause.'
+            - q: What must you call when a thread is done with its ThreadLocal value?
+              a: '`remove()` — especially in thread pools, where threads are reused.'
+  intermediate:
+    internals:
+      blocks:
+        - type: heading
+          text: CompletableFuture
+        - type: paragraph
+          text: >-
+            A `Future` can only be waited for. A `CompletableFuture` can be **chained** (`thenApply`, `thenCompose`),
+            **combined** (`thenCombine`, `allOf`, `anyOf`) and given **error handling** (`exceptionally`, `handle`) and
+            **timeouts** (`orTimeout`, `completeOnTimeout`). Use it to prepare data in parallel (create a user, a
+            product and a coupon at the same time) or to fire many requests and wait for all of them. Pass your own
+            executor for I/O work; the default is the shared ForkJoinPool common pool.
+        - type: heading
+          text: Parallel execution in JUnit
+        - type: list
+          items:
+            - 'Enable it in `src/test/resources/junit-platform.properties` with `junit.jupiter.execution.parallel.enabled=true`.'
+            - '`junit.jupiter.execution.parallel.mode.default` decides whether methods run in parallel (`concurrent`) or in the same thread (`same_thread`, the default). `@Execution(ExecutionMode.CONCURRENT)` opts in a single class.'
+            - '`@ResourceLock("name")` makes tests that use the same resource (a shared account, a global setting) run one after another, while others still run in parallel. `@Isolated` runs a class alone.'
+            - 'The level of parallelism is configured with `junit.jupiter.execution.parallel.config.strategy` (dynamic by default, based on the number of CPU cores).'
+            - 'TestNG uses `parallel="methods"` and `thread-count` in testng.xml; the ThreadLocal driver pattern is the same.'
+    practical_implementation:
+      blocks:
+        - type: code
+          language: properties
+          caption: src/test/resources/junit-platform.properties
+          code: |
+            # Allow parallel execution; classes opt in with @Execution(CONCURRENT)
+            junit.jupiter.execution.parallel.enabled=true
+            junit.jupiter.execution.parallel.mode.default=same_thread
+            junit.jupiter.execution.parallel.config.strategy=fixed
+            junit.jupiter.execution.parallel.config.fixed.parallelism=3
+        - type: code
+          language: java
+          caption: src/test/java/com/example/concurrency/ParallelUiTest.java
+          code: |
+            package com.example.concurrency;
+
+            import static org.junit.jupiter.api.Assertions.assertEquals;
+            import static org.junit.jupiter.api.Assertions.assertTrue;
+
+            import java.util.Map;
+            import java.util.Set;
+            import java.util.concurrent.ConcurrentHashMap;
+            import org.junit.jupiter.api.AfterAll;
+            import org.junit.jupiter.api.AfterEach;
+            import org.junit.jupiter.api.Test;
+            import org.junit.jupiter.api.parallel.Execution;
+            import org.junit.jupiter.api.parallel.ExecutionMode;
+            import org.junit.jupiter.api.parallel.ResourceLock;
+
+            /** Simulated UI tests that run in parallel, each with its own driver from DriverManager. */
+            @Execution(ExecutionMode.CONCURRENT)
+            class ParallelUiTest {
+
+                private static final Map<Integer, String> DRIVER_THREADS = new ConcurrentHashMap<>();
+                private static final Set<String> THREADS = ConcurrentHashMap.newKeySet();
+
+                private void visit(String path) throws InterruptedException {
+                    FakeDriver driver = DriverManager.driver();
+                    driver.get(path);
+                    Thread.sleep(100);                                       // "page load": tests overlap
+                    assertEquals(path, driver.currentUrl());                 // nobody else touched this driver
+                    assertEquals(Thread.currentThread().getName(), driver.createdBy());
+                    DRIVER_THREADS.put(driver.id(), driver.createdBy());
+                    THREADS.add(Thread.currentThread().getName());
+                }
+
+                @AfterEach
+                void quitDriver() {
+                    DriverManager.quit();
+                }
+
+                @Test
+                void login() throws InterruptedException {
+                    visit("/login");
+                }
+
+                @Test
+                void cart() throws InterruptedException {
+                    visit("/cart");
+                }
+
+                @Test
+                void search() throws InterruptedException {
+                    visit("/search");
+                }
+
+                @Test
+                @ResourceLock("shared-admin-account")
+                void adminSettings() throws InterruptedException {
+                    visit("/admin/settings");
+                }
+
+                @Test
+                @ResourceLock("shared-admin-account")
+                void adminUsers() throws InterruptedException {
+                    visit("/admin/users");
+                }
+
+                @AfterAll
+                static void report() {
+                    System.out.println("drivers used: " + DRIVER_THREADS.size() + ", threads used: " + THREADS.size());
+                    assertEquals(5, DRIVER_THREADS.size());   // a fresh driver for every test, thanks to remove()
+                    assertTrue(THREADS.size() > 1, "tests should have run on more than one thread");
+                }
+            }
+        - type: code
+          language: java
+          caption: src/test/java/com/example/concurrency/CompletableFutureTest.java
+          code: |
+            package com.example.concurrency;
+
+            import static org.junit.jupiter.api.Assertions.assertEquals;
+            import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+            import static org.junit.jupiter.api.Assertions.assertThrows;
+            import static org.junit.jupiter.api.Assertions.assertTrue;
+
+            import java.util.List;
+            import java.util.concurrent.CompletableFuture;
+            import java.util.concurrent.CompletionException;
+            import java.util.concurrent.ExecutorService;
+            import java.util.concurrent.Executors;
+            import java.util.concurrent.TimeUnit;
+            import java.util.concurrent.TimeoutException;
+            import org.junit.jupiter.api.Test;
+
+            class CompletableFutureTest {
+
+                /** Pretends to call an API: waits, then returns a value. */
+                static String slowCall(String result, long millis) {
+                    try {
+                        Thread.sleep(millis);
+                    } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                    }
+                    return result;
+                }
+
+                @Test
+                void prepareTestDataInParallel() {
+                    try (ExecutorService io = Executors.newFixedThreadPool(3)) {
+                        long start = System.nanoTime();
+                        CompletableFuture<String> user = CompletableFuture.supplyAsync(() -> slowCall("user-17", 300), io);
+                        CompletableFuture<String> product = CompletableFuture.supplyAsync(() -> slowCall("SKU-9", 300), io);
+
+                        String order = user.thenCombine(product, (u, p) -> "order for " + u + " with " + p).join();
+                        long elapsedMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - start);
+
+                        assertEquals("order for user-17 with SKU-9", order);
+                        assertTrue(elapsedMs < 550, "ran in parallel, took " + elapsedMs + " ms");
+                    }
+                }
+
+                @Test
+                void waitForManyRequests() {
+                    try (ExecutorService io = Executors.newFixedThreadPool(4)) {
+                        List<CompletableFuture<Integer>> calls = List.of("/a", "/bb", "/ccc", "/dddd").stream()
+                            .map(path -> CompletableFuture.supplyAsync(() -> slowCall(path, 50).length(), io))
+                            .toList();
+                        CompletableFuture.allOf(calls.toArray(CompletableFuture[]::new)).join();
+                        int total = calls.stream().mapToInt(CompletableFuture::join).sum();
+                        assertEquals(14, total);
+                    }
+                }
+
+                @Test
+                void chainingAndErrorHandling() {
+                    CompletableFuture<Integer> status = CompletableFuture
+                        .supplyAsync(() -> { throw new IllegalStateException("connection refused"); })
+                        .thenApply(body -> 200)                                 // skipped: the stage before failed
+                        .exceptionally(error -> {
+                            assertInstanceOf(IllegalStateException.class, error.getCause());
+                            return 503;                                         // fallback value
+                        });
+                    assertEquals(503, status.join());
+                }
+
+                @Test
+                void timeoutsKeepTestsFromHanging() {
+                    CompletableFuture<String> stuck = CompletableFuture
+                        .supplyAsync(() -> slowCall("too late", 2_000))
+                        .orTimeout(200, TimeUnit.MILLISECONDS);
+                    CompletionException error = assertThrows(CompletionException.class, stuck::join);
+                    assertInstanceOf(TimeoutException.class, error.getCause());
+
+                    String withDefault = CompletableFuture
+                        .supplyAsync(() -> slowCall("too late", 2_000))
+                        .completeOnTimeout("default", 200, TimeUnit.MILLISECONDS)
+                        .join();
+                    assertEquals("default", withDefault);
+                }
+            }
+        - type: code
+          language: text
+          caption: mvn test (summary)
+          code: |
+            [INFO] Tests run: 8, Failures: 0, Errors: 0, Skipped: 0 -- in com.example.concurrency.ConcurrencyBasicsTest
+            [INFO] Tests run: 4, Failures: 0, Errors: 0, Skipped: 0 -- in com.example.concurrency.CompletableFutureTest
+            drivers used: 5, threads used: 3
+            [INFO] Tests run: 5, Failures: 0, Errors: 0, Skipped: 0 -- in com.example.concurrency.ParallelUiTest
+            [INFO] Tests run: 17, Failures: 0, Errors: 0, Skipped: 0
+            [INFO] BUILD SUCCESS
+        - type: list
+          items:
+            - 'Each test in `ParallelUiTest` checks that its driver still shows its own page after a pause in which other tests ran — impossible with a shared static driver.'
+            - '`@AfterEach` calls `DriverManager.quit()`, which calls `remove()`; that is why five tests produced five drivers on three threads.'
+            - 'The two admin tests share a `@ResourceLock`, so they never run at the same time, while the others still run in parallel with them.'
+            - '`exceptionally` receives the failure wrapped in a `CompletionException`; the original exception is its cause.'
+    scenarios:
+      blocks:
+        - type: paragraph
+          text: >-
+            **Flaky only in CI.** A Selenium suite passed locally (sequential) and failed randomly in CI with "element not
+            found" on pages the test never opened. CI ran `parallel=methods` with a `static WebDriver` in BaseTest. Moving
+            the driver into a `ThreadLocal` with `remove()` in teardown, and making every page object receive its driver
+            in the constructor, made the failures disappear.
+        - type: paragraph
+          text: >-
+            **Shared test user.** Two parallel tests logged in as the same "standard user": one changed the shipping
+            address while the other asserted on it. The team either created a unique user per test or marked the tests
+            with `@ResourceLock("standard-user")`.
+        - type: paragraph
+          text: >-
+            **Finding an overselling bug.** A tester wrote a 20-thread test with a `CountDownLatch` against the staging
+            booking API: one seat left, 20 simultaneous "book" calls. The API confirmed three bookings. The developers
+            added a database constraint and optimistic locking; the test now runs nightly.
+    common_mistakes:
+      blocks:
+        - type: list
+          items:
+            - '**Turning on `mode.default=concurrent` for an old suite** without auditing static fields, shared files and shared accounts.'
+            - '**Timing assertions that are too tight** — CI agents are slower and busier than laptops. Leave generous margins or measure trends instead.'
+            - '**Calling `join()`/`get()` immediately after `supplyAsync`**, which makes the code sequential again. Start all futures first, then wait.'
+            - '**Asserting inside other threads without collecting failures.** An AssertionError in a pool thread is stored in its Future; if nobody calls `get()`, the test passes. Always join the futures.'
+            - '**Using the common pool for blocking I/O** — it is sized for CPU work and shared with parallel streams.'
+    exercises_intermediate:
+      blocks:
+        - type: exercise
+          prompt: Write a reusable helper `int concurrently(int threads, Callable<Boolean> action)` that starts all threads at the same moment with a CountDownLatch and returns how many actions returned true. Use it to test that buySafe never sells more than the available seats.
+          solution: |
+            ```java
+            static int concurrently(int threads, Callable<Boolean> action) throws Exception {
+                CountDownLatch start = new CountDownLatch(1);
+                List<Future<Boolean>> results = new ArrayList<>();
+                try (ExecutorService pool = Executors.newFixedThreadPool(threads)) {
+                    for (int i = 0; i < threads; i++) {
+                        results.add(pool.submit(() -> {
+                            start.await();
+                            return action.call();
+                        }));
+                    }
+                    start.countDown();
+                }
+                int successes = 0;
+                for (Future<Boolean> result : results) {
+                    if (result.get()) {           // get() also rethrows failures from the threads
+                        successes++;
+                    }
+                }
+                return successes;
+            }
+
+            @Test
+            void neverOversells() throws Exception {
+                SeatInventory shop = new SeatInventory(3);
+                assertEquals(3, concurrently(20, shop::buySafe));
+            }
+            ```
+        - type: exercise
+          prompt: Make the two admin tests in ParallelUiTest independent of each other instead of locking. What would that require in a real application?
+          solution: >-
+            Give each test its own admin account (created through the API in `@BeforeEach` with a unique name, deleted
+            afterwards) so there is no shared resource left to lock. In a real application that needs an API or
+            database access to create admin users in the test environment and reliable cleanup — the test data
+            management lesson covers this.
+        - type: exercise
+          prompt: Using CompletableFuture, create three users in parallel on a 3-thread executor and fail the test if any creation takes longer than 1 second, reporting which one.
+          solution: |
+            ```java
+            try (ExecutorService io = Executors.newFixedThreadPool(3)) {
+                Map<String, CompletableFuture<String>> created = new LinkedHashMap<>();
+                for (String name : List.of("ann", "ben", "cat")) {
+                    created.put(name, CompletableFuture
+                        .supplyAsync(() -> api.createUser(name), io)
+                        .orTimeout(1, TimeUnit.SECONDS));
+                }
+                created.forEach((name, future) -> {
+                    try {
+                        future.join();
+                    } catch (CompletionException e) {
+                        fail("creating " + name + " failed: " + e.getCause());
+                    }
+                });
+            }
+            ```
+    interview_questions:
+      blocks:
+        - type: qa
+          items:
+            - q: How do you run JUnit 5/6 tests in parallel safely?
+              a: >-
+                Enable parallel execution in junit-platform.properties, choose method or class level concurrency, keep
+                per-test state in instance fields or ThreadLocals (with remove), make shared helpers thread-safe, use
+                unique test data, and protect unavoidable shared resources with @ResourceLock or @Isolated.
+            - q: What is the difference between Future and CompletableFuture?
+              a: >-
+                Future only lets you wait, check or cancel. CompletableFuture can be completed manually and chained or
+                combined with callbacks (thenApply, thenCombine, allOf), handles errors (exceptionally, handle) and
+                supports timeouts (orTimeout, completeOnTimeout) without blocking threads.
+            - q: How would you test an API for race conditions?
+              a: >-
+                Prepare a state where a conflict is possible (one item in stock), start many threads at the same instant
+                with a CountDownLatch or CyclicBarrier, send the conflicting requests, join all results, and assert the
+                invariant (at most one success, stock never negative). Repeat several times; one green run proves little.
+  advanced:
+    internals:
+      blocks:
+        - type: heading
+          text: Visibility and the Java Memory Model
+        - type: paragraph
+          text: >-
+            Thread safety is not only about atomicity. Without synchronisation, a thread may **never see** a value
+            another thread wrote — the JIT compiler and CPU caches may keep it in a register. The Java Memory Model
+            defines **happens-before** rules: unlocking a monitor happens-before a later lock of the same monitor;
+            writing a `volatile` field happens-before every later read of it; `Thread.start()` happens-before the new
+            thread's actions; a thread's actions happen-before another thread returns from `join()` on it; completing a
+            Future happens-before `get()` returns. If no such rule connects a write and a read, the read may see a stale
+            value.
+        - type: list
+          items:
+            - '`volatile` guarantees visibility and ordering for a single variable, but not atomicity — `volatile int count; count++` still loses updates.'
+            - 'Atomic classes combine visibility with atomic read-modify-write (compare-and-set).'
+            - 'Immutable objects with `final` fields are safely visible after construction (if `this` does not escape the constructor).'
+            - '"It passed 100 times" is not evidence: races depend on hardware, JIT warm-up and load. Reason about happens-before instead.'
+        - type: heading
+          text: Deadlocks
+        - type: paragraph
+          text: >-
+            A deadlock happens when thread 1 holds lock A and waits for B while thread 2 holds B and waits for A. Both wait
+            forever. Avoid it by always acquiring locks in the same global order, holding locks for short periods, never
+            calling unknown code while holding a lock, and using `tryLock` with a timeout where ordering is impossible. A
+            thread dump (`jstack <pid>` or the IDE's "Get Thread Dump") lists detected Java-level deadlocks.
+        - type: heading
+          text: Virtual threads and pool sizing
+        - type: paragraph
+          text: >-
+            Java 21 **virtual threads** are lightweight threads managed by the JVM. Blocking I/O in a virtual thread
+            releases the underlying carrier thread, so you can run thousands of concurrent HTTP calls with
+            `Executors.newVirtualThreadPerTaskExecutor()` without sizing a pool. They are ideal for I/O-bound test
+            utilities (bulk data setup, simple load checks); CPU-bound work still benefits from a pool sized near the
+            number of cores. The system under test, not your threads, is then usually the bottleneck — and rate limits
+            still apply. Browsers are a different story: each WebDriver session is an expensive external process, so
+            the useful parallelism is limited by machine or Grid capacity, not by threads.
+    practical_implementation:
+      blocks:
+        - type: code
+          language: java
+          caption: src/test/java/com/example/concurrency/ConcurrencyAdvancedTest.java
+          code: |
+            package com.example.concurrency;
+
+            import static org.junit.jupiter.api.Assertions.assertEquals;
+            import static org.junit.jupiter.api.Assertions.assertNotSame;
+            import static org.junit.jupiter.api.Assertions.assertSame;
+            import static org.junit.jupiter.api.Assertions.assertTrue;
+
+            import java.time.Duration;
+            import java.util.List;
+            import java.util.concurrent.ExecutorService;
+            import java.util.concurrent.Executors;
+            import java.util.concurrent.Future;
+            import java.util.concurrent.TimeUnit;
+            import java.util.concurrent.atomic.AtomicInteger;
+            import java.util.stream.IntStream;
+            import org.junit.jupiter.api.Test;
+
+            class ConcurrencyAdvancedTest {
+
+                private static final ThreadLocal<FakeDriver> LEAKY = ThreadLocal.withInitial(FakeDriver::new);
+
+                @Test
+                void threadLocalWithoutRemoveLeaksIntoTheNextTask() throws Exception {
+                    try (ExecutorService pool = Executors.newSingleThreadExecutor()) {   // one reused thread
+                        FakeDriver first = pool.submit(() -> {
+                            FakeDriver d = LEAKY.get();
+                            d.quit();                       // test 1 quits its driver but forgets remove()
+                            return d;
+                        }).get();
+                        FakeDriver second = pool.submit(LEAKY::get).get();   // test 2 on the same thread
+                        assertSame(first, second);          // it got the dead driver from test 1
+
+                        pool.submit(LEAKY::remove).get();   // the fix
+                        assertNotSame(first, pool.submit(LEAKY::get).get());
+                    }
+                }
+
+                @Test
+                void volatileFlagMakesTheStopSignalVisible() throws Exception {
+                    StopFlag flag = new StopFlag();
+                    try (ExecutorService pool = Executors.newSingleThreadExecutor()) {
+                        Future<Long> poller = pool.submit(() -> {
+                            long polls = 0;
+                            while (!flag.stopped) {          // reads the volatile field every time
+                                polls++;
+                            }
+                            return polls;
+                        });
+                        Thread.sleep(50);
+                        flag.stopped = true;                 // without volatile, the loop might never see this
+                        assertTrue(poller.get(2, TimeUnit.SECONDS) > 0);
+                    }
+                }
+
+                static class StopFlag {
+                    volatile boolean stopped;
+                }
+
+                @Test
+                void virtualThreadsForManyBlockingCalls() throws Exception {
+                    AtomicInteger done = new AtomicInteger();
+                    long start = System.nanoTime();
+                    try (ExecutorService executor = Executors.newVirtualThreadPerTaskExecutor()) {
+                        List<Future<?>> calls = IntStream.range(0, 1_000)
+                            .<Future<?>>mapToObj(i -> executor.submit(() -> {
+                                Thread.sleep(Duration.ofMillis(200));   // a blocking "HTTP call"
+                                return done.incrementAndGet();
+                            }))
+                            .toList();
+                        for (Future<?> call : calls) {
+                            call.get(5, TimeUnit.SECONDS);
+                        }
+                    }
+                    long elapsedMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - start);
+                    System.out.println("1000 blocking calls on virtual threads took " + elapsedMs + " ms");
+                    assertEquals(1_000, done.get());
+                    assertTrue(elapsedMs < 3_000, "took " + elapsedMs + " ms");   // 1000 x 200 ms sequentially = 200 s
+                }
+
+                @Test
+                void lockOrderingAvoidsDeadlock() throws Exception {
+                    Object accountA = new Object();
+                    Object accountB = new Object();
+                    try (ExecutorService pool = Executors.newFixedThreadPool(2)) {
+                        // Both transfers lock in the same global order (A, then B), whatever the direction.
+                        Future<String> aToB = pool.submit(() -> transfer(accountA, accountB, "A->B"));
+                        Future<String> bToA = pool.submit(() -> transfer(accountA, accountB, "B->A"));
+                        assertEquals("A->B", aToB.get(2, TimeUnit.SECONDS));
+                        assertEquals("B->A", bToA.get(2, TimeUnit.SECONDS));
+                    }
+                }
+
+                private static String transfer(Object first, Object second, String label) throws InterruptedException {
+                    synchronized (first) {
+                        Thread.sleep(20);
+                        synchronized (second) {
+                            return label;
+                        }
+                    }
+                }
+            }
+        - type: code
+          language: text
+          caption: mvn test (summary)
+          code: |
+            1000 blocking calls on virtual threads took 234 ms
+            [INFO] Tests run: 4, Failures: 0, Errors: 0, Skipped: 0 -- in com.example.concurrency.ConcurrencyAdvancedTest
+            [INFO] Tests run: 21, Failures: 0, Errors: 0, Skipped: 0
+            [INFO] BUILD SUCCESS
+        - type: list
+          items:
+            - 'The single-thread executor makes the ThreadLocal leak deterministic: the second task runs on the same thread and inherits the quit driver.'
+            - 'With virtual threads, 1 000 tasks that each block for 200 ms finish in roughly the time of one, because blocking does not hold an OS thread.'
+            - 'If `transfer` locked `(B, A)` for the B→A direction, the two threads could each hold one lock and wait forever for the other.'
+    scenarios:
+      blocks:
+        - type: paragraph
+          text: >-
+            **"Driver already quit" in the third test of every thread.** A framework used a ThreadLocal driver but only
+            called `quit()` in teardown. On a pool thread's next test, `get()` returned the quit driver and the first
+            command failed. Adding `remove()` after `quit()` fixed it — the same bug as `threadLocalWithoutRemoveLeaksIntoTheNextTask`.
+        - type: paragraph
+          text: >-
+            **A data loader that hung forever.** A test-data tool created orders on 8 threads; two threads updated
+            "customer" and "inventory" records and locked them in opposite order. A thread dump showed "Found one
+            Java-level deadlock". Enforcing one lock order (always customer first) removed it.
+        - type: paragraph
+          text: >-
+            **Bulk setup with virtual threads.** A performance team needed 20 000 accounts before each soak test. A
+            virtual-thread executor with a `Semaphore` limiting concurrent requests to 200 (the API's rate limit)
+            replaced a complex pool configuration and cut setup from 40 to 6 minutes.
+    common_mistakes:
+      blocks:
+        - type: list
+          items:
+            - '**Believing `volatile` makes `count++` safe.** It does not; use atomics or locks.'
+            - '**Pinning virtual threads** by blocking inside long `synchronized` blocks (a limitation in Java 21, improved in later releases) — prefer `ReentrantLock` in hot paths.'
+            - '**Unbounded concurrency against a real system.** Thousands of virtual threads can overload a test environment; limit with a Semaphore.'
+            - '**InheritableThreadLocal with pools.** Values are copied only when a thread is created, not when a pooled thread picks up a new task.'
+            - '**Ignoring thread dumps.** For a hung build, take one (jstack, jcmd or the IDE) before killing the process.'
+    exercises_advanced:
+      blocks:
+        - type: exercise
+          prompt: Limit the virtual-thread example to at most 50 concurrent "calls" with a Semaphore, and assert that the maximum observed concurrency never exceeded 50.
+          solution: |
+            ```java
+            Semaphore permits = new Semaphore(50);
+            AtomicInteger inFlight = new AtomicInteger();
+            AtomicInteger maxInFlight = new AtomicInteger();
+            try (ExecutorService executor = Executors.newVirtualThreadPerTaskExecutor()) {
+                for (int i = 0; i < 1_000; i++) {
+                    executor.submit(() -> {
+                        permits.acquire();
+                        try {
+                            int now = inFlight.incrementAndGet();
+                            maxInFlight.accumulateAndGet(now, Math::max);
+                            Thread.sleep(20);
+                            inFlight.decrementAndGet();
+                        } finally {
+                            permits.release();
+                        }
+                        return null;
+                    });
+                }
+            }
+            assertTrue(maxInFlight.get() <= 50);
+            ```
+        - type: exercise
+          prompt: Explain why this "wait for the page" helper may loop forever on some JVMs, and fix it. `class Page { boolean loaded; } ... while (!page.loaded) { }` with another thread setting loaded = true.
+          solution: >-
+            There is no happens-before relation between the write in one thread and the reads in the loop, so the JIT
+            may hoist the read out of the loop and spin on a stale `false` forever. Declare the field `volatile`, use an
+            `AtomicBoolean`, or better, wait on a proper synchronizer (CountDownLatch, CompletableFuture) instead of
+            busy-spinning.
+    interview_questions:
+      blocks:
+        - type: qa
+          items:
+            - q: What does volatile guarantee, and what does it not?
+              a: >-
+                Visibility and ordering: a write to a volatile field happens-before every subsequent read of it, so
+                readers see the latest value. It does not make compound actions such as `count++` atomic.
+            - q: What is a deadlock and how do you prevent it?
+              a: >-
+                Two or more threads each holding a lock the other needs, so all wait forever. Prevent it with a consistent
+                global lock order, small critical sections, no foreign calls under locks, and timed `tryLock`. Detect it
+                with a thread dump.
+            - q: What are virtual threads and when would you use them in test tooling?
+              a: >-
+                JVM-managed lightweight threads (Java 21) that release their carrier thread when blocking on I/O, so
+                you can run very many concurrent blocking tasks cheaply. Good for bulk API data setup or simple
+                concurrency checks; still limit concurrency to what the system under test can handle.
+            - q: Why must ThreadLocal values be removed in thread pools?
+              a: >-
+                Pool threads live on and run many tasks. A value left in a ThreadLocal is seen by the next task on that
+                thread (stale state, wrong user, quit driver) and keeps objects reachable, which can leak memory.

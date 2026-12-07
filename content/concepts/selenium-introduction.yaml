@@ -1,0 +1,718 @@
+slug: selenium-introduction
+title: Introduction to Selenium WebDriver
+summary: What Selenium is, how WebDriver controls a real browser through the W3C protocol, how Selenium Manager finds drivers — and your first automated browser tests in Python and Java against a local practice website.
+baseDifficulty: beginner
+estMinutes: 45
+technologies: [selenium]
+techVersionNote: Selenium 4.54 (Python and Java), tested with Chrome 158.
+provenance:
+  authorKind: ai
+  model: claude-opus-5-5
+  promptVersion: batch6-1
+prerequisites:
+  - { slug: software-testing-fundamentals, strength: recommended }
+  - { slug: unit-testing, strength: recommended }
+objectives:
+  beginner:
+    - Describe Selenium's components and the WebDriver architecture.
+    - Run the practice website and set up Selenium for Python and Java.
+    - Write and run a first browser test that logs in and checks the result.
+  intermediate:
+    - Explain the W3C WebDriver protocol, Selenium Manager and WebDriver BiDi.
+    - Configure browsers with options — headless mode, window size, other browsers.
+    - Know the difference between close() and quit() and manage the browser life cycle in tests.
+references:
+  - url: https://www.selenium.dev/documentation/
+    title: Selenium documentation
+    publisher: Selenium
+    isOfficial: true
+  - url: https://www.selenium.dev/documentation/selenium_manager/
+    title: Selenium Manager
+    publisher: Selenium
+    isOfficial: true
+  - url: https://www.w3.org/TR/webdriver2/
+    title: WebDriver (W3C)
+    publisher: W3C
+    isOfficial: true
+  - url: https://www.selenium.dev/documentation/webdriver/browsers/chrome/
+    title: Chrome specific functionality
+    publisher: Selenium
+    isOfficial: true
+
+levels:
+  beginner:
+    what_is:
+      blocks:
+        - type: paragraph
+          text: >-
+            **Selenium** is an open-source project for automating web browsers. Its core, **Selenium WebDriver**, lets a
+            program open a real browser, click, type and read the page exactly as a user would. WebDriver is also a
+            **W3C standard**, implemented by every major browser vendor, so the same test can drive Chrome, Firefox, Edge
+            and Safari.
+        - type: table
+          caption: The Selenium project
+          headers: [Component, What it is for]
+          rows:
+            - [WebDriver, 'Language libraries (Java, Python, C#, Ruby, JavaScript) for writing automated browser tests in code']
+            - [Selenium IDE, 'A browser extension that records and plays back simple interactions — useful for quick prototypes']
+            - [Selenium Grid, 'Runs tests on many browsers and machines in parallel — see the Grid lesson']
+    why_exists:
+      blocks:
+        - type: paragraph
+          text: >-
+            Many defects only appear in a real browser: JavaScript errors, broken layouts, pages that do not load, flows
+            that fail across several screens. Clicking through every flow by hand before each release is slow and
+            error-prone. Selenium automates those end-to-end checks, in many languages and browsers, and is one of the
+            most widely requested skills in SDET and QA automation jobs.
+    analogy:
+      blocks:
+        - type: paragraph
+          text: >-
+            A television and its remote control. Your test is the person pressing buttons; the Selenium library is the
+            remote; the browser driver is the receiver inside the TV that understands those signals; the browser is the
+            TV. Because the signals are standardised, one remote works with every brand of TV.
+    simple_explanation:
+      blocks:
+        - type: code
+          language: text
+          caption: How a Selenium command travels
+          code: |
+            your test ──► Selenium library ──HTTP + JSON (W3C WebDriver)──► browser driver ──► browser
+            (pytest,      (Python, Java…)                                  (chromedriver,
+             JUnit…)                                                        geckodriver,
+                                                                            msedgedriver…)
+        - type: list
+          items:
+            - 'Each call such as `driver.get(url)` or `element.click()` becomes an HTTP request to the **driver**, a small program provided by the browser vendor.'
+            - 'The driver controls the browser and sends back a JSON response.'
+            - '**Selenium Manager**, included since Selenium 4.6, finds or downloads the right driver for your installed browser automatically — you no longer download chromedriver by hand.'
+        - type: heading
+          text: The commands you use in every test
+        - type: table
+          headers: [Python, Java, Does]
+          rows:
+            - ['`driver.get(url)`', '`driver.get(url)`', Opens a page and waits for it to load]
+            - ['`driver.find_element(By.ID, "x")`', '`driver.findElement(By.id("x"))`', Finds one element (error if none)]
+            - ['`element.send_keys("text")`', '`element.sendKeys("text")`', Types into a field]
+            - ['`element.click()`', '`element.click()`', Clicks]
+            - ['`element.text`', '`element.getText()`', The element's visible text]
+            - ['`driver.title`, `driver.current_url`', '`driver.getTitle()`, `driver.getCurrentUrl()`', Page title and address]
+            - ['`driver.quit()`', '`driver.quit()`', Closes the browser and ends the session]
+    practical_implementation:
+      blocks:
+        - type: heading
+          text: The practice website
+        - type: paragraph
+          text: >-
+            Public demo sites change, go offline or block automated traffic. This course uses a small website you run
+            locally. It needs only Node.js 18 or later: save the file below as `practice-web.mjs` and run
+            `node practice-web.mjs`. It serves http://localhost:3334 until you press Ctrl+C.
+        - type: code
+          language: javascript
+          caption: practice-web.mjs
+          code: |
+            // practice-web.mjs — a small website to practise UI test automation against.
+            // Needs only Node.js 18 or later. Start it with:  node practice-web.mjs
+            // It listens on http://localhost:3334 (set PORT to change). Pages:
+            //   /login  /secure  /form  /dynamic  /alerts  /frames  /windows  /table  /hover  /shadow
+            //   /shop  /cart  /checkout  /checkout/complete  /catalog (loads GET /api/products?q= with fetch)
+            import { createServer } from 'node:http';
+            import { randomUUID } from 'node:crypto';
+
+            const PORT = Number(process.env.PORT ?? 3334);
+            const USERS = { alice: 'alice-pass', bob: 'bob-pass' };
+            const sessions = new Map(); // session id -> user name
+
+            const esc = (s) => String(s).replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
+            const page = (title, body, script = '') => `<!doctype html>
+            <html lang="en"><head><meta charset="utf-8"><title>${esc(title)} - Practice Web</title>
+            <style>
+              body { font-family: system-ui, sans-serif; margin: 2rem; max-width: 46rem; }
+              .flash { padding: .5rem; margin: .5rem 0; } .error { background: #fde2e2; } .success { background: #dcfce7; }
+              .hidden { display: none; } table { border-collapse: collapse; } td, th { border: 1px solid #999; padding: .25rem .5rem; }
+              #menu { position: relative; display: inline-block; }
+              #menu .submenu { display: none; position: absolute; background: #fff; border: 1px solid #999; padding: .25rem; }
+              #menu:hover .submenu { display: block; }
+              label { display: block; margin: .5rem 0; }
+            </style></head>
+            <body><nav><a href="/">Home</a></nav><h1>${esc(title)}</h1>${body}
+            <script>${script}</script></body></html>`;
+
+            const PRODUCTS = [
+              { id: 1, name: 'Testing Mug', price: 12.5 },
+              { id: 2, name: 'Bug Hunter T-Shirt', price: 20 },
+              { id: 3, name: 'Automation Sticker Pack', price: 4.99 },
+            ];
+            const CART_JS = `
+              const cart = () => JSON.parse(localStorage.getItem('practice-cart') ?? '[]');
+              const saveCart = (c) => { localStorage.setItem('practice-cart', JSON.stringify(c)); showCount(); };
+              const showCount = () => { const el = document.getElementById('cart-count'); if (el) el.textContent = cart().length; };
+              const PRODUCTS = ${JSON.stringify(PRODUCTS)};
+              showCount();`;
+
+            const routes = {
+              '/': () => page('Practice Web', `<ul>${['login', 'form', 'dynamic', 'alerts', 'frames', 'windows', 'table', 'hover', 'shadow', 'shop', 'catalog']
+                .map((p) => `<li><a href="/${p}">${p}</a></li>`).join('')}</ul>`),
+
+              '/catalog': () => page('Catalog', `<label>Search <input id="search" type="search"></label>
+                <p id="status" role="status">Loading…</p><ul id="catalog"></ul>
+                <button id="retry" class="hidden">Retry</button>`, `
+                const status = document.getElementById('status'), list = document.getElementById('catalog');
+                const retry = document.getElementById('retry');
+                async function load() {
+                  status.textContent = 'Loading…'; retry.classList.add('hidden'); list.innerHTML = '';
+                  const q = document.getElementById('search').value;
+                  try {
+                    const res = await fetch('/api/products?q=' + encodeURIComponent(q));
+                    if (!res.ok) throw new Error('HTTP ' + res.status);
+                    const products = await res.json();
+                    list.innerHTML = products.map((p) => '<li data-testid="catalog-item"><span class="name">' + p.name
+                      + '</span> <span class="price">£' + p.price.toFixed(2) + '</span></li>').join('');
+                    status.textContent = products.length ? products.length + ' products' : 'No products found';
+                  } catch (e) {
+                    status.textContent = 'Could not load products'; retry.classList.remove('hidden');
+                  }
+                }
+                document.getElementById('search').addEventListener('input', load);
+                retry.onclick = load;
+                load();`),
+
+              '/login': (req, url) => page('Login', `
+                ${url.searchParams.get('error') ? '<div id="flash" class="flash error" role="alert">Invalid username or password</div>' : ''}
+                ${url.searchParams.get('loggedout') ? '<div id="flash" class="flash success" role="status">You have logged out</div>' : ''}
+                <form method="post" action="/login">
+                  <label>Username <input id="username" name="username" autocomplete="username"></label>
+                  <label>Password <input id="password" name="password" type="password" autocomplete="current-password"></label>
+                  <button type="submit" data-testid="login-button">Log in</button>
+                </form>`),
+
+              '/secure': (req) => {
+                const user = sessions.get(cookie(req, 'session'));
+                if (!user) return { redirect: '/login' };
+                return page('Secure Area', `<div id="flash" class="flash success" role="status">Welcome, ${esc(user)}!</div>
+                  <form method="post" action="/logout"><button type="submit">Log out</button></form>`);
+              },
+
+              '/form': () => page('Web Form', `
+                <form method="get" action="/form/result">
+                  <label>Name <input id="name" name="name" required></label>
+                  <label>Email <input id="email" name="email" type="email"></label>
+                  <label>Password <input id="password" name="password" type="password"></label>
+                  <label>Disabled input <input id="disabled" name="disabled" disabled value="Cannot change me"></label>
+                  <label>Comments <textarea id="comments" name="comments"></textarea></label>
+                  <label>Country <select id="country" name="country">
+                    <option value="">Choose…</option><option value="in">India</option>
+                    <option value="gb">United Kingdom</option><option value="us">United States</option></select></label>
+                  <label>Skills <select id="skills" name="skills" multiple>
+                    <option>Java</option><option>Python</option><option>JavaScript</option></select></label>
+                  <label><input type="checkbox" id="newsletter" name="newsletter" value="yes"> Subscribe to newsletter</label>
+                  <fieldset><legend>Experience</legend>
+                    <label><input type="radio" name="level" value="junior" id="junior" checked> Junior</label>
+                    <label><input type="radio" name="level" value="senior" id="senior"> Senior</label></fieldset>
+                  <label>Start date <input id="start" name="start" type="date"></label>
+                  <label>CV <input id="cv" name="cv" type="file"></label><span id="cv-name"></span>
+                  <button type="submit" id="submit">Submit</button>
+                </form>`, `document.getElementById('cv').addEventListener('change', (e) => {
+                  document.getElementById('cv-name').textContent = 'Selected: ' + (e.target.files[0]?.name ?? '');
+                });`),
+
+              '/form/result': (req, url) => page('Form submitted', `<div id="message" class="flash success" role="status">Received!</div>
+                <dl id="result">${[...url.searchParams.keys()].filter((k, i, a) => a.indexOf(k) === i)
+                  .map((k) => `<dt>${esc(k)}</dt><dd data-field="${esc(k)}">${esc(url.searchParams.getAll(k).join(', '))}</dd>`).join('')}</dl>`),
+
+              '/dynamic': () => page('Dynamic Loading', `
+                <button id="start">Start</button>
+                <div id="loading" class="hidden">Loading…</div>
+                <div id="finish" class="hidden"><h2>Hello World!</h2></div>
+                <hr>
+                <button id="add">Add a message</button> <div id="messages"></div>
+                <hr>
+                <input id="delayed-input" disabled placeholder="Enabled after 2 seconds">
+                <button id="enable">Enable the input</button>`, `
+                document.getElementById('start').onclick = () => {
+                  document.getElementById('start').classList.add('hidden');
+                  document.getElementById('loading').classList.remove('hidden');
+                  setTimeout(() => {
+                    document.getElementById('loading').classList.add('hidden');
+                    document.getElementById('finish').classList.remove('hidden');
+                  }, 1500);
+                };
+                document.getElementById('add').onclick = () => setTimeout(() => {
+                  const p = document.createElement('p'); p.className = 'message'; p.textContent = 'Message ' + (document.querySelectorAll('.message').length + 1);
+                  document.getElementById('messages').append(p);
+                }, 1000);
+                document.getElementById('enable').onclick = () => setTimeout(() => { document.getElementById('delayed-input').disabled = false; }, 2000);`),
+
+              '/alerts': () => page('Alerts', `
+                <button id="alert">Show alert</button> <button id="confirm">Show confirm</button> <button id="prompt">Show prompt</button>
+                <p id="result" role="status"></p>`, `
+                const out = (t) => { document.getElementById('result').textContent = t; };
+                document.getElementById('alert').onclick = () => { alert('Order saved'); out('Alert closed'); };
+                document.getElementById('confirm').onclick = () => out(confirm('Delete this order?') ? 'You chose OK' : 'You chose Cancel');
+                document.getElementById('prompt').onclick = () => { const v = prompt('Your name?'); out(v === null ? 'Prompt cancelled' : 'Hello, ' + v); };`),
+
+              '/frames': () => page('Frames', `<p id="outside">Text outside the frame</p>
+                <iframe id="editor-frame" name="editor" title="Editor" width="400" height="140" srcdoc="${esc(`<!doctype html><body>
+                  <label>Note <input id='note'></label><button id='save' onclick=\"document.getElementById('saved').textContent='Saved: '+document.getElementById('note').value\">Save</button>
+                  <p id='saved'></p></body>`)}"></iframe>`),
+
+              '/windows': () => page('Windows', `<a id="open" href="/windows/new" target="_blank">Open a new window</a>`),
+              '/windows/new': () => page('New Window', '<p id="new-window-text">This is a new window</p>'),
+
+              '/table': () => page('Books Table', `
+                <table id="books"><thead><tr><th><button data-sort="title">Title</button></th><th><button data-sort="author">Author</button></th>
+                  <th><button data-sort="year">Year</button></th><th>Action</th></tr></thead><tbody></tbody></table>`, `
+                let rows = [
+                  { title: 'Refactoring', author: 'Martin Fowler', year: 1999 },
+                  { title: 'Clean Code', author: 'Robert C. Martin', year: 2008 },
+                  { title: 'The Pragmatic Programmer', author: 'Andrew Hunt and David Thomas', year: 1999 },
+                  { title: 'Effective Java', author: 'Joshua Bloch', year: 2018 },
+                ];
+                const draw = () => { document.querySelector('#books tbody').innerHTML = rows.map((r) =>
+                  '<tr><td>' + r.title + '</td><td>' + r.author + '</td><td>' + r.year + '</td><td><button class="delete">Delete</button></td></tr>').join('');
+                  document.querySelectorAll('.delete').forEach((b, i) => b.onclick = () => { rows.splice(i, 1); draw(); }); };
+                document.querySelectorAll('[data-sort]').forEach((b) => b.onclick = () => {
+                  const k = b.dataset.sort; rows.sort((a, c) => (a[k] > c[k] ? 1 : a[k] < c[k] ? -1 : 0)); draw(); });
+                draw();`),
+
+              '/hover': () => page('Mouse Actions', `
+                <div id="menu"><span>Account ▾</span><div class="submenu"><a href="/secure" id="profile">Profile</a></div></div>
+                <p style="margin-top: 4rem"><button id="double">Double-click me</button> <button id="context">Right-click me</button></p>
+                <p id="result" role="status"></p>`, `
+                const out = (t) => { document.getElementById('result').textContent = t; };
+                document.getElementById('double').ondblclick = () => out('Double-clicked');
+                document.getElementById('context').oncontextmenu = (e) => { e.preventDefault(); out('Context menu opened'); };`),
+
+              '/shadow': () => page('Shadow DOM', '<user-card id="card" name="alice"></user-card>', `
+                customElements.define('user-card', class extends HTMLElement {
+                  connectedCallback() {
+                    const root = this.attachShadow({ mode: 'open' });
+                    root.innerHTML = '<p class="greeting">Hello, ' + this.getAttribute('name') + '</p><button id="follow">Follow</button><span id="status"></span>';
+                    root.getElementById('follow').onclick = () => { root.getElementById('status').textContent = 'Following'; };
+                  }
+                });`),
+
+              '/shop': () => page('Shop', `<p><a href="/cart" id="cart-link">Cart (<span id="cart-count">0</span>)</a></p>
+                <ul id="products">${PRODUCTS.map((p) => `<li data-testid="product" data-id="${p.id}">
+                  <span class="name">${esc(p.name)}</span> <span class="price">£${p.price.toFixed(2)}</span>
+                  <button class="add" data-id="${p.id}">Add to cart</button></li>`).join('')}</ul>`, CART_JS + `
+                document.querySelectorAll('.add').forEach((b) => b.onclick = () => {
+                  saveCart([...cart(), Number(b.dataset.id)]); b.textContent = 'Added'; b.disabled = true; });`),
+
+              '/cart': () => page('Cart', `<p><span id="cart-count" class="hidden">0</span></p><ul id="cart-items"></ul>
+                <p>Total: <span id="total">£0.00</span></p><a href="/checkout" id="checkout">Checkout</a>`, CART_JS + `
+                const items = cart().map((id) => PRODUCTS.find((p) => p.id === id));
+                document.getElementById('cart-items').innerHTML = items.map((p) => '<li class="cart-item">' + p.name + '</li>').join('');
+                document.getElementById('total').textContent = '£' + items.reduce((s, p) => s + p.price, 0).toFixed(2);`),
+
+              '/checkout': () => page('Checkout', `<div id="error" class="flash error hidden" role="alert"></div>
+                <form id="checkout-form">
+                  <label>First name <input id="first-name"></label><label>Last name <input id="last-name"></label>
+                  <label>Postcode <input id="postcode"></label><button type="submit" id="continue">Place order</button></form>`, CART_JS + `
+                document.getElementById('checkout-form').onsubmit = (e) => {
+                  e.preventDefault();
+                  const missing = [['first-name', 'First name'], ['last-name', 'Last name'], ['postcode', 'Postcode']]
+                    .find(([id]) => !document.getElementById(id).value.trim());
+                  const err = document.getElementById('error');
+                  if (missing) { err.textContent = missing[1] + ' is required'; err.classList.remove('hidden'); return; }
+                  if (cart().length === 0) { err.textContent = 'Your cart is empty'; err.classList.remove('hidden'); return; }
+                  saveCart([]); location.href = '/checkout/complete';
+                };`),
+
+              '/checkout/complete': () => page('Order complete', '<h2 id="complete">Thank you for your order!</h2>'),
+            };
+
+            function cookie(req, name) {
+              return (req.headers.cookie ?? '').split(/;\s*/).map((c) => c.split('=')).find(([k]) => k === name)?.[1];
+            }
+
+            createServer(async (req, res) => {
+              const url = new URL(req.url, `http://${req.headers.host}`);
+              if (req.method === 'POST' && url.pathname === '/login') {
+                let raw = '';
+                for await (const chunk of req) raw += chunk;
+                const form = new URLSearchParams(raw);
+                const user = form.get('username');
+                if (USERS[user] && USERS[user] === form.get('password')) {
+                  const id = randomUUID();
+                  sessions.set(id, user);
+                  res.writeHead(303, { Location: '/secure', 'Set-Cookie': `session=${id}; HttpOnly; Path=/; SameSite=Lax` });
+                } else res.writeHead(303, { Location: '/login?error=1' });
+                return res.end();
+              }
+              if (req.method === 'POST' && url.pathname === '/logout') {
+                sessions.delete(cookie(req, 'session'));
+                res.writeHead(303, { Location: '/login?loggedout=1', 'Set-Cookie': 'session=; Max-Age=0; Path=/' });
+                return res.end();
+              }
+              if (req.method === 'GET' && url.pathname === '/api/products') {
+                const q = (url.searchParams.get('q') ?? '').toLowerCase();
+                res.writeHead(200, { 'Content-Type': 'application/json' });
+                return res.end(JSON.stringify(PRODUCTS.filter((p) => p.name.toLowerCase().includes(q))));
+              }
+              const route = req.method === 'GET' && routes[url.pathname];
+              const out = route ? route(req, url) : page('Not found', '<p>No such page.</p>');
+              if (out.redirect) { res.writeHead(303, { Location: out.redirect }); return res.end(); }
+              res.writeHead(route ? 200 : 404, { 'Content-Type': 'text/html; charset=utf-8' });
+              res.end(out);
+            }).listen(PORT, () => console.log(`Practice web on http://localhost:${PORT}`));
+        - type: table
+          caption: Pages on the practice website
+          headers: [Page, Practise]
+          rows:
+            - ['`/login`, `/secure`', 'Logging in (alice / alice-pass or bob / bob-pass), error messages, log out']
+            - ['`/form`', 'Text fields, drop-downs, multi-select, checkbox, radio buttons, date, file upload']
+            - ['`/dynamic`', 'Elements that appear, are added or become enabled after a delay']
+            - ['`/alerts`, `/frames`, `/windows`', 'JavaScript alerts, an iframe, a link that opens a new window']
+            - ['`/table`, `/hover`, `/shadow`', 'A sortable table, mouse actions, a shadow DOM component']
+            - ['`/shop`, `/cart`, `/checkout`', 'An end-to-end purchase flow (the cart is kept in localStorage)']
+            - ['`/catalog`, `/api/products`', 'A page that loads its data with fetch from a JSON endpoint — used for network mocking in the Playwright lessons']
+        - type: heading
+          text: Your first tests
+        - type: paragraph
+          text: >-
+            **Python:** install with `pip install selenium pytest`, save the code as `test_login.py` and run `pytest -v`.
+            **Java:** create a Maven project with the `pom.xml` below, save the class as
+            `src/test/java/com/example/ui/LoginTest.java` and run `mvn test`. Chrome must be installed; Selenium Manager
+            handles the driver.
+        - type: code_variants
+          caption: test_login.py / LoginTest.java
+          variants:
+            python: |
+              import pytest
+              from selenium import webdriver
+              from selenium.webdriver.common.by import By
+              from selenium.webdriver.support import expected_conditions as EC
+              from selenium.webdriver.support.ui import WebDriverWait
+
+              BASE_URL = "http://localhost:3334"
+
+
+              @pytest.fixture
+              def driver():
+                  options = webdriver.ChromeOptions()
+                  options.add_argument("--headless=new")  # remove this line to watch the browser
+                  driver = webdriver.Chrome(options=options)
+                  yield driver
+                  driver.quit()  # always runs, even when the test fails
+
+
+              def test_login_with_valid_credentials(driver):
+                  driver.get(f"{BASE_URL}/login")
+                  assert driver.title == "Login - Practice Web"
+
+                  driver.find_element(By.ID, "username").send_keys("alice")
+                  driver.find_element(By.ID, "password").send_keys("alice-pass")
+                  driver.find_element(By.CSS_SELECTOR, "[data-testid='login-button']").click()
+
+                  # Clicking starts a page load; wait until the browser has arrived on the next page.
+                  WebDriverWait(driver, 5).until(EC.url_to_be(f"{BASE_URL}/secure"))
+                  assert driver.find_element(By.ID, "flash").text == "Welcome, alice!"
+
+
+              def test_login_with_wrong_password_shows_an_error(driver):
+                  driver.get(f"{BASE_URL}/login")
+
+                  driver.find_element(By.ID, "username").send_keys("alice")
+                  driver.find_element(By.ID, "password").send_keys("wrong")
+                  driver.find_element(By.CSS_SELECTOR, "[data-testid='login-button']").click()
+
+                  flash = WebDriverWait(driver, 5).until(EC.visibility_of_element_located((By.ID, "flash")))
+                  assert flash.text == "Invalid username or password"
+                  assert driver.current_url == f"{BASE_URL}/login?error=1"
+            java: |
+              package com.example.ui;
+
+              import static org.junit.jupiter.api.Assertions.assertEquals;
+
+              import java.time.Duration;
+              import org.junit.jupiter.api.AfterEach;
+              import org.junit.jupiter.api.BeforeEach;
+              import org.junit.jupiter.api.Test;
+              import org.openqa.selenium.By;
+              import org.openqa.selenium.WebDriver;
+              import org.openqa.selenium.WebElement;
+              import org.openqa.selenium.chrome.ChromeDriver;
+              import org.openqa.selenium.chrome.ChromeOptions;
+              import org.openqa.selenium.support.ui.ExpectedConditions;
+              import org.openqa.selenium.support.ui.WebDriverWait;
+
+              class LoginTest {
+
+                  static final String BASE_URL = "http://localhost:3334";
+                  WebDriver driver;
+
+                  @BeforeEach
+                  void startBrowser() {
+                      ChromeOptions options = new ChromeOptions();
+                      options.addArguments("--headless=new"); // remove this line to watch the browser
+                      driver = new ChromeDriver(options);
+                  }
+
+                  @AfterEach
+                  void quitBrowser() {
+                      driver.quit(); // always runs, even when the test fails
+                  }
+
+                  @Test
+                  void loginWithValidCredentials() {
+                      driver.get(BASE_URL + "/login");
+                      assertEquals("Login - Practice Web", driver.getTitle());
+
+                      driver.findElement(By.id("username")).sendKeys("alice");
+                      driver.findElement(By.id("password")).sendKeys("alice-pass");
+                      driver.findElement(By.cssSelector("[data-testid='login-button']")).click();
+
+                      // Clicking starts a page load; wait until the browser has arrived on the next page.
+                      new WebDriverWait(driver, Duration.ofSeconds(5)).until(ExpectedConditions.urlToBe(BASE_URL + "/secure"));
+                      assertEquals("Welcome, alice!", driver.findElement(By.id("flash")).getText());
+                  }
+
+                  @Test
+                  void loginWithWrongPasswordShowsAnError() {
+                      driver.get(BASE_URL + "/login");
+
+                      driver.findElement(By.id("username")).sendKeys("alice");
+                      driver.findElement(By.id("password")).sendKeys("wrong");
+                      driver.findElement(By.cssSelector("[data-testid='login-button']")).click();
+
+                      WebElement flash = new WebDriverWait(driver, Duration.ofSeconds(5))
+                          .until(ExpectedConditions.visibilityOfElementLocated(By.id("flash")));
+                      assertEquals("Invalid username or password", flash.getText());
+                      assertEquals(BASE_URL + "/login?error=1", driver.getCurrentUrl());
+                  }
+              }
+        - type: code
+          language: xml
+          caption: pom.xml
+          code: |
+            <?xml version="1.0" encoding="UTF-8"?>
+            <project xmlns="http://maven.apache.org/POM/4.0.0"
+                     xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+                     xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
+              <modelVersion>4.0.0</modelVersion>
+              <groupId>com.example</groupId>
+              <artifactId>ui-tests</artifactId>
+              <version>1.0-SNAPSHOT</version>
+
+              <properties>
+                <maven.compiler.release>17</maven.compiler.release>
+                <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
+              </properties>
+
+              <dependencies>
+                <dependency>
+                  <groupId>org.seleniumhq.selenium</groupId>
+                  <artifactId>selenium-java</artifactId>
+                  <version>4.54.0</version>
+                  <scope>test</scope>
+                </dependency>
+                <dependency>
+                  <groupId>org.junit.jupiter</groupId>
+                  <artifactId>junit-jupiter</artifactId>
+                  <version>6.1.3</version>
+                  <scope>test</scope>
+                </dependency>
+              </dependencies>
+
+              <build>
+                <plugins>
+                  <plugin>
+                    <groupId>org.apache.maven.plugins</groupId>
+                    <artifactId>maven-surefire-plugin</artifactId>
+                    <version>3.5.4</version>
+                  </plugin>
+                </plugins>
+              </build>
+            </project>
+        - type: list
+          items:
+            - 'A **fixture** (pytest) or **@BeforeEach/@AfterEach** (JUnit) gives every test a fresh browser and always quits it — even after a failure — so no browsers are left running.'
+            - '`--headless=new` runs Chrome without a visible window: faster and what CI servers need. Remove it while you are learning, to watch the test.'
+            - 'The wait after clicking matters: a click that starts a page load can return before the new page is ready. The waits lesson explains this in detail.'
+    common_mistakes:
+      blocks:
+        - type: list
+          items:
+            - '**Not quitting the browser** — failed tests leave Chrome and driver processes running until the machine slows down.'
+            - '**Reading the next page immediately after a click** that navigates, without a wait.'
+            - '**Downloading chromedriver by hand** and putting it on the PATH, where it goes out of date with the next Chrome update. Let Selenium Manager handle it.'
+            - '**Checking nothing.** A script that clicks through pages without assertions only proves the elements existed.'
+    exercises_beginner:
+      blocks:
+        - type: exercise
+          prompt: 'Write a test that logs in as bob and then clicks "Log out". What should it assert?'
+          solution: |
+            ```python
+            def test_logout(driver):
+                driver.get(f"{BASE_URL}/login")
+                driver.find_element(By.ID, "username").send_keys("bob")
+                driver.find_element(By.ID, "password").send_keys("bob-pass")
+                driver.find_element(By.CSS_SELECTOR, "[data-testid='login-button']").click()
+                WebDriverWait(driver, 5).until(EC.url_to_be(f"{BASE_URL}/secure"))
+
+                driver.find_element(By.XPATH, "//button[text()='Log out']").click()
+
+                WebDriverWait(driver, 5).until(EC.url_contains("loggedout"))
+                assert driver.find_element(By.ID, "flash").text == "You have logged out"
+                driver.get(f"{BASE_URL}/secure")  # the session is gone, so the secure page sends us back to login
+                assert driver.current_url == f"{BASE_URL}/login"
+            ```
+        - type: exercise
+          prompt: 'Name the three parts of the Selenium project and what each is used for.'
+          solution: 'WebDriver — libraries for writing browser automation in code; Selenium IDE — a record-and-playback browser extension; Selenium Grid — running tests on many browsers and machines in parallel.'
+    interview_questions:
+      blocks:
+        - type: qa
+          items:
+            - q: Explain the Selenium WebDriver architecture.
+              a: >-
+                The test calls a language binding (the Selenium library). Each command is sent as an HTTP request with a
+                JSON body, following the W3C WebDriver protocol, to a browser-specific driver such as chromedriver or
+                geckodriver. The driver controls the browser and returns a JSON response. Selenium Manager locates or
+                downloads the right driver automatically.
+            - q: What is Selenium Manager?
+              a: >-
+                A tool bundled with Selenium since 4.6 that automatically discovers or downloads the browser driver (and,
+                if needed, the browser) matching the installed browser, and caches it, so tests no longer need drivers
+                managed by hand.
+    topic_assessment:
+      blocks:
+        - type: qa
+          items:
+            - q: Which protocol do Selenium libraries use to talk to the browser driver?
+              a: The W3C WebDriver protocol — HTTP requests with JSON bodies.
+            - q: Why must a test quit the browser in a fixture or @AfterEach rather than at the end of the test?
+              a: Because the end of a failed test is never reached; a fixture or @AfterEach runs even when the test fails.
+  intermediate:
+    internals:
+      blocks:
+        - type: heading
+          text: The WebDriver protocol up close
+        - type: paragraph
+          text: >-
+            Selenium is a convenient client for a plain HTTP API. You can drive a browser with nothing but `curl` and a
+            running driver. Start chromedriver on port 9515 (Selenium Manager keeps a copy in its cache folder,
+            `~/.cache/selenium`) and the practice website, then:
+        - type: code
+          language: text
+          caption: A real WebDriver session, request by request (responses shown under each request)
+          code: |
+            POST /session  {"capabilities": {"alwaysMatch": {"browserName": "chrome",
+                            "goog:chromeOptions": {"args": ["--headless=new"]}}}}
+              → {"value": {"sessionId": "5eaed940…", "capabilities": {…}}}
+
+            POST /session/5eaed940…/url  {"url": "http://localhost:3334/login"}
+              → {"value": null}
+
+            GET  /session/5eaed940…/title
+              → {"value": "Login - Practice Web"}
+
+            POST /session/5eaed940…/element  {"using": "css selector", "value": "#username"}
+              → {"value": {"element-6066-11e4-a52e-4f735466cecf": "f.8CBA…e.2"}}
+
+            POST /session/5eaed940…/element/f.8CBA…e.2/value  {"text": "alice"}
+              → {"value": null}
+
+            GET  /session/5eaed940…/element/f.8CBA…e.2/property/value
+              → {"value": "alice"}
+
+            DELETE /session/5eaed940…
+              → {"value": null}
+        - type: list
+          items:
+            - 'A **session** is one browser controlled by one driver; `quit()` sends the final `DELETE`.'
+            - 'Elements are referred to by an opaque **element reference** under the fixed key `element-6066-11e4-a52e-4f735466cecf`, defined by the W3C specification.'
+            - 'The W3C protocol has only five locator strategies — CSS selector, link text, partial link text, tag name and XPath — so Selenium translates the others: Python''s `find_element(By.ID, "username")` is sent as the CSS selector `[id="username"]`.'
+        - type: heading
+          text: WebDriver BiDi
+        - type: paragraph
+          text: >-
+            Classic WebDriver is one-way: the test asks, the browser answers. **WebDriver BiDi** is a newer W3C protocol
+            over WebSockets that lets the browser also *push* events — console messages, network requests, JavaScript
+            errors — to the test. Selenium 4 is adding BiDi-based features alongside the classic API; check the Selenium
+            documentation for what your version and browser support.
+    practical_implementation:
+      blocks:
+        - type: heading
+          text: Browser options
+        - type: code_variants
+          caption: Options for Chrome, Firefox and Edge
+          variants:
+            python: |
+              from selenium import webdriver
+
+              chrome = webdriver.ChromeOptions()
+              chrome.add_argument("--headless=new")
+              chrome.add_argument("--window-size=1280,800")  # a fixed size makes layouts predictable
+
+              firefox = webdriver.FirefoxOptions()
+              firefox.add_argument("-headless")
+
+              edge = webdriver.EdgeOptions()
+              edge.add_argument("--headless=new")
+
+              # driver = webdriver.Chrome(options=chrome)  /  webdriver.Firefox(options=firefox)  /  webdriver.Edge(options=edge)
+              print(chrome.arguments)  # ['--headless=new', '--window-size=1280,800']
+            java: |
+              import org.openqa.selenium.chrome.ChromeOptions;
+              import org.openqa.selenium.edge.EdgeOptions;
+              import org.openqa.selenium.firefox.FirefoxOptions;
+
+              public class BrowserOptionsDemo {
+                  public static void main(String[] args) {
+                      ChromeOptions chrome = new ChromeOptions();
+                      chrome.addArguments("--headless=new", "--window-size=1280,800");
+
+                      FirefoxOptions firefox = new FirefoxOptions();
+                      firefox.addArguments("-headless");
+
+                      EdgeOptions edge = new EdgeOptions();
+                      edge.addArguments("--headless=new");
+
+                      // new ChromeDriver(chrome) / new FirefoxDriver(firefox) / new EdgeDriver(edge)
+                      System.out.println(chrome.getBrowserName() + " " + firefox.getBrowserName() + " " + edge.getBrowserName());
+                  }
+              }
+        - type: table
+          caption: Closing browsers
+          headers: [Call, Effect]
+          rows:
+            - ['`driver.close()`', 'Closes the current window or tab. If it was the last one, the browser closes — but use `quit()` to end the session properly']
+            - ['`driver.quit()`', 'Closes every window, ends the session and stops the driver process — call it once at the end of every test']
+    scenarios:
+      blocks:
+        - type: paragraph
+          text: >-
+            A team's nightly Selenium run slowed down every evening until the CI machine ran out of memory. The cause:
+            tests created the driver in the test body and called `quit()` as the last line, so every failing test left a
+            Chrome process behind. Moving browser start-up and `quit()` into a fixture fixed the leak — and the team
+            added a CI step that fails the job if any chromedriver processes remain at the end.
+    common_mistakes:
+      blocks:
+        - type: list
+          items:
+            - '**Mixing up `close()` and `quit()`** — `close()` in a multi-window test can leave the session and the driver process running.'
+            - '**Using the old `--headless` behaviour assumptions.** `--headless=new` runs the full Chrome browser without a window, so pages behave like headed Chrome.'
+            - '**Different window sizes locally and in CI**, so responsive layouts hide elements in one place only. Set the size explicitly.'
+    exercises_intermediate:
+      blocks:
+        - type: exercise
+          prompt: 'Using the protocol listing above, which HTTP requests does this code send: `driver.get(url); driver.find_element(By.ID, "username").click()`?'
+          solution: '`POST /session/{id}/url` with the URL, then `POST /session/{id}/element` with `{"using": "css selector", "value": "[id=\"username\"]"}` (Python; Java sends `"#username"` — both bindings turn By.ID into a CSS selector), then `POST /session/{id}/element/{elementId}/click`.'
+        - type: exercise
+          prompt: 'Your tests pass locally but fail in CI with "element not interactable" on a menu button. What do you check first?'
+          solution: 'The window size: CI browsers often start small (or headless with a default size), so the responsive layout may hide the button behind a hamburger menu. Set an explicit window size such as 1280×800 in the options for both environments.'
+    interview_questions:
+      blocks:
+        - type: qa
+          items:
+            - q: What is the difference between driver.close() and driver.quit()?
+              a: >-
+                `close()` closes the current window or tab only. `quit()` closes all windows, ends the WebDriver session and
+                stops the driver process. Tests should call `quit()` in their tear-down.
+            - q: What is WebDriver BiDi?
+              a: >-
+                A W3C bidirectional protocol over WebSockets that lets the browser stream events — such as console logs,
+                network activity and JavaScript errors — to the automation client, in addition to the classic
+                request/response WebDriver commands.

@@ -1,0 +1,631 @@
+slug: allure-reporting
+title: Test Reporting with Allure Report
+summary: Turn pytest and JUnit results into Allure reports — results versus reports, steps, attachments, labels, severity, links, categories, report variables, history and trends, quality gates, and publishing the report from CI.
+baseDifficulty: intermediate
+estMinutes: 50
+technologies: [allure, ci-cd]
+techVersionNote: Allure Report 3.33 (npm package allure), allure-pytest 2.16 and allure-java 3.2 (allure-jupiter, allure-rest-assured) with AspectJ 1.9; pytest 9.2, JUnit 6.1, REST Assured 7.0.
+provenance:
+  authorKind: ai
+  model: claude-opus-5-5
+  promptVersion: batch8-1
+prerequisites:
+  - { slug: ci-cd-for-testers, strength: required }
+  - { slug: github-actions-for-test-automation, strength: recommended }
+objectives:
+  beginner:
+    - Explain the difference between Allure results and an Allure report.
+    - Add steps, attachments, titles, labels, severity and links to pytest tests.
+    - Generate and open a report with Allure Report 3.
+  intermediate:
+    - Configure report variables, categories and a quality gate in allurerc.mjs.
+    - Use Allure with JUnit 6 and REST Assured, including @Step with AspectJ.
+    - Keep history between CI runs and publish the report as an artifact.
+references:
+  - url: https://allurereport.org/docs/
+    title: Allure Report documentation
+    publisher: Qameta Software
+    isOfficial: true
+  - url: https://allurereport.org/docs/v3/configure/
+    title: Allure 3 configuration
+    publisher: Qameta Software
+    isOfficial: true
+  - url: https://allurereport.org/docs/quality-gate/
+    title: Quality gate
+    publisher: Qameta Software
+    isOfficial: true
+  - url: https://allurereport.org/docs/pytest/
+    title: Getting started with Allure Pytest
+    publisher: Qameta Software
+    isOfficial: true
+  - url: https://allurereport.org/docs/junit5/
+    title: Getting started with Allure JUnit 5
+    publisher: Qameta Software
+    isOfficial: true
+
+levels:
+  beginner:
+    what_is:
+      blocks:
+        - type: paragraph
+          text: >-
+            **Allure Report** turns the results of many test frameworks — pytest, JUnit, TestNG, Playwright, Cypress
+            and others — into an interactive HTML report. It works in two parts: an **adapter** inside the test framework
+            (for example `allure-pytest`) writes **results** — one JSON file per test plus attachments — into an
+            `allure-results` folder; the **Allure command-line tool** then builds the **report** from those files.
+            Allure 3 is the current version; it is a Node.js package (`npm install -D allure`).
+    why_exists:
+      blocks:
+        - type: paragraph
+          text: >-
+            A JUnit XML file says which tests failed and with which message. When a test fails in CI, people also want
+            to know which steps ran, what the request and response were, which feature is affected and how important
+            it is, and whether the test failed before. Allure shows all of that in one report that developers, testers
+            and managers can read without opening the code.
+    analogy:
+      blocks:
+        - type: paragraph
+          text: >-
+            A flight data recorder and the accident report. During the flight (test run), the recorder (adapter)
+            writes raw data. Afterwards, investigators (the Allure tool) turn it into a readable report with a
+            timeline, evidence and a summary — the raw data alone helps nobody.
+    simple_explanation:
+      blocks:
+        - type: table
+          headers: [Feature, In pytest, Shown in the report as]
+          rows:
+            - ['Title', '`@allure.title("…")`', 'A readable test name instead of the function name']
+            - ['Step', '`with allure.step("…"):` or `@allure.step("…")` on a function', 'A tree of what the test did, with timing and status']
+            - ['Attachment', '`allure.attach(body, name, attachment_type)`', 'Files in a step: JSON, text, screenshots, logs']
+            - ['Behaviour labels', '`@allure.epic`, `@allure.feature`, `@allure.story`', 'Grouping by product area']
+            - ['Severity', '`@allure.severity(allure.severity_level.CRITICAL)`', 'A filter: blocker, critical, normal, minor, trivial']
+            - ['Link', '`@allure.issue("LIB-42")`, `@allure.link(url)`', 'Links to the bug tracker or requirements']
+        - type: table
+          headers: [Status, Meaning]
+          rows:
+            - ['Passed', 'The test ran and all checks passed']
+            - ['Failed', 'An assertion failed — the product probably behaves wrongly']
+            - ['Broken', 'Another exception happened — for example the API was unreachable or the test code has a bug']
+            - ['Skipped', 'The test did not run']
+        - type: paragraph
+          text: >-
+            The example adds Allure to the pytest API suite from the GitHub Actions lesson. Only three files change:
+            `requirements.txt` and `pytest.ini` below, and `tests/conftest.py`, where `import allure` is added
+            and the `admin_token` fixture gets a title, so the report shows "Log in as the admin" in the set-up section:
+        - type: code
+          language: python
+          caption: tests/conftest.py (change)
+          code: |
+            @pytest.fixture(scope="session")
+            @allure.title("Log in as the admin")
+            def admin_token(api, base_url):
+                ...
+        - type: code
+          language: text
+          caption: requirements.txt
+          code: |
+            pytest==9.2.0
+            requests==2.34.2
+            allure-pytest==2.16.2
+        - type: code
+          language: ini
+          caption: pytest.ini
+          code: |
+            [pytest]
+            testpaths = tests
+            addopts = -ra --strict-markers --alluredir=allure-results --clean-alluredir --allure-link-pattern=issue:https://jira.example.com/browse/{}
+            markers =
+                smoke: quick checks of the most important behaviour
+        - type: list
+          items:
+            - '`--alluredir=allure-results` makes `allure-pytest` write results there; `--clean-alluredir` deletes the results of the previous run first.'
+            - '`--allure-link-pattern=issue:…/{}` turns `@allure.issue("LIB-42")` into a full link to the bug tracker.'
+    practical_implementation:
+      blocks:
+        - type: code
+          language: python
+          caption: tests/test_books_report.py
+          code: |
+            import json
+
+            import allure
+            import pytest
+
+
+            def attach_response(response):
+                """Add the HTTP exchange to the current step in the report."""
+                allure.attach(
+                    json.dumps(response.json(), indent=2),
+                    name=f"{response.request.method} {response.request.path_url} → {response.status_code}",
+                    attachment_type=allure.attachment_type.JSON,
+                )
+
+
+            @allure.step("Get the book with id {book_id}")
+            def get_book(api, base_url, book_id):
+                response = api.get(f"{base_url}/books/{book_id}", timeout=5)
+                attach_response(response)
+                return response
+
+
+            def create_book(api, base_url, token, book):
+                with allure.step(f"Create the book '{book['title']}'"):
+                    response = api.post(f"{base_url}/books", json=book, headers={"Authorization": f"Bearer {token}"}, timeout=5)
+                    attach_response(response)
+                    return response
+
+
+            @allure.epic("Library API")
+            @allure.feature("Books")
+            class TestBooks:
+                @allure.story("Browse the catalogue")
+                @allure.title("The catalogue starts with three books")
+                @allure.severity(allure.severity_level.CRITICAL)
+                @pytest.mark.smoke
+                def test_lists_three_books(self, api, base_url):
+                    with allure.step("Get all books"):
+                        response = api.get(f"{base_url}/books", timeout=5)
+                        attach_response(response)
+                    with allure.step("Check the total"):
+                        assert response.json()["total"] == 3
+
+                @allure.story("Browse the catalogue")
+                @allure.title("An unknown book id returns 404")
+                @allure.severity(allure.severity_level.NORMAL)
+                def test_unknown_book(self, api, base_url):
+                    response = get_book(api, base_url, 999)
+                    assert response.status_code == 404
+
+                @allure.story("Add books")
+                @allure.title("An admin can add a book")
+                @allure.severity(allure.severity_level.CRITICAL)
+                @allure.issue("LIB-42")
+                def test_admin_adds_book(self, api, base_url, admin_token):
+                    book = {"title": "Explore It!", "author": "Elisabeth Hendrickson", "year": 2013}
+                    response = create_book(api, base_url, admin_token, book)
+                    assert response.status_code == 201
+
+                @allure.story("Add books")
+                @allure.title("A book with {field}={value!r} is rejected")
+                @allure.severity(allure.severity_level.NORMAL)
+                @pytest.mark.parametrize(("field", "value"), [("year", 1200), ("title", "")])
+                def test_invalid_book(self, api, base_url, admin_token, field, value):
+                    book = {"title": "Valid", "author": "Someone", "year": 2020, field: value}
+                    response = create_book(api, base_url, admin_token, book)
+                    assert response.status_code == 400
+        - type: code
+          language: json
+          caption: package.json
+          code: |
+            {
+              "private": true,
+              "type": "module",
+              "devDependencies": {
+                "allure": "3.33.0"
+              }
+            }
+        - type: code
+          language: bash
+          caption: Run the tests and build the report
+          code: |
+            npm install                 # installs the Allure 3 command-line tool from package.json
+            pip install -r requirements.txt
+
+            # Option 1: let Allure run the tests and build the report in one go
+            npx allure run -- pytest
+
+            # Option 2: run the tests, then build the report from allure-results
+            pytest
+            npx allure generate --clean
+
+            npx allure open             # serve allure-report and open it in the browser
+        - type: list
+          items:
+            - '`@allure.step("Get the book with id {book_id}")` fills `{book_id}` from the function''s argument. The placeholder must be a plain argument name — `{book[title]}` fails with a `TypeError`; build such titles with an f-string and `with allure.step(...)`, as `create_book` does.'
+            - 'The parametrized test''s title `"A book with {field}={value!r} is rejected"` becomes "A book with year=1200 is rejected" and "A book with title='''' is rejected".'
+            - 'Each test shows its set-up (fixtures such as "Log in as the admin"), its steps with the JSON responses attached, its labels, severity and the Jira link.'
+            - 'When the API is not running, the tests are **broken** (a connection error), not failed; when `total` is wrong, the test is **failed** (an assertion).'
+            - 'Without a config file the command uses defaults: results from every `allure-results` folder below the current folder, and the report in `./allure-report`.'
+    common_mistakes:
+      blocks:
+        - type: list
+          items:
+            - '**Opening `allure-results` and expecting a report** — results are raw data; generate the report from them.'
+            - '**Old results mixed into a new report** — use `--clean-alluredir` (pytest) and `allure generate --clean`.'
+            - '**Attaching secrets** — tokens or passwords in attached requests are visible to everyone who opens the report.'
+            - '**Steps for every line** — steps should describe user-level actions ("Log in", "Create the book"), not each assertion.'
+            - '**Opening `index.html` straight from the disk** — the multi-file report must be served (`npx allure open`), or generated as a single file.'
+    exercises_beginner:
+      blocks:
+        - type: exercise
+          prompt: 'Add a test "Deleting a book removes it" with two steps — delete book 1 as the admin, then check GET /books/1 returns 404 — and give it the feature "Books", the story "Delete books" and severity NORMAL.'
+          solution: "Decorate a new method in `TestBooks` with `@allure.story(\"Delete books\")`, `@allure.title(\"Deleting a book removes it\")` and `@allure.severity(allure.severity_level.NORMAL)`; the class already gives epic and feature. In the body: `with allure.step(\"Delete book 1\"):` call `api.delete(f\"{base_url}/books/1\", headers={\"Authorization\": f\"Bearer {admin_token}\"}, timeout=5)` and assert 204, then `response = get_book(api, base_url, 1)` and assert 404."
+        - type: exercise
+          prompt: 'A colleague says "the report shows 5 broken tests, so the product has 5 bugs". What do you answer?'
+          solution: 'Broken means the test did not finish because of an unexpected exception, not because an assertion failed. Often it is one cause — here the API was not running and all five tests got a connection error. Look at the error messages (or a category for them) before reporting bugs; failed tests are the ones that point at wrong product behaviour.'
+    interview_questions:
+      blocks:
+        - type: qa
+          items:
+            - q: What is the difference between Allure results and the Allure report?
+              a: >-
+                Results are the raw JSON files and attachments that the framework adapter writes during the run, one set
+                per test. The report is the HTML site that the Allure command-line tool generates from one or more
+                results folders, adding grouping, charts, history and quality gate results.
+            - q: What is the difference between failed and broken tests in Allure?
+              a: >-
+                Failed means an assertion did not hold — the product's behaviour differs from what the test expects.
+                Broken means another exception stopped the test: an unreachable service, a timeout, a bug in the test
+                code or its set-up. Broken tests are usually investigated as test or environment problems first.
+    topic_assessment:
+      blocks:
+        - type: qa
+          items:
+            - q: Which pytest option makes allure-pytest write results?
+              a: '`--alluredir=<folder>`, usually `allure-results`.'
+            - q: 'What does `npx allure run -- pytest` do?'
+              a: 'Runs pytest, collects the Allure results it writes, and generates the report — and applies the quality gate if one is configured.'
+  intermediate:
+    internals:
+      blocks:
+        - type: heading
+          text: Configuring the report
+        - type: code
+          language: javascript
+          caption: allurerc.mjs
+          code: |
+            import { defineConfig } from "allure";
+
+            export default defineConfig({
+              name: "Library API tests",
+              output: "./allure-report",
+              historyPath: "./history/allure-history.jsonl", // keep this file between runs for trends
+              variables: {
+                "API URL": process.env.API_BASE_URL ?? "http://localhost:3333",
+                Commit: process.env.GITHUB_SHA ?? "local",
+              },
+              categories: {
+                rules: [
+                  {
+                    name: "API not reachable",
+                    matchers: { statuses: ["broken"], message: /Connection refused|Max retries exceeded/ },
+                  },
+                  { name: "Wrong response", matchers: { statuses: ["failed"] } },
+                ],
+              },
+              qualityGate: {
+                rules: [{ maxFailures: 0, minTestsCount: 5 }],
+              },
+            });
+        - type: list
+          items:
+            - '**`variables`** appear at the top of the report — useful for the environment URL, build number or commit.'
+            - '**`categories`** group unsuccessful tests by cause. Matchers check status, message, trace, labels and more; a test goes to the first category that matches. Here a connection error lands in "API not reachable", an assertion failure in "Wrong response".'
+            - '**`historyPath`** — each run appends one line (JSON Lines) with the results of that run. The report uses it for the History tab of each test, trends and flaky detection — a test whose result keeps changing between recent runs is marked flaky.'
+            - '**`qualityGate`** — when a rule fails, `allure run` and `allure generate` print the failed rule and exit with code 1, which fails the CI job. With a gate configured, it decides the exit code of `allure run`, not the test command.'
+        - type: code
+          language: text
+          caption: Quality gate output
+          code: |
+            [QualityGate]: Quality Gate failed with following issues:
+                            ⨯ The number of failed tests 1 exceeds the allowed threshold value 0    maxFailures
+                           1 quality gate rules have been failed.
+            [AllureRun]: Completed with exit code 1
+        - type: table
+          headers: [Quality gate rule, Fails when]
+          rows:
+            - ['`maxFailures`', 'More failed and broken tests than the value']
+            - ['`minTestsCount`', 'Fewer tests ran than the value — catches a run where most tests were not collected']
+            - ['`successRate`', 'The share of passed tests (0 to 1) is lower than the value']
+            - ['`maxDuration`', 'A single test took longer than the value in milliseconds']
+            - ['`newTests`', 'No new tests compared with history (needs history)']
+        - type: paragraph
+          text: >-
+            `npx allure quality-gate` checks existing results without generating a report; options such as
+            `--min-tests-count 10` override the config. Adding `plugins: { awesome: { options: { singleFile: true }
+            } }` to the config produces the report as a single `index.html`, which is easy to attach to an email or a
+            ticket and opens straight from the disk.
+        - type: heading
+          text: Allure with JUnit 6 and REST Assured
+        - type: code
+          language: xml
+          caption: pom.xml
+          code: |
+            <?xml version="1.0" encoding="UTF-8"?>
+            <project xmlns="http://maven.apache.org/POM/4.0.0"
+                     xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+                     xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
+              <modelVersion>4.0.0</modelVersion>
+              <groupId>com.example</groupId>
+              <artifactId>library-api-tests</artifactId>
+              <version>1.0-SNAPSHOT</version>
+
+              <properties>
+                <maven.compiler.release>17</maven.compiler.release>
+                <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
+                <rest-assured.version>7.0.0</rest-assured.version>
+                <aspectj.version>1.9.27</aspectj.version>
+              </properties>
+
+              <dependencyManagement>
+                <dependencies>
+                  <dependency>
+                    <groupId>io.qameta.allure</groupId>
+                    <artifactId>allure-bom</artifactId>
+                    <version>3.2.0</version>
+                    <type>pom</type>
+                    <scope>import</scope>
+                  </dependency>
+                </dependencies>
+              </dependencyManagement>
+
+              <dependencies>
+                <!-- The same REST Assured setup as in the REST Assured lesson -->
+                <dependency>
+                  <groupId>io.rest-assured</groupId>
+                  <artifactId>rest-assured</artifactId>
+                  <version>${rest-assured.version}</version>
+                  <scope>test</scope>
+                </dependency>
+                <dependency>
+                  <groupId>io.rest-assured</groupId>
+                  <artifactId>json-path-gpath</artifactId>
+                  <version>${rest-assured.version}</version>
+                  <scope>test</scope>
+                </dependency>
+                <dependency>
+                  <groupId>io.rest-assured</groupId>
+                  <artifactId>json-schema-validator</artifactId>
+                  <version>${rest-assured.version}</version>
+                  <scope>test</scope>
+                </dependency>
+                <dependency>
+                  <groupId>org.junit.jupiter</groupId>
+                  <artifactId>junit-jupiter</artifactId>
+                  <version>6.1.3</version>
+                  <scope>test</scope>
+                </dependency>
+                <!-- Allure: the JUnit adapter and a filter that attaches HTTP traffic -->
+                <dependency>
+                  <groupId>io.qameta.allure</groupId>
+                  <artifactId>allure-jupiter</artifactId>
+                  <scope>test</scope>
+                </dependency>
+                <dependency>
+                  <groupId>io.qameta.allure</groupId>
+                  <artifactId>allure-rest-assured</artifactId>
+                  <scope>test</scope>
+                </dependency>
+              </dependencies>
+
+              <build>
+                <plugins>
+                  <plugin>
+                    <groupId>org.apache.maven.plugins</groupId>
+                    <artifactId>maven-surefire-plugin</artifactId>
+                    <version>3.5.4</version>
+                    <configuration>
+                      <!-- AspectJ weaves @Step and @Attachment methods so Allure sees them -->
+                      <argLine>
+                        -javaagent:"${settings.localRepository}/org/aspectj/aspectjweaver/${aspectj.version}/aspectjweaver-${aspectj.version}.jar"
+                      </argLine>
+                    </configuration>
+                    <dependencies>
+                      <dependency>
+                        <groupId>org.aspectj</groupId>
+                        <artifactId>aspectjweaver</artifactId>
+                        <version>${aspectj.version}</version>
+                      </dependency>
+                    </dependencies>
+                  </plugin>
+                </plugins>
+              </build>
+            </project>
+        - type: code
+          language: properties
+          caption: src/test/resources/allure.properties
+          code: |
+            allure.results.directory=target/allure-results
+            allure.link.issue.pattern=https://jira.example.com/browse/{}
+        - type: code
+          language: java
+          caption: src/test/java/com/example/api/BooksTest.java
+          code: |
+            package com.example.api;
+
+            import static io.restassured.RestAssured.given;
+            import static org.junit.jupiter.api.Assertions.assertEquals;
+
+            import io.qameta.allure.Allure;
+            import io.qameta.allure.Epic;
+            import io.qameta.allure.Feature;
+            import io.qameta.allure.Issue;
+            import io.qameta.allure.Severity;
+            import io.qameta.allure.SeverityLevel;
+            import io.qameta.allure.Step;
+            import io.qameta.allure.Story;
+            import io.qameta.allure.restassured.AllureRestAssured;
+            import io.restassured.RestAssured;
+            import io.restassured.http.ContentType;
+            import io.restassured.response.Response;
+            import java.util.Map;
+            import org.junit.jupiter.api.BeforeAll;
+            import org.junit.jupiter.api.BeforeEach;
+            import org.junit.jupiter.api.DisplayName;
+            import org.junit.jupiter.api.Test;
+
+            @Epic("Library API")
+            @Feature("Books")
+            class BooksTest {
+
+                @BeforeAll
+                static void configure() {
+                    RestAssured.baseURI = System.getenv().getOrDefault("API_BASE_URL", "http://localhost:3333");
+                    RestAssured.filters(new AllureRestAssured()); // every request and response becomes an attachment
+                }
+
+                @BeforeEach
+                void resetData() {
+                    given().post("/reset").then().statusCode(204);
+                }
+
+                @Test
+                @Story("Browse the catalogue")
+                @DisplayName("The catalogue starts with three books")
+                @Severity(SeverityLevel.CRITICAL)
+                void listsThreeBooks() {
+                    Response response = getAllBooks();
+                    Allure.step("Check the total", () -> assertEquals(3, response.<Integer>path("total")));
+                }
+
+                @Test
+                @Story("Add books")
+                @DisplayName("An admin can add a book")
+                @Severity(SeverityLevel.CRITICAL)
+                @Issue("LIB-42")
+                void adminAddsBook() {
+                    String token = logInAs(System.getenv("ADMIN_USERNAME"), System.getenv("ADMIN_PASSWORD"));
+                    createBook(token, Map.of("title", "Explore It!", "author", "Elisabeth Hendrickson", "year", 2013))
+                        .then().statusCode(201);
+                }
+
+                @Step("Get all books")
+                Response getAllBooks() {
+                    return given().get("/books");
+                }
+
+                @Step("Log in as {username}")
+                String logInAs(String username, String password) {
+                    return given().contentType(ContentType.JSON)
+                        .body(Map.of("username", username, "password", password))
+                        .post("/auth/login")
+                        .then().statusCode(200)
+                        .extract().path("token");
+                }
+
+                @Step("Create a book")
+                Response createBook(String token, Map<String, Object> book) {
+                    return given().auth().oauth2(token).contentType(ContentType.JSON).body(book).post("/books");
+                }
+            }
+        - type: list
+          items:
+            - '`allure-jupiter` is the adapter for JUnit Jupiter (JUnit 5 and 6). Since allure-java 3 it replaces the older `allure-junit5` artifact; the `allure-bom` keeps all Allure modules on the same version.'
+            - '`AllureRestAssured` attaches every request and response as an "HTTP exchange". Requests that carry tokens are attached too, so do not share reports of runs that use real production credentials.'
+            - '`@Step` methods work only with the AspectJ agent in the surefire `argLine`. Without it the tests still pass, but the report shows no "Get all books" or "Log in as admin" steps — only `Allure.step("…", () -> …)` steps, which need no agent.'
+            - '`{username}` in `@Step("Log in as {username}")` is replaced by the parameter value.'
+            - 'Run `mvn test`, then `npx allure generate --clean target/allure-results` (with Allure installed through npm in the project, as for pytest).'
+    practical_implementation:
+      blocks:
+        - type: heading
+          text: Allure in CI with history
+        - type: code
+          language: yaml
+          caption: .github/workflows/allure.yml
+          code: |
+            name: API tests with Allure
+
+            on:
+              push:
+                branches: [main]
+              pull_request:
+
+            permissions:
+              contents: read
+
+            jobs:
+              api-tests:
+                runs-on: ubuntu-latest
+                timeout-minutes: 15
+                env:
+                  API_BASE_URL: http://localhost:3333
+                  ADMIN_USERNAME: ${{ vars.ADMIN_USERNAME }}
+                  ADMIN_PASSWORD: ${{ secrets.ADMIN_PASSWORD }}
+                steps:
+                  - uses: actions/checkout@v7
+                  - uses: actions/setup-node@v7
+                    with:
+                      node-version: 24
+                      cache: npm
+                  - uses: actions/setup-python@v7
+                    with:
+                      python-version: '3.13'
+                      cache: pip
+                  - run: npm ci
+                  - run: pip install -r requirements.txt
+
+                  - name: Restore the report history
+                    uses: actions/cache/restore@v6
+                    with:
+                      path: history
+                      key: allure-history-${{ github.ref_name }}-${{ github.run_id }}
+                      restore-keys: allure-history-${{ github.ref_name }}-
+
+                  - name: Start the API under test
+                    run: |
+                      node practice-api.mjs > api.log 2>&1 &
+                      curl -sf --retry 30 --retry-connrefused --retry-delay 1 http://localhost:3333/health
+
+                  - name: Run the tests and build the report
+                    run: npx allure run -- pytest
+
+                  - name: Save the report history
+                    if: ${{ !cancelled() }}
+                    uses: actions/cache/save@v6
+                    with:
+                      path: history
+                      key: allure-history-${{ github.ref_name }}-${{ github.run_id }}
+
+                  - name: Upload the report
+                    if: ${{ !cancelled() }}
+                    uses: actions/upload-artifact@v7
+                    with:
+                      name: allure-report
+                      path: allure-report/
+        - type: list
+          items:
+            - '`npm ci` installs exactly the versions in `package-lock.json`; commit that file together with `package.json`.'
+            - 'A cache entry cannot be overwritten, so each run saves the history under a new key (with the run id); `restore-keys` restores the newest entry with the branch prefix.'
+            - 'The history file grows by one line per run; `historyLimit` in the config keeps only the newest entries.'
+            - 'The job fails when the quality gate fails, and the report is uploaded in any case. Teams that want a permanent URL publish `allure-report` to GitHub Pages, an internal web server or Allure TestOps instead of an artifact.'
+    scenarios:
+      blocks:
+        - type: paragraph
+          text: >-
+            A team's nightly UI suite of 600 tests produced a 40-page log that nobody read. After adding Allure, the
+            first report showed 31 broken tests in the category "Test data missing" and 6 failed tests in "Wrong
+            response" — two separate problems that the log had mixed together. The data fixture was fixed in a day; the
+            6 failures were real bugs. A quality gate with `minTestsCount: 580` later caught a night when an import
+            error silently removed half of the suite.
+    common_mistakes:
+      blocks:
+        - type: list
+          items:
+            - '**No history between CI runs** — every report looks like the first one, without trends or flaky detection.'
+            - '**Relying on `@Step` in Java without the AspectJ agent** — steps silently disappear.'
+            - '**Mixing Allure 2 commands** (`allure serve`, `categories.json`, `environment.properties`) into an Allure 3 project without checking the Allure 3 docs — configuration now lives in `allurerc.mjs`.'
+            - '**Only a quality gate on failures** — add `minTestsCount` so a run that collected few tests does not pass.'
+    exercises_intermediate:
+      blocks:
+        - type: exercise
+          prompt: 'Add a category that collects tests whose error message contains "401" (unauthorised), and a quality gate rule that fails the run when fewer than 95% of the tests pass.'
+          solution: "Add `{ name: \"Not authorised\", matchers: { statuses: [\"failed\", \"broken\"], message: /401/ } }` as the **first** rule in `categories.rules` (a test goes to the first matching category, and the \"Wrong response\" rule would otherwise catch failed ones). Add `{ successRate: 0.95 }` to `qualityGate.rules`; the docs advise separate rule sets for `successRate` and `minTestsCount` if you use `fastFail`."
+        - type: exercise
+          prompt: 'In the Java project, the report shows no steps called "Get all books", although the method has @Step. The tests pass. What is wrong?'
+          solution: 'The AspectJ weaver is not active: the `argLine` with `-javaagent:…aspectjweaver…jar` is missing, overridden (for example by another plugin that sets `argLine`, such as JaCoCo, without `@{argLine}`), or points to a jar version that is not downloaded. Add the agent to surefire''s `argLine` and declare `aspectjweaver` as a plugin dependency so Maven downloads it.'
+    interview_questions:
+      blocks:
+        - type: qa
+          items:
+            - q: How do you make test reports useful for developers?
+              a: >-
+                Readable titles and user-level steps, the evidence attached (requests and responses, screenshots,
+                traces, logs), labels by feature and severity, links to tickets, categories that separate product
+                failures from environment and test problems, and history to show whether a failure is new or flaky.
+                The report is published from every CI run at a known place.
+            - q: What is a quality gate in Allure 3?
+              a: >-
+                Rules in the configuration — such as maximum failures, minimum number of tests, success rate or maximum
+                duration — that Allure checks after the run. A failed rule makes `allure run`, `allure generate` or
+                `allure quality-gate` exit with code 1, so the CI job fails, and the report shows the result in its
+                Quality Gates tab.

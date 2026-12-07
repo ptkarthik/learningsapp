@@ -1,0 +1,471 @@
+slug: gradle-for-testers
+title: Gradle for Test Automation Engineers
+summary: Run Java tests with Gradle — the Kotlin DSL build file, the test task on the JUnit Platform, tags, passing system properties to tests, extra test tasks, reports, incremental builds and the Gradle wrapper.
+baseDifficulty: beginner
+estMinutes: 40
+technologies: [java, junit, ci-cd]
+techVersionNote: Gradle 9.9.3 through the Gradle wrapper, Kotlin DSL, JUnit 6.1.3, run on Java 21 with classes compiled for Java 17.
+provenance:
+  authorKind: ai
+  model: claude-opus-5-5
+  promptVersion: java-fw-1
+prerequisites:
+  - { slug: java-for-testers-setup, strength: required }
+  - { slug: maven-for-testers, strength: recommended }
+  - { slug: junit-fundamentals, strength: recommended }
+objectives:
+  beginner:
+    - Read a build.gradle.kts file and add test dependencies with a BOM.
+    - Configure the test task to use the JUnit Platform and run one test or one tag.
+    - Use the Gradle wrapper so everyone and CI run the same Gradle version.
+  intermediate:
+    - Pass settings to tests with Gradle properties and system properties.
+    - Register a separate test task for a group of tests and read Gradle's test reports.
+    - Explain incremental builds, up-to-date tests and how to force a rerun in CI.
+references:
+  - url: https://docs.gradle.org/current/userguide/java_testing.html
+    title: Testing in Java & JVM projects
+    publisher: Gradle
+    isOfficial: true
+  - url: https://docs.gradle.org/current/userguide/gradle_wrapper.html
+    title: Gradle Wrapper
+    publisher: Gradle
+    isOfficial: true
+  - url: https://docs.gradle.org/current/userguide/version_catalogs.html
+    title: Version Catalogs
+    publisher: Gradle
+    isOfficial: true
+  - url: https://docs.junit.org/current/user-guide/
+    title: JUnit User Guide
+    publisher: JUnit
+    isOfficial: true
+
+levels:
+  beginner:
+    what_is:
+      blocks:
+        - type: paragraph
+          text: >-
+            **Gradle** is a build tool for Java and other JVM languages — the main alternative to Maven, and the default
+            for Android and many newer back-end projects. Instead of XML, the build is a small program written in Kotlin
+            (`build.gradle.kts`) or Groovy (`build.gradle`). Gradle downloads dependencies from Maven Central just like
+            Maven, so the same libraries — JUnit, Selenium, REST Assured — are used in exactly the same way.
+        - type: table
+          caption: Maven and Gradle side by side
+          headers: [Idea, Maven, Gradle]
+          rows:
+            - ['Build file', '`pom.xml`', '`build.gradle.kts` + `settings.gradle.kts`']
+            - ['Test-only dependency', '`<scope>test</scope>`', '`testImplementation(...)`']
+            - ['Run tests', '`mvn test`', '`./gradlew test`']
+            - ['Run one class', '`-Dtest=CartTest`', '`--tests CartTest`']
+            - ['Output folder', '`target/`', '`build/`']
+            - ['HTML test report', 'needs a plugin', '`build/reports/tests/test/index.html` built in']
+            - ['Pinned tool version', 'Maven wrapper (`mvnw`)', 'Gradle wrapper (`gradlew`) — almost always used']
+    why_exists:
+      blocks:
+        - type: paragraph
+          text: >-
+            Gradle was created to make builds faster and more flexible. It only reruns work whose inputs changed (an
+            **incremental build**), can reuse outputs from a cache, and lets you add custom tasks with a few lines of code.
+            As a tester you will meet it when your developers' project uses it — and you should put UI or API tests in the
+            same build tool as the application whenever you can.
+    analogy:
+      blocks:
+        - type: paragraph
+          text: >-
+            If Maven is a fixed production line where every product goes through the same stations, Gradle is a
+            workshop with a smart foreman: it keeps a list of jobs (tasks), knows which jobs depend on which, and skips any
+            job whose materials have not changed since last time.
+    simple_explanation:
+      blocks:
+        - type: heading
+          text: Tasks and the wrapper
+        - type: paragraph
+          text: >-
+            Gradle's unit of work is a **task**: `compileJava`, `compileTestJava`, `test`, `build`, `clean`. Plugins add
+            tasks — the `java` plugin adds all of these. Running `./gradlew test` runs `test` and every task it depends on.
+        - type: paragraph
+          text: >-
+            The **Gradle wrapper** is a small script (`gradlew` for macOS/Linux, `gradlew.bat` for Windows) plus
+            `gradle/wrapper/gradle-wrapper.jar` and `gradle-wrapper.properties`. It downloads the exact Gradle version the
+            project specifies. You commit all four files and always run `./gradlew`, never a globally installed `gradle`.
+            If you have Gradle installed, `gradle wrapper --gradle-version 9.9.3` creates them once.
+        - type: code
+          language: properties
+          caption: gradle/wrapper/gradle-wrapper.properties (generated by gradle wrapper)
+          code: |
+            distributionBase=GRADLE_USER_HOME
+            distributionPath=wrapper/dists
+            distributionUrl=https\://services.gradle.org/distributions/gradle-9.9.3-bin.zip
+            networkTimeout=10000
+            retries=0
+            retryBackOffMs=500
+            validateDistributionUrl=true
+            zipStoreBase=GRADLE_USER_HOME
+            zipStorePath=wrapper/dists
+        - type: callout
+          tone: note
+          text: >-
+            On Windows run `gradlew.bat test` (or `.\gradlew test` in PowerShell). In Git Bash, `./gradlew test` works too.
+            The first run downloads Gradle into `~/.gradle/wrapper/dists`; later runs reuse it.
+    practical_implementation:
+      blocks:
+        - type: paragraph
+          text: >-
+            A minimal project with one class under test and tests tagged `smoke` and `regression`. Note the
+            `junit-platform-launcher` line: since Gradle 9, a project that runs JUnit Platform tests must declare the
+            launcher itself.
+        - type: code
+          language: kotlin
+          caption: settings.gradle.kts
+          code: |
+            rootProject.name = "gradle-tests"
+        - type: code
+          language: kotlin
+          caption: build.gradle.kts
+          code: |
+            plugins {
+                java
+            }
+
+            group = "com.example"
+            version = "1.0-SNAPSHOT"
+
+            repositories {
+                mavenCentral()
+            }
+
+            dependencies {
+                testImplementation(platform("org.junit:junit-bom:6.1.3"))  // the BOM sets the versions
+                testImplementation("org.junit.jupiter:junit-jupiter")
+                testRuntimeOnly("org.junit.platform:junit-platform-launcher")
+            }
+
+            tasks.withType<JavaCompile>().configureEach {
+                options.release = 17
+                options.encoding = "UTF-8"
+            }
+
+            // Settings shared by every task of type Test (test and smokeTest below)
+            tasks.withType<Test>().configureEach {
+                // Tests run in a separate JVM: forward the values they need.
+                systemProperty("base.url", providers.gradleProperty("baseUrl").getOrElse("http://localhost:3412"))
+                testLogging {
+                    events("passed", "skipped", "failed")
+                }
+            }
+
+            tasks.test {
+                useJUnitPlatform {
+                    // ./gradlew test -Ptags=smoke   (a JUnit tag expression)
+                    providers.gradleProperty("tags").orNull?.let { includeTags(it) }
+                }
+            }
+
+            tasks.register<Test>("smokeTest") {
+                description = "Runs only the tests tagged smoke."
+                group = "verification"
+                testClassesDirs = sourceSets.test.get().output.classesDirs
+                classpath = sourceSets.test.get().runtimeClasspath
+                useJUnitPlatform {
+                    includeTags("smoke")
+                }
+            }
+        - type: code
+          language: java
+          caption: src/main/java/com/example/shop/Shipping.java
+          code: |
+            package com.example.shop;
+
+            public class Shipping {
+
+                /** Orders of 50.00 or more ship free; others cost 4.95. */
+                public double costFor(double orderTotal) {
+                    if (orderTotal < 0) {
+                        throw new IllegalArgumentException("order total cannot be negative");
+                    }
+                    return orderTotal >= 50.0 ? 0.0 : 4.95;
+                }
+            }
+        - type: code
+          language: java
+          caption: src/test/java/com/example/shop/ShippingTest.java
+          code: |
+            package com.example.shop;
+
+            import static org.junit.jupiter.api.Assertions.assertEquals;
+            import static org.junit.jupiter.api.Assertions.assertThrows;
+            import static org.junit.jupiter.api.Assertions.assertTrue;
+
+            import org.junit.jupiter.api.Tag;
+            import org.junit.jupiter.api.Test;
+
+            class ShippingTest {
+
+                private final Shipping shipping = new Shipping();
+
+                @Test
+                @Tag("smoke")
+                void freeShippingFrom50() {
+                    assertEquals(0.0, shipping.costFor(50.0));
+                }
+
+                @Test
+                @Tag("regression")
+                void paidShippingBelow50() {
+                    assertEquals(4.95, shipping.costFor(49.99));
+                }
+
+                @Test
+                @Tag("regression")
+                void negativeTotalIsRejected() {
+                    assertThrows(IllegalArgumentException.class, () -> shipping.costFor(-1));
+                }
+
+                @Test
+                @Tag("smoke")
+                void baseUrlIsForwardedByGradle() {
+                    String baseUrl = System.getProperty("base.url");
+                    System.out.println("base.url = " + baseUrl);
+                    assertTrue(baseUrl.startsWith("http"));
+                }
+            }
+        - type: code
+          language: text
+          caption: Output of ./gradlew test --console=plain
+          code: |
+            > Task :compileJava
+            > Task :processResources NO-SOURCE
+            > Task :classes
+            > Task :compileTestJava
+            > Task :processTestResources NO-SOURCE
+            > Task :testClasses
+            > Task :test
+
+            ShippingTest > baseUrlIsForwardedByGradle() PASSED
+
+            ShippingTest > paidShippingBelow50() PASSED
+
+            ShippingTest > negativeTotalIsRejected() PASSED
+
+            ShippingTest > freeShippingFrom50() PASSED
+
+            BUILD SUCCESSFUL in 5s
+            3 actionable tasks: 3 executed
+        - type: table
+          caption: Choosing what to run
+          headers: [Command, Runs]
+          rows:
+            - ['`./gradlew test --tests ShippingTest`', One class (simple name or fully qualified)]
+            - ['`./gradlew test --tests "ShippingTest.freeShippingFrom50"`', One method]
+            - ['`./gradlew test --tests "*Shipping*"`', Classes or methods matching a pattern]
+            - ['`./gradlew test -Ptags=smoke`', 'Tests tagged smoke (via the `tags` property read in the build file)']
+            - ['`./gradlew test -Ptags="smoke & !slow"`', A JUnit tag expression]
+            - ['`./gradlew smokeTest`', 'The extra task registered in the build file']
+            - ['`./gradlew test -PbaseUrl=https://staging.example.test`', 'The same tests against another environment']
+    common_mistakes:
+      blocks:
+        - type: list
+          items:
+            - '**Forgetting `useJUnitPlatform()`.** Without it, Gradle''s test task looks for JUnit 4 tests and runs none of your JUnit 6 tests.'
+            - '**Missing `junit-platform-launcher` on Gradle 9.** The test task fails with "Failed to load JUnit Platform … including the JUnit Platform launcher"; add `testRuntimeOnly("org.junit.platform:junit-platform-launcher")`.'
+            - '**Expecting `-Dname=value` to reach your tests.** `-D` sets a system property in the Gradle process, not in the separate test JVM. Forward it in the `test` task with `systemProperty(...)`.'
+            - '**Running a global `gradle` instead of `./gradlew`.** A different Gradle version can behave differently; the wrapper guarantees the project''s version.'
+            - '**Not committing `gradle-wrapper.jar`.** The scripts need it; without it, `./gradlew` fails on a fresh clone.'
+    exercises_beginner:
+      blocks:
+        - type: exercise
+          prompt: Add AssertJ 3.27.7 as a test dependency in `build.gradle.kts`.
+          solution: |
+            ```kotlin
+            dependencies {
+                testImplementation("org.assertj:assertj-core:3.27.7")
+            }
+            ```
+            `testImplementation` is Gradle's equivalent of Maven's `test` scope.
+        - type: exercise
+          prompt: Which command runs only `paidShippingBelow50`?
+          solution: '`./gradlew test --tests "ShippingTest.paidShippingBelow50"` (quote it so the shell does not interpret special characters).'
+        - type: exercise
+          prompt: Your test reads `System.getProperty("browser")`. Make `./gradlew test -Pbrowser=firefox` work, with `chrome` as the default.
+          solution: |
+            ```kotlin
+            tasks.test {
+                systemProperty("browser", providers.gradleProperty("browser").getOrElse("chrome"))
+            }
+            ```
+    interview_questions:
+      blocks:
+        - type: qa
+          items:
+            - q: What is the Gradle wrapper and why commit it?
+              a: >-
+                It is a script plus a small jar and a properties file that download and run the exact Gradle version the
+                project specifies. Committing it means every developer and CI agent builds with the same Gradle version
+                without installing anything except a JDK.
+            - q: How do you pass a value from the command line into a Gradle test?
+              a: >-
+                Tests run in a forked JVM, so the value has to be forwarded. Read a Gradle property (`-PbaseUrl=…`) or a
+                system property in the build file and pass it with `systemProperty("base.url", …)` in the `test` task;
+                the test reads `System.getProperty("base.url")`. Environment variables are inherited by the test JVM
+                and can be read with `System.getenv`.
+    topic_assessment:
+      blocks:
+        - type: qa
+          items:
+            - q: Where does Gradle write the HTML test report?
+              a: '`build/reports/tests/test/index.html`; the JUnit XML results for CI are in `build/test-results/test/`.'
+            - q: Which Gradle configuration is equivalent to Maven's test scope?
+              a: '`testImplementation` (plus `testRuntimeOnly` for things only needed when the tests run, like the JUnit Platform launcher).'
+  intermediate:
+    internals:
+      blocks:
+        - type: heading
+          text: Incremental builds and up-to-date tests
+        - type: paragraph
+          text: >-
+            Each Gradle task declares inputs and outputs. Before running a task, Gradle compares them with the last run;
+            if nothing changed, the task is **UP-TO-DATE** and skipped. For the `test` task, the inputs include the
+            compiled test classes, the runtime classpath and the system properties set in the task. That is great for unit
+            tests, but UI and API tests depend on things Gradle cannot see — a deployed application, a database — so a
+            second `./gradlew test` with no code changes does not run them again.
+        - type: code
+          language: text
+          caption: Output of a second ./gradlew test with no changes
+          code: |
+            > Task :compileJava UP-TO-DATE
+            > Task :processResources NO-SOURCE
+            > Task :classes UP-TO-DATE
+            > Task :compileTestJava UP-TO-DATE
+            > Task :processTestResources NO-SOURCE
+            > Task :testClasses UP-TO-DATE
+            > Task :test UP-TO-DATE
+
+            BUILD SUCCESSFUL in 1s
+            3 actionable tasks: 3 up-to-date
+        - type: list
+          items:
+            - '`./gradlew test --rerun` reruns this task even when it is up to date (just the named task, not its dependencies).'
+            - '`./gradlew cleanTest test` deletes the previous test results so the task must run again.'
+            - 'Changing a forwarded property (for example `-PbaseUrl=…`) changes an input, so the task runs again.'
+            - 'In CI every job usually starts from a clean checkout, but with a shared build cache tests can be restored from the cache — mark end-to-end test tasks as not cacheable or use `--rerun`.'
+        - type: heading
+          text: How the test task runs tests
+        - type: paragraph
+          text: >-
+            The `test` task forks one or more **test JVMs** and talks to the JUnit Platform launcher in them.
+            `maxParallelForks = 4` starts up to four JVMs and spreads test classes across them — a simple way to run tests
+            in parallel when each class is independent. `forkEvery = 100` restarts a JVM after 100 test classes, which
+            helps when tests leak memory. Inside one JVM, JUnit's own parallel execution (configured in
+            `junit-platform.properties`, see the JUnit advanced lesson) works too.
+    practical_implementation:
+      blocks:
+        - type: heading
+          text: Version catalogs and CI
+        - type: paragraph
+          text: >-
+            Multi-project builds keep versions in one place with a **version catalog**, `gradle/libs.versions.toml`.
+            Gradle turns it into type-safe accessors such as `libs.junit.bom`. This variant of the same project builds
+            and runs exactly like the first one.
+        - type: code
+          language: toml
+          caption: gradle/libs.versions.toml
+          code: |
+            [versions]
+            junit = "6.1.3"
+
+            [libraries]
+            junit-bom = { module = "org.junit:junit-bom", version.ref = "junit" }
+            junit-jupiter = { module = "org.junit.jupiter:junit-jupiter" }
+            junit-platform-launcher = { module = "org.junit.platform:junit-platform-launcher" }
+        - type: code
+          language: kotlin
+          caption: The dependencies block using the catalog
+          code: |
+            dependencies {
+                testImplementation(platform(libs.junit.bom))
+                testImplementation(libs.junit.jupiter)
+                testRuntimeOnly(libs.junit.platform.launcher)
+            }
+        - type: code
+          language: yaml
+          caption: .github/workflows/tests.yml
+          code: |
+            name: tests
+            on: [push, pull_request]
+
+            jobs:
+              test:
+                runs-on: ubuntu-latest
+                steps:
+                  - uses: actions/checkout@v7
+                  - uses: actions/setup-java@v6
+                    with:
+                      distribution: temurin
+                      java-version: '21'
+                  - uses: gradle/actions/setup-gradle@v6   # caches Gradle downloads and dependencies
+                  - run: ./gradlew test --rerun -PbaseUrl=${{ vars.BASE_URL }}
+                  - uses: actions/upload-artifact@v7
+                    if: always()
+                    with:
+                      name: test-report
+                      path: build/reports/tests/test/
+        - type: callout
+          tone: tip
+          text: >-
+            If the workflow fails with "Permission denied" on `./gradlew`, the executable bit was lost (common when the
+            wrapper was created on Windows). Fix it once with `git update-index --chmod=+x gradlew` and commit.
+    scenarios:
+      blocks:
+        - type: paragraph
+          text: >-
+            **"Why didn't my tests run?"** A tester changed only the test data in a database and ran `./gradlew test` to
+            check a fix. Gradle printed `Task :test UP-TO-DATE` and BUILD SUCCESSFUL in one second — the tests had not run
+            at all, because none of their declared inputs had changed. Watch for UP-TO-DATE, and use `--rerun` when the
+            system under test changed rather than the code.
+        - type: paragraph
+          text: >-
+            **Smoke tests on every commit, regression nightly.** A team registered a `smokeTest` task (as in the build
+            file above) and a `regressionTest` task with `includeTags("regression")`. The pull-request workflow runs
+            `./gradlew smokeTest`; a scheduled workflow runs `./gradlew regressionTest --rerun`. Both share the same
+            source set and reports layout (`build/reports/tests/smokeTest/`).
+    common_mistakes:
+      blocks:
+        - type: list
+          items:
+            - '**Reading properties with `System.getProperty` inside the build file for test settings.** Prefer `providers.gradleProperty(...)`: it works with the configuration cache and keeps `-P` as the one way to pass settings.'
+            - '**Registering a `Test` task without `testClassesDirs` and `classpath`.** It then finds no tests.'
+            - '**Copying `val smokeTest by tasks.registering(Test::class)` from older examples.** That property-delegate syntax is deprecated in Gradle 9 and scheduled for removal in Gradle 10; use `tasks.register<Test>("smokeTest") { … }`. Run `./gradlew help --warning-mode all` to see deprecations in your build.'
+            - '**Configuring only `tasks.test` when you add more test tasks.** Settings such as forwarded system properties belong in `tasks.withType<Test>().configureEach { … }`, otherwise the new task''s tests get `null`.'
+            - '**Pasting Groovy DSL into a `.kts` file.** `testImplementation ''org.junit...''` is Groovy; Kotlin needs parentheses and double quotes.'
+    exercises_intermediate:
+      blocks:
+        - type: exercise
+          prompt: Register a `regressionTest` task that runs tests tagged `regression` and always reruns, even when up to date.
+          solution: |
+            ```kotlin
+            tasks.register<Test>("regressionTest") {
+                group = "verification"
+                testClassesDirs = sourceSets.test.get().output.classesDirs
+                classpath = sourceSets.test.get().runtimeClasspath
+                useJUnitPlatform { includeTags("regression") }
+                outputs.upToDateWhen { false }   // never treat it as up to date
+            }
+            ```
+        - type: exercise
+          prompt: Split the test classes across 3 JVMs. Which setting, and what must be true of the tests?
+          solution: '`tasks.test { maxParallelForks = 3 }`. Test classes must be independent: no shared files, ports, accounts or static state across classes, because they now run at the same time in different JVMs.'
+    interview_questions:
+      blocks:
+        - type: qa
+          items:
+            - q: Your UI tests ran in one second and reported success. What happened?
+              a: >-
+                Probably Gradle marked the `test` task UP-TO-DATE (or restored it from the build cache) because its
+                inputs had not changed, so no tests ran. Use `--rerun`, `cleanTest`, or `outputs.upToDateWhen { false }`
+                for tasks that test external systems.
+            - q: Maven or Gradle for a new test framework?
+              a: >-
+                Use what the application team uses, so tests live next to the code and share CI. On its own merits,
+                Maven is simpler, more uniform and more common in QA job descriptions; Gradle is faster for big builds
+                and more flexible for custom tasks. Both use the same libraries, so the test code is identical.

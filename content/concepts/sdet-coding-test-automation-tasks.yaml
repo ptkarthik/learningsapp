@@ -1,0 +1,1582 @@
+slug: sdet-coding-test-automation-tasks
+title: 'SDET Live Coding: Test Automation Tasks'
+summary: The practical tasks SDET live-coding rounds use instead of puzzles — parse a JSON response and assert on it, diff two JSON documents, compare two CSV files, retry with exponential backoff, write a wait-until helper and handle dates and time zones — in Java (JUnit 6, Jackson) and Python (pytest).
+baseDifficulty: intermediate
+estMinutes: 70
+technologies: [dsa, java, python]
+techVersionNote: Java 21 with Jackson Databind 2.23.0 and JUnit 6.1.3 (Maven, Java 17+ syntax) — 9 tests passed; Python 3.11 with pytest 9.2.0 and tzdata 2026.6 — 8 tests passed.
+provenance:
+  authorKind: ai
+  model: claude-opus-5-5
+  promptVersion: batch10-1
+prerequisites:
+  - { slug: sdet-coding-maps-and-collections, strength: recommended }
+  - { slug: api-testing-fundamentals, strength: recommended }
+  - { slug: json-schema-validation, strength: recommended }
+objectives:
+  beginner:
+    - Parse a JSON response in Java and Python and assert on counts, uniqueness, ordering and nested values.
+    - Compare two CSV files by a key column and report changed, missing and unexpected rows.
+    - Explain and implement retry with exponential backoff and a polling wait.
+  intermediate:
+    - Write a recursive JSON diff that reports paths and ignores volatile fields.
+    - Make time-based helpers testable by injecting the sleep function and using a monotonic clock.
+    - Handle dates, business days and time zones with java.time and Python datetime/zoneinfo.
+references:
+  - url: https://github.com/FasterXML/jackson-databind
+    title: jackson-databind
+    publisher: FasterXML
+    isOfficial: true
+  - url: https://docs.python.org/3/library/json.html
+    title: json — JSON encoder and decoder
+    publisher: Python documentation
+    isOfficial: true
+  - url: https://docs.python.org/3/library/csv.html
+    title: csv — CSV File Reading and Writing
+    publisher: Python documentation
+    isOfficial: true
+  - url: https://docs.oracle.com/en/java/javase/21/docs/api/java.base/java/time/package-summary.html
+    title: java.time
+    publisher: Oracle Java SE 21 API
+    isOfficial: true
+  - url: https://docs.python.org/3/library/zoneinfo.html
+    title: zoneinfo — IANA time zone support
+    publisher: Python documentation
+    isOfficial: true
+  - url: https://www.rfc-editor.org/rfc/rfc6901
+    title: 'RFC 6901: JavaScript Object Notation (JSON) Pointer'
+    publisher: IETF
+    isOfficial: true
+
+levels:
+  beginner:
+    what_is:
+      blocks:
+        - type: paragraph
+          text: >-
+            Many SDET interviews replace algorithm puzzles with **automation-flavoured tasks**: "here is an API
+            response — write the assertions", "compare these two exports", "this call fails sometimes — add a retry",
+            "wait until the order is PAID". They test whether you can write the small, reliable helpers every
+            framework needs, and whether you think about failure modes such as timeouts, volatile fields and
+            time zones.
+        - type: table
+          headers: [Task, Real framework use]
+          rows:
+            - ['Parse JSON and assert', 'API tests on response bodies']
+            - ['Diff two JSON documents', 'Contract and regression checks, comparing environments']
+            - ['Compare two CSV files', 'Report exports, data migrations, ETL checks']
+            - ['Retry with backoff', 'Calling unstable test environments or rate-limited APIs during setup']
+            - ['Wait until', 'Asynchronous processing — emails, queues, order status changes']
+            - ['Dates and time zones', 'Delivery dates, expiry checks, timestamps in responses']
+    why_exists:
+      blocks:
+        - type: paragraph
+          text: >-
+            These helpers are where automation suites become flaky or wrong: a hard-coded `sleep(5)` instead of a
+            wait, a retry that also retries a 400 error, a float comparison of prices, a time-zone shift that fails a
+            test only after 18:30 UTC. Interviewers use them to see whether you know the safe patterns.
+    analogy:
+      blocks:
+        - type: paragraph
+          text: >-
+            A wait-until helper is like checking the oven: you do not stand outside the kitchen for exactly 40
+            minutes; you look every few minutes and take the cake out as soon as it is done — but you also set a
+            limit, after which you stop waiting and call it burnt. Retry with backoff is calling a busy friend: try,
+            wait a little, try again, wait longer — and stop after a few tries.
+    simple_explanation:
+      blocks:
+        - type: heading
+          text: The projects
+        - type: paragraph
+          text: >-
+            One folder holds a Maven project (Java) and a pytest project (Python) side by side. The Java helpers live
+            in `src/main/java/com/example/tasks/`, the JUnit tests in `src/test/java/com/example/tasks/`; the Python
+            helpers are in `automation_tasks.py`, the tests in `tests/`. Run `mvn test` and `python -m pytest`. The
+            complete files are listed at the end of the intermediate level.
+        - type: code
+          language: text
+          caption: Project layout
+          code: |
+            automation-tasks/
+              pom.xml
+              src/main/java/com/example/tasks/JsonDiff.java
+              src/main/java/com/example/tasks/CsvDiff.java
+              src/main/java/com/example/tasks/Retry.java
+              src/main/java/com/example/tasks/Wait.java
+              src/main/java/com/example/tasks/Dates.java
+              src/test/java/com/example/tasks/AutomationTasksTest.java
+              src/test/resources/books-expected.csv
+              src/test/resources/books-actual.csv
+              requirements.txt
+              pytest.ini
+              automation_tasks.py
+              tests/test_automation_tasks.py
+              tests/data/books-expected.csv
+              tests/data/books-actual.csv
+        - type: callout
+          tone: note
+          text: >-
+            On Windows, Python's `zoneinfo` has no time-zone database of its own, so `ZoneInfo("Asia/Kolkata")` fails
+            with ZoneInfoNotFoundError unless the `tzdata` package is installed — that is why it is in
+            requirements.txt. Linux and macOS normally use the system database.
+    practical_implementation:
+      blocks:
+        - type: heading
+          text: Task 1 — parse a JSON response and assert on it
+        - type: paragraph
+          text: >-
+            The response is a page of books. Good assertions check the **contract**, not just one value: the total
+            matches the number of items, ids are unique, every price is positive, items are sorted as promised, and a
+            nested value is reachable. Prices are read as exact decimals (`decimalValue()` in Jackson,
+            `parse_float=Decimal` in Python) — never compare money as floating-point.
+        - type: code_variants
+          caption: 'Assertions on a JSON response'
+          variants:
+            java: |
+              // ---- Task 1: parse a JSON response and assert on it ----
+              @Test
+              void responseIsConsistent() throws Exception {
+                  JsonNode root = MAPPER.readTree(RESPONSE);
+                  JsonNode items = root.get("items");
+
+                  assertEquals(root.get("total").asInt(), items.size(), "total matches number of items");
+
+                  Set<String> ids = new HashSet<>();
+                  BigDecimal previous = BigDecimal.ZERO;
+                  for (JsonNode item : items) {
+                      assertTrue(ids.add(item.get("id").asText()), "duplicate id " + item.get("id"));
+                      BigDecimal price = item.get("price").decimalValue();
+                      assertTrue(price.signum() > 0, "price must be positive");
+                      assertTrue(price.compareTo(previous) >= 0, "items sorted by price ascending");
+                      previous = price;
+                  }
+
+                  // JSON Pointer reaches into the tree without null checks at every step
+                  assertEquals("java", root.at("/items/2/tags/1").asText());
+                  assertTrue(root.at("/items/9/title").isMissingNode());
+              }
+
+              record Book(String id, String title, BigDecimal price, List<String> tags) {}
+
+              record BookPage(int page, int total, List<Book> items) {}
+
+              @Test
+              void responseMapsToTypedObjects() throws Exception {
+                  BookPage page = MAPPER.readValue(RESPONSE, BookPage.class);
+                  Book sqlBook = page.items().stream()
+                          .filter(b -> b.title().equals("SQL Pocket Guide"))
+                          .findFirst().orElseThrow();
+                  assertEquals(new BigDecimal("19.50"), sqlBook.price());
+                  assertEquals(List.of("sql"), sqlBook.tags());
+              }
+            python: |
+              # ---- Task 1: parse a JSON response and assert on it ----
+              def test_response_is_consistent():
+                  body = json.loads(RESPONSE, parse_float=Decimal)   # exact decimals for money
+                  items = body["items"]
+
+                  assert body["total"] == len(items)
+                  ids = [i["id"] for i in items]
+                  assert len(ids) == len(set(ids)), f"duplicate ids in {ids}"
+                  prices = [i["price"] for i in items]
+                  assert all(p > 0 for p in prices)
+                  assert prices == sorted(prices), "items sorted by price ascending"
+
+                  sql_book = next(i for i in items if i["title"] == "SQL Pocket Guide")
+                  assert sql_book["price"] == Decimal("19.50")
+                  assert items[2]["tags"][1] == "java"
+        - type: paragraph
+          text: >-
+            Jackson's `root.at("/items/2/tags/1")` uses **JSON Pointer** (RFC 6901) and returns a "missing node"
+            instead of throwing when the path does not exist. The second Java test maps the body to records with
+            `readValue`, which gives typed access and fails early when the structure is wrong. `RESPONSE` and the
+            imports are at the top of each test file (see the complete files).
+        - type: heading
+          text: Task 3 — compare two CSV files
+        - type: paragraph
+          text: >-
+            Read both files into maps keyed by the id column, then report three kinds of difference: changed cells
+            (`B2.price: 19.50 -> 21.00`), rows missing from the actual file, and unexpected extra rows. Keying by id
+            makes the comparison independent of row order. The Java reader is deliberately simple (no quoted commas);
+            Python's `csv` module handles quoting correctly.
+        - type: code_variants
+          caption: 'Compare two CSV files by key'
+          variants:
+            java: |
+              package com.example.tasks;
+
+              import java.io.IOException;
+              import java.nio.file.Files;
+              import java.nio.file.Path;
+              import java.util.ArrayList;
+              import java.util.LinkedHashMap;
+              import java.util.List;
+              import java.util.Map;
+
+              /** Compares two simple CSV files (no quoted commas) row by row, using one column as the key. */
+              public final class CsvDiff {
+
+                  private CsvDiff() {}
+
+                  public static List<String> diff(Path expectedFile, Path actualFile, String keyColumn) throws IOException {
+                      Map<String, Map<String, String>> expected = read(expectedFile, keyColumn);
+                      Map<String, Map<String, String>> actual = read(actualFile, keyColumn);
+                      List<String> out = new ArrayList<>();
+                      for (var entry : expected.entrySet()) {
+                          String key = entry.getKey();
+                          Map<String, String> actualRow = actual.get(key);
+                          if (actualRow == null) {
+                              out.add("missing row " + key);
+                              continue;
+                          }
+                          for (var cell : entry.getValue().entrySet()) {
+                              String got = actualRow.get(cell.getKey());
+                              if (!cell.getValue().equals(got)) {
+                                  out.add(key + "." + cell.getKey() + ": " + cell.getValue() + " -> " + got);
+                              }
+                          }
+                      }
+                      for (String key : actual.keySet()) {
+                          if (!expected.containsKey(key)) out.add("unexpected row " + key);
+                      }
+                      return out;
+                  }
+
+                  static Map<String, Map<String, String>> read(Path file, String keyColumn) throws IOException {
+                      List<String> lines = Files.readAllLines(file);
+                      String[] header = lines.get(0).split(",", -1);
+                      Map<String, Map<String, String>> rows = new LinkedHashMap<>();
+                      for (String line : lines.subList(1, lines.size())) {
+                          if (line.isBlank()) continue;
+                          String[] cells = line.split(",", -1);            // -1 keeps empty trailing cells
+                          Map<String, String> row = new LinkedHashMap<>();
+                          for (int i = 0; i < header.length; i++) {
+                              row.put(header[i].trim(), i < cells.length ? cells[i].trim() : "");
+                          }
+                          rows.put(row.get(keyColumn), row);
+                      }
+                      return rows;
+                  }
+              }
+            python: |
+              # ---- Task 3: compare two CSV files row by row, using one column as the key
+              def csv_diff(expected_file, actual_file, key):
+                  def read(path):
+                      with open(path, newline="", encoding="utf-8") as f:
+                          return {row[key]: row for row in csv.DictReader(f)}
+
+                  expected, actual = read(expected_file), read(actual_file)
+                  out = []
+                  for k, exp_row in expected.items():
+                      if k not in actual:
+                          out.append(f"missing row {k}")
+                          continue
+                      for col, value in exp_row.items():
+                          if actual[k].get(col) != value:
+                              out.append(f"{k}.{col}: {value} -> {actual[k].get(col)}")
+                  out += [f"unexpected row {k}" for k in actual if k not in expected]
+                  return out
+        - type: code_variants
+          caption: 'The CSV comparison test'
+          variants:
+            java: |
+              // ---- Task 3: compare two CSV files ----
+              @Test
+              void csvDiffFindsChangedMissingAndUnexpectedRows() throws Exception {
+                  List<String> diff = CsvDiff.diff(
+                          Path.of("src/test/resources/books-expected.csv"),
+                          Path.of("src/test/resources/books-actual.csv"), "id");
+                  assertEquals(List.of(
+                          "B2.price: 19.50 -> 21.00",
+                          "missing row B3",
+                          "unexpected row B4"), diff);
+              }
+            python: |
+              # ---- Task 3: compare two CSV files ----
+              def test_csv_diff_finds_changed_missing_and_unexpected_rows():
+                  assert csv_diff(DATA / "books-expected.csv", DATA / "books-actual.csv", key="id") == [
+                      "B2.price: 19.50 -> 21.00",
+                      "missing row B3",
+                      "unexpected row B4",
+                  ]
+        - type: code
+          language: text
+          caption: src/test/resources/books-expected.csv
+          code: |
+            id,title,price,stock
+            B1,Clean Test Code,29.99,40
+            B2,SQL Pocket Guide,19.50,12
+            B3,Grid Notebook,6.75,60
+        - type: code
+          language: text
+          caption: src/test/resources/books-actual.csv
+          code: |
+            id,title,price,stock
+            B1,Clean Test Code,29.99,40
+            B2,SQL Pocket Guide,21.00,12
+            B4,Coffee Mug,8.00,0
+        - type: heading
+          text: Task 4 — retry with exponential backoff
+        - type: paragraph
+          text: >-
+            Try the action; if it fails with a **retryable** error, wait, double the wait, and try again — up to a
+            maximum number of attempts, after which the last error is thrown. Non-retryable errors (a 400 Bad Request
+            will not fix itself) are thrown at once. The sleep function is a parameter, so the tests record the
+            delays instead of really sleeping — they run in milliseconds and can assert the 100 ms → 200 ms backoff.
+        - type: code_variants
+          caption: 'Retry with exponential backoff'
+          variants:
+            java: |
+              package com.example.tasks;
+
+              import java.time.Duration;
+              import java.util.function.Supplier;
+
+              /** Retries an action with exponential backoff: wait d, 2d, 4d ... between attempts. */
+              public final class Retry {
+
+                  /** Lets tests replace Thread.sleep so they run instantly. */
+                  public interface Sleeper {
+                      void sleep(Duration d) throws InterruptedException;
+                  }
+
+                  private Retry() {}
+
+                  public static <T> T withBackoff(Supplier<T> action, int maxAttempts, Duration firstDelay,
+                                                  Class<? extends RuntimeException> retryOn, Sleeper sleeper)
+                          throws InterruptedException {
+                      Duration delay = firstDelay;
+                      for (int attempt = 1; ; attempt++) {
+                          try {
+                              return action.get();
+                          } catch (RuntimeException e) {
+                              if (!retryOn.isInstance(e) || attempt == maxAttempts) {
+                                  throw e;                                 // not retryable, or out of attempts
+                              }
+                              sleeper.sleep(delay);
+                              delay = delay.multipliedBy(2);
+                          }
+                      }
+                  }
+              }
+            python: |
+              # ---- Task 4: retry with exponential backoff
+              def retry(action, max_attempts=3, first_delay=0.5, retry_on=(Exception,), sleep=time.sleep):
+                  delay = first_delay
+                  for attempt in range(1, max_attempts + 1):
+                      try:
+                          return action()
+                      except retry_on:
+                          if attempt == max_attempts:
+                              raise                    # out of attempts: let the last error surface
+                          sleep(delay)
+                          delay *= 2
+        - type: code_variants
+          caption: 'Retry tests with a fake sleeper'
+          variants:
+            java: |
+              // ---- Task 4: retry with exponential backoff ----
+              @Test
+              void retrySucceedsOnThirdAttemptWithDoublingDelays() throws Exception {
+                  AtomicInteger calls = new AtomicInteger();
+                  List<Duration> sleeps = new ArrayList<>();
+
+                  String result = Retry.withBackoff(() -> {
+                      if (calls.incrementAndGet() < 3) throw new IllegalStateException("503 from server");
+                      return "ok";
+                  }, 5, Duration.ofMillis(100), IllegalStateException.class, sleeps::add);
+
+                  assertEquals("ok", result);
+                  assertEquals(3, calls.get());
+                  assertEquals(List.of(Duration.ofMillis(100), Duration.ofMillis(200)), sleeps);
+              }
+
+              @Test
+              void retryGivesUpAfterMaxAttemptsAndDoesNotRetryOtherErrors() {
+                  AtomicInteger calls = new AtomicInteger();
+                  assertThrows(IllegalStateException.class, () -> Retry.withBackoff(() -> {
+                      calls.incrementAndGet();
+                      throw new IllegalStateException("still down");
+                  }, 3, Duration.ofMillis(1), IllegalStateException.class, d -> { }));
+                  assertEquals(3, calls.get());
+
+                  AtomicInteger other = new AtomicInteger();
+                  assertThrows(IllegalArgumentException.class, () -> Retry.withBackoff(() -> {
+                      other.incrementAndGet();
+                      throw new IllegalArgumentException("400 bad request");   // a client error: retrying will not help
+                  }, 3, Duration.ofMillis(1), IllegalStateException.class, d -> { }));
+                  assertEquals(1, other.get());
+              }
+            python: |
+              # ---- Task 4: retry with exponential backoff ----
+              def test_retry_succeeds_on_third_attempt_with_doubling_delays():
+                  calls, sleeps = [], []
+
+                  def flaky():
+                      calls.append(1)
+                      if len(calls) < 3:
+                          raise ConnectionError("503 from server")
+                      return "ok"
+
+                  assert retry(flaky, max_attempts=5, first_delay=0.1, retry_on=(ConnectionError,), sleep=sleeps.append) == "ok"
+                  assert len(calls) == 3
+                  assert sleeps == [0.1, 0.2]
+
+
+              def test_retry_gives_up_and_does_not_retry_other_errors():
+                  calls = []
+
+                  def always_down():
+                      calls.append(1)
+                      raise ConnectionError("still down")
+
+                  with pytest.raises(ConnectionError):
+                      retry(always_down, max_attempts=3, first_delay=0, retry_on=(ConnectionError,), sleep=lambda s: None)
+                  assert len(calls) == 3
+
+                  other = []
+
+                  def bad_request():
+                      other.append(1)
+                      raise ValueError("400 bad request")      # a client error: retrying will not help
+
+                  with pytest.raises(ValueError):
+                      retry(bad_request, max_attempts=3, retry_on=(ConnectionError,), sleep=lambda s: None)
+                  assert len(other) == 1
+    common_mistakes:
+      blocks:
+        - type: list
+          items:
+            - 'Comparing prices as double / float. Use BigDecimal / Decimal parsed from the JSON text.'
+            - 'Asserting only the status code and one field, so a broken total or duplicate id goes unnoticed.'
+            - 'Comparing CSV files line by line — one reordered row makes every following line "different".'
+            - 'Retrying every exception, including assertion failures and 4xx client errors.'
+            - 'Retrying forever, or with a fixed short delay that hammers a struggling server.'
+            - 'Using real sleeps in unit tests of a retry helper — slow and impossible to assert.'
+    exercises_beginner:
+      blocks:
+        - type: exercise
+          prompt: Add an assertion to Task 1 that every item has a non-empty title and that tags is always a list.
+          solution: |-
+            Python: `assert all(isinstance(i["title"], str) and i["title"].strip() for i in items)` and `assert all(isinstance(i["tags"], list) for i in items)`.
+            Java: inside the loop, `assertTrue(item.hasNonNull("title") && !item.get("title").asText().isBlank())` and `assertTrue(item.get("tags").isArray())`.
+        - type: exercise
+          prompt: Extend the CSV diff so it ignores a column (for example last_updated) given as a parameter.
+          solution: 'Add a set of ignored column names; skip a cell when its column is in the set. Python: `for col, value in exp_row.items(): if col in ignored: continue`. Java: `if (ignored.contains(cell.getKey())) continue;` inside the cell loop.'
+        - type: exercise
+          prompt: Which HTTP responses should a retry helper retry, and which not?
+          solution: 'Retry network errors and timeouts, 502, 503 and 504, and 429 Too Many Requests (respecting the Retry-After header). Do not retry 400, 401, 403, 404, 409 or 422 — they will fail again. Only retry non-idempotent calls such as POST when the API supports idempotency keys, or you may create duplicates.'
+    interview_questions:
+      blocks:
+        - type: qa
+          items:
+            - q: How do you assert on a JSON response in Java?
+              a: >-
+                With REST Assured's `body("items.size()", equalTo(3))` style, or by parsing with Jackson —
+                `readTree` for flexible checks with paths and JSON Pointer, or `readValue` into records/POJOs for
+                typed checks. Validate the structure with a JSON Schema as well when the contract matters.
+            - q: What is exponential backoff and why add jitter?
+              a: >-
+                Waiting longer after each failed attempt (for example 100, 200, 400 ms) gives a struggling service
+                time to recover. Jitter — a random part in each delay — stops many clients that failed at the same
+                moment from retrying at the same moment again.
+            - q: Is retrying failed tests a good way to fix flakiness?
+              a: >-
+                No. Retrying a whole test hides the cause and can hide real bugs. Retrying a specific unstable setup
+                call (with logging) can be acceptable; flaky tests themselves should be investigated, quarantined and
+                fixed.
+            - q: How do you compare two JSON responses when some fields always differ?
+              a: >-
+                Exclude the volatile fields (timestamps, generated ids, trace ids) by name or path, normalise what can
+                be normalised (sort arrays whose order does not matter, compare numbers numerically), and diff the
+                rest recursively so the report says exactly which path differs.
+    topic_assessment:
+      blocks:
+        - type: qa
+          items:
+            - q: Why are prices parsed as BigDecimal / Decimal?
+              a: 'Binary floating-point cannot represent most decimal fractions exactly, so equality checks on money can fail. Decimals keep the exact value from the JSON text.'
+            - q: Why is the sleep function a parameter of retry?
+              a: 'So tests can pass a fake that records delays instead of sleeping — fast, deterministic tests that can assert the backoff.'
+            - q: What three kinds of difference does the CSV diff report?
+              a: 'Changed cells, missing rows and unexpected rows.'
+            - q: Should a 404 be retried?
+              a: 'No — it is a client-side result that will not change by retrying.'
+
+  intermediate:
+    internals:
+      blocks:
+        - type: heading
+          text: Waiting correctly
+        - type: list
+          items:
+            - '**Monotonic clock.** Deadlines use `System.nanoTime()` / `time.monotonic()`, which only move forward. Wall-clock time (`currentTimeMillis`, `time.time`) can jump when the system clock is corrected and break the timeout.'
+            - '**Check, then decide, then sleep.** The condition is checked before the first sleep, so a condition that is already true returns at once.'
+            - '**A message that names what was awaited.** "Timed out after 200 ms waiting for order status PAID" is a useful test failure; "condition false" is not.'
+            - '**Poll interval vs timeout.** A short interval reacts faster but loads the system; a few hundred milliseconds is typical for APIs. Libraries such as Awaitility (Java) and the waits in Selenium and Playwright implement the same idea.'
+        - type: heading
+          text: Dates and time zones
+        - type: list
+          items:
+            - '`LocalDate` / `date` is a calendar date without time or zone — right for birthdays, delivery days and business-day arithmetic.'
+            - '`Instant` / an aware `datetime` in UTC is a point in time — right for timestamps in APIs and logs.'
+            - '`ZonedDateTime` / `astimezone(ZoneInfo(...))` shows that point in a region''s local time and applies daylight-saving rules: 18:45 UTC on 7 December 2026 is 00:15 on 8 December in India (+05:30) and 13:45 in New York (−05:00, standard time).'
+            - 'Format with an explicit locale in Java (`Locale.ENGLISH`), otherwise "Dec" may print as another language on a build agent. Python''s `%b` follows the process locale, which is English by default.'
+            - 'Never compare formatted strings from different zones; compare instants, or dates after converting to the zone the business rule uses.'
+    practical_implementation:
+      blocks:
+        - type: heading
+          text: Task 2 — diff two JSON documents
+        - type: paragraph
+          text: >-
+            Walk both trees at the same time. Objects: visit the union of keys (sorted, so the report order is
+            stable) and skip ignored keys at any depth. Arrays: compare by index, reporting extra or missing elements.
+            Leaves: compare values, treating numbers numerically in Java (19.5 equals 19.50) and keeping Python's
+            `1 == True` from hiding a type change.
+        - type: code_variants
+          caption: 'Recursive JSON diff'
+          variants:
+            java: |
+              package com.example.tasks;
+
+              import com.fasterxml.jackson.databind.JsonNode;
+              import java.util.ArrayList;
+              import java.util.List;
+              import java.util.Set;
+              import java.util.TreeSet;
+
+              /** Lists every difference between two JSON trees as "path: expected -> actual". */
+              public final class JsonDiff {
+
+                  private JsonDiff() {}
+
+                  public static List<String> diff(JsonNode expected, JsonNode actual, Set<String> ignoredKeys) {
+                      List<String> out = new ArrayList<>();
+                      walk("$", expected, actual, ignoredKeys, out);
+                      return out;
+                  }
+
+                  private static void walk(String path, JsonNode e, JsonNode a, Set<String> ignored, List<String> out) {
+                      if (e == null || a == null) {
+                          out.add(path + ": " + (e == null ? "<missing>" : e) + " -> " + (a == null ? "<missing>" : a));
+                      } else if (e.isObject() && a.isObject()) {
+                          Set<String> keys = new TreeSet<>();          // sorted, so the report order is stable
+                          e.fieldNames().forEachRemaining(keys::add);
+                          a.fieldNames().forEachRemaining(keys::add);
+                          for (String key : keys) {
+                              if (!ignored.contains(key)) {
+                                  walk(path + "." + key, e.get(key), a.get(key), ignored, out);
+                              }
+                          }
+                      } else if (e.isArray() && a.isArray()) {
+                          int n = Math.max(e.size(), a.size());
+                          for (int i = 0; i < n; i++) {
+                              walk(path + "[" + i + "]", e.get(i), a.get(i), ignored, out);
+                          }
+                      } else if (e.isNumber() && a.isNumber()) {
+                          if (e.decimalValue().compareTo(a.decimalValue()) != 0) {   // 19.5 equals 19.50
+                              out.add(path + ": " + e + " -> " + a);
+                          }
+                      } else if (!e.equals(a)) {
+                          out.add(path + ": " + e + " -> " + a);
+                      }
+                  }
+
+              }
+            python: |
+              # ---- Task 2: list every difference between two JSON values as "path: expected -> actual"
+              def json_diff(expected, actual, ignored_keys=frozenset(), path="$"):
+                  out = []
+                  if isinstance(expected, dict) and isinstance(actual, dict):
+                      for key in sorted(expected.keys() | actual.keys()):
+                          if key not in ignored_keys:
+                              out += json_diff(expected.get(key, _MISSING), actual.get(key, _MISSING),
+                                               ignored_keys, f"{path}.{key}")
+                  elif isinstance(expected, list) and isinstance(actual, list):
+                      for i in range(max(len(expected), len(actual))):
+                          e = expected[i] if i < len(expected) else _MISSING
+                          a = actual[i] if i < len(actual) else _MISSING
+                          out += json_diff(e, a, ignored_keys, f"{path}[{i}]")
+                  elif expected != actual or isinstance(expected, bool) != isinstance(actual, bool):  # 1 == True in Python
+                      out.append(f"{path}: {expected!r} -> {actual!r}")
+                  return out
+        - type: code_variants
+          caption: 'JSON diff tests'
+          variants:
+            java: |
+              // ---- Task 2: compare two JSON documents ----
+              @Test
+              void jsonDiffReportsEveryDifferenceAndIgnoresVolatileFields() throws Exception {
+                  JsonNode expected = MAPPER.readTree("""
+                          {"id": "B2", "price": 19.5, "tags": ["sql"], "updatedAt": "2026-01-01",
+                           "author": {"name": "Ann", "country": "IN"}}""");
+                  JsonNode actual = MAPPER.readTree("""
+                          {"id": "B2", "price": 19.50, "tags": ["sql", "db"], "updatedAt": "2026-12-07",
+                           "author": {"name": "Anne"}, "stock": 12}""");
+
+                  List<String> diff = JsonDiff.diff(expected, actual, Set.of("updatedAt"));
+
+                  assertEquals(List.of(
+                          "$.author.country: \"IN\" -> <missing>",
+                          "$.author.name: \"Ann\" -> \"Anne\"",
+                          "$.stock: <missing> -> 12",
+                          "$.tags[1]: <missing> -> \"db\""), diff);
+              }
+            python: |
+              # ---- Task 2: compare two JSON documents ----
+              def test_json_diff_reports_every_difference_and_ignores_volatile_fields():
+                  expected = json.loads('{"id": "B2", "price": 19.5, "tags": ["sql"], "updatedAt": "2026-01-01",'
+                                        ' "author": {"name": "Ann", "country": "IN"}, "active": 1}')
+                  actual = json.loads('{"id": "B2", "price": 19.50, "tags": ["sql", "db"], "updatedAt": "2026-12-07",'
+                                      ' "author": {"name": "Anne"}, "stock": 12, "active": true}')
+
+                  assert json_diff(expected, actual, ignored_keys={"updatedAt"}) == [
+                      "$.active: 1 -> True",
+                      "$.author.country: 'IN' -> '<missing>'",
+                      "$.author.name: 'Ann' -> 'Anne'",
+                      "$.stock: '<missing>' -> 12",
+                      "$.tags[1]: '<missing>' -> 'db'",
+                  ]
+        - type: heading
+          text: Task 5 — wait until a condition is true
+        - type: code_variants
+          caption: 'Polling wait with a timeout'
+          variants:
+            java: |
+              package com.example.tasks;
+
+              import java.time.Duration;
+              import java.util.function.BooleanSupplier;
+
+              /** Polls a condition until it is true or the timeout passes — the idea behind explicit waits. */
+              public final class Wait {
+
+                  private Wait() {}
+
+                  public static void until(BooleanSupplier condition, Duration timeout, Duration pollEvery, String what)
+                          throws InterruptedException {
+                      long deadline = System.nanoTime() + timeout.toNanos();   // nanoTime: not affected by clock changes
+                      while (true) {
+                          if (condition.getAsBoolean()) return;
+                          if (System.nanoTime() >= deadline) {
+                              throw new IllegalStateException("Timed out after " + timeout.toMillis() + " ms waiting for " + what);
+                          }
+                          Thread.sleep(pollEvery.toMillis());
+                      }
+                  }
+              }
+            python: |
+              # ---- Task 5: poll a condition until it is true or the timeout passes
+              def wait_until(condition, timeout=10.0, poll_every=0.5, what="condition"):
+                  deadline = time.monotonic() + timeout          # monotonic: not affected by clock changes
+                  while True:
+                      if condition():
+                          return
+                      if time.monotonic() >= deadline:
+                          raise TimeoutError(f"Timed out after {timeout} s waiting for {what}")
+                      time.sleep(poll_every)
+        - type: code_variants
+          caption: 'Wait tests'
+          variants:
+            java: |
+              // ---- Task 5: wait until a condition is true ----
+              @Test
+              void waitUntilReturnsAsSoonAsConditionIsTrue() throws Exception {
+                  AtomicInteger polls = new AtomicInteger();
+                  Wait.until(() -> polls.incrementAndGet() >= 3, Duration.ofSeconds(2), Duration.ofMillis(10), "job done");
+                  assertEquals(3, polls.get());
+              }
+
+              @Test
+              void waitUntilTimesOutWithAClearMessage() {
+                  IllegalStateException e = assertThrows(IllegalStateException.class,
+                          () -> Wait.until(() -> false, Duration.ofMillis(200), Duration.ofMillis(50), "order status PAID"));
+                  assertEquals("Timed out after 200 ms waiting for order status PAID", e.getMessage());
+              }
+            python: |
+              # ---- Task 5: wait until a condition is true ----
+              def test_wait_until_returns_as_soon_as_condition_is_true():
+                  polls = []
+                  wait_until(lambda: polls.append(1) or len(polls) >= 3, timeout=2, poll_every=0.01, what="job done")
+                  assert len(polls) == 3
+
+
+              def test_wait_until_times_out_with_a_clear_message():
+                  with pytest.raises(TimeoutError, match="Timed out after 0.2 s waiting for order status PAID"):
+                      wait_until(lambda: False, timeout=0.2, poll_every=0.05, what="order status PAID")
+        - type: heading
+          text: Task 6 — dates, business days and time zones
+        - type: paragraph
+          text: >-
+            Adding business days skips Saturdays and Sundays (public holidays would need a holiday calendar). 4
+            December 2026 is a Friday, so three business days later is Wednesday 9 December. Days between two dates
+            is exact calendar arithmetic, so leap years are handled: 7 Dec 2027 to 7 Dec 2028 is 366 days because it
+            includes 29 February 2028.
+        - type: code_variants
+          caption: 'Date helpers'
+          variants:
+            java: |
+              package com.example.tasks;
+
+              import java.time.DayOfWeek;
+              import java.time.Instant;
+              import java.time.LocalDate;
+              import java.time.ZoneId;
+              import java.time.ZonedDateTime;
+              import java.time.format.DateTimeFormatter;
+              import java.time.temporal.ChronoUnit;
+              import java.util.Locale;
+
+              public final class Dates {
+
+                  private static final DateTimeFormatter DISPLAY = DateTimeFormatter.ofPattern("dd MMM yyyy", Locale.ENGLISH);
+
+                  private Dates() {}
+
+                  /** Adds working days, skipping Saturday and Sunday (public holidays not handled). */
+                  public static LocalDate addBusinessDays(LocalDate start, int days) {
+                      LocalDate d = start;
+                      int added = 0;
+                      while (added < days) {
+                          d = d.plusDays(1);
+                          if (d.getDayOfWeek() != DayOfWeek.SATURDAY && d.getDayOfWeek() != DayOfWeek.SUNDAY) {
+                              added++;
+                          }
+                      }
+                      return d;
+                  }
+
+                  public static long daysBetween(String isoFrom, String isoTo) {
+                      return ChronoUnit.DAYS.between(LocalDate.parse(isoFrom), LocalDate.parse(isoTo));
+                  }
+
+                  /** "2026-12-07T18:45:00Z" shown in another time zone. */
+                  public static ZonedDateTime inZone(String isoInstant, String zone) {
+                      return Instant.parse(isoInstant).atZone(ZoneId.of(zone));
+                  }
+
+                  public static String display(LocalDate date) {
+                      return date.format(DISPLAY);
+                  }
+              }
+            python: |
+              # ---- Task 6: dates
+              def add_business_days(start: date, days: int) -> date:
+                  d, added = start, 0
+                  while added < days:
+                      d += timedelta(days=1)
+                      if d.weekday() < 5:              # Monday=0 ... Friday=4
+                          added += 1
+                  return d
+
+
+              def days_between(iso_from: str, iso_to: str) -> int:
+                  return (date.fromisoformat(iso_to) - date.fromisoformat(iso_from)).days
+
+
+              def in_zone(iso_instant: str, zone: str) -> datetime:
+                  utc = datetime.fromisoformat(iso_instant.replace("Z", "+00:00"))
+                  return utc.astimezone(ZoneInfo(zone))
+
+
+              def display(d: date) -> str:
+                  return d.strftime("%d %b %Y")        # %b is locale-dependent; English under the default C locale
+        - type: code_variants
+          caption: 'Date tests'
+          variants:
+            java: |
+              // ---- Task 6: dates ----
+              @Test
+              void dateHandling() {
+                  // 2026-12-04 is a Friday: 3 business days later is Wednesday 2026-12-09
+                  assertEquals(LocalDate.of(2026, 12, 9), Dates.addBusinessDays(LocalDate.of(2026, 12, 4), 3));
+                  assertEquals(366, Dates.daysBetween("2027-12-07", "2028-12-07"));   // 2028 is a leap year
+                  assertEquals("2026-12-08T00:15+05:30[Asia/Kolkata]",
+                          Dates.inZone("2026-12-07T18:45:00Z", "Asia/Kolkata").toString());
+                  assertEquals("2026-12-07T13:45-05:00[America/New_York]",
+                          Dates.inZone("2026-12-07T18:45:00Z", "America/New_York").toString());
+                  assertEquals("07 Dec 2026", Dates.display(LocalDate.of(2026, 12, 7)));
+              }
+            python: |
+              # ---- Task 6: dates ----
+              def test_date_handling():
+                  assert add_business_days(date(2026, 12, 4), 3) == date(2026, 12, 9)   # Friday + 3 working days
+                  assert days_between("2027-12-07", "2028-12-07") == 366                 # 2028 is a leap year
+                  assert in_zone("2026-12-07T18:45:00Z", "Asia/Kolkata").isoformat() == "2026-12-08T00:15:00+05:30"
+                  assert in_zone("2026-12-07T18:45:00Z", "America/New_York").isoformat() == "2026-12-07T13:45:00-05:00"
+                  assert display(date(2026, 12, 7)) == "07 Dec 2026"
+        - type: heading
+          text: The complete project files
+        - type: code
+          language: xml
+          caption: 'pom.xml'
+          code: |
+            <?xml version="1.0" encoding="UTF-8"?>
+            <project xmlns="http://maven.apache.org/POM/4.0.0"
+                     xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+                     xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
+              <modelVersion>4.0.0</modelVersion>
+              <groupId>com.example</groupId>
+              <artifactId>automation-tasks</artifactId>
+              <version>1.0-SNAPSHOT</version>
+
+              <properties>
+                <maven.compiler.release>17</maven.compiler.release>
+                <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
+              </properties>
+
+              <dependencyManagement>
+                <dependencies>
+                  <dependency>
+                    <groupId>org.junit</groupId>
+                    <artifactId>junit-bom</artifactId>
+                    <version>6.1.3</version>
+                    <type>pom</type>
+                    <scope>import</scope>
+                  </dependency>
+                </dependencies>
+              </dependencyManagement>
+
+              <dependencies>
+                <dependency>
+                  <groupId>com.fasterxml.jackson.core</groupId>
+                  <artifactId>jackson-databind</artifactId>
+                  <version>2.23.0</version>
+                </dependency>
+                <dependency>
+                  <groupId>org.junit.jupiter</groupId>
+                  <artifactId>junit-jupiter</artifactId>
+                  <scope>test</scope>
+                </dependency>
+              </dependencies>
+
+              <build>
+                <plugins>
+                  <plugin>
+                    <groupId>org.apache.maven.plugins</groupId>
+                    <artifactId>maven-surefire-plugin</artifactId>
+                    <version>3.6.1</version>
+                  </plugin>
+                </plugins>
+              </build>
+            </project>
+        - type: code
+          language: java
+          caption: 'src/main/java/com/example/tasks/JsonDiff.java'
+          code: |
+            package com.example.tasks;
+
+            import com.fasterxml.jackson.databind.JsonNode;
+            import java.util.ArrayList;
+            import java.util.List;
+            import java.util.Set;
+            import java.util.TreeSet;
+
+            /** Lists every difference between two JSON trees as "path: expected -> actual". */
+            public final class JsonDiff {
+
+                private JsonDiff() {}
+
+                public static List<String> diff(JsonNode expected, JsonNode actual, Set<String> ignoredKeys) {
+                    List<String> out = new ArrayList<>();
+                    walk("$", expected, actual, ignoredKeys, out);
+                    return out;
+                }
+
+                private static void walk(String path, JsonNode e, JsonNode a, Set<String> ignored, List<String> out) {
+                    if (e == null || a == null) {
+                        out.add(path + ": " + (e == null ? "<missing>" : e) + " -> " + (a == null ? "<missing>" : a));
+                    } else if (e.isObject() && a.isObject()) {
+                        Set<String> keys = new TreeSet<>();          // sorted, so the report order is stable
+                        e.fieldNames().forEachRemaining(keys::add);
+                        a.fieldNames().forEachRemaining(keys::add);
+                        for (String key : keys) {
+                            if (!ignored.contains(key)) {
+                                walk(path + "." + key, e.get(key), a.get(key), ignored, out);
+                            }
+                        }
+                    } else if (e.isArray() && a.isArray()) {
+                        int n = Math.max(e.size(), a.size());
+                        for (int i = 0; i < n; i++) {
+                            walk(path + "[" + i + "]", e.get(i), a.get(i), ignored, out);
+                        }
+                    } else if (e.isNumber() && a.isNumber()) {
+                        if (e.decimalValue().compareTo(a.decimalValue()) != 0) {   // 19.5 equals 19.50
+                            out.add(path + ": " + e + " -> " + a);
+                        }
+                    } else if (!e.equals(a)) {
+                        out.add(path + ": " + e + " -> " + a);
+                    }
+                }
+
+            }
+        - type: code
+          language: java
+          caption: 'src/main/java/com/example/tasks/CsvDiff.java'
+          code: |
+            package com.example.tasks;
+
+            import java.io.IOException;
+            import java.nio.file.Files;
+            import java.nio.file.Path;
+            import java.util.ArrayList;
+            import java.util.LinkedHashMap;
+            import java.util.List;
+            import java.util.Map;
+
+            /** Compares two simple CSV files (no quoted commas) row by row, using one column as the key. */
+            public final class CsvDiff {
+
+                private CsvDiff() {}
+
+                public static List<String> diff(Path expectedFile, Path actualFile, String keyColumn) throws IOException {
+                    Map<String, Map<String, String>> expected = read(expectedFile, keyColumn);
+                    Map<String, Map<String, String>> actual = read(actualFile, keyColumn);
+                    List<String> out = new ArrayList<>();
+                    for (var entry : expected.entrySet()) {
+                        String key = entry.getKey();
+                        Map<String, String> actualRow = actual.get(key);
+                        if (actualRow == null) {
+                            out.add("missing row " + key);
+                            continue;
+                        }
+                        for (var cell : entry.getValue().entrySet()) {
+                            String got = actualRow.get(cell.getKey());
+                            if (!cell.getValue().equals(got)) {
+                                out.add(key + "." + cell.getKey() + ": " + cell.getValue() + " -> " + got);
+                            }
+                        }
+                    }
+                    for (String key : actual.keySet()) {
+                        if (!expected.containsKey(key)) out.add("unexpected row " + key);
+                    }
+                    return out;
+                }
+
+                static Map<String, Map<String, String>> read(Path file, String keyColumn) throws IOException {
+                    List<String> lines = Files.readAllLines(file);
+                    String[] header = lines.get(0).split(",", -1);
+                    Map<String, Map<String, String>> rows = new LinkedHashMap<>();
+                    for (String line : lines.subList(1, lines.size())) {
+                        if (line.isBlank()) continue;
+                        String[] cells = line.split(",", -1);            // -1 keeps empty trailing cells
+                        Map<String, String> row = new LinkedHashMap<>();
+                        for (int i = 0; i < header.length; i++) {
+                            row.put(header[i].trim(), i < cells.length ? cells[i].trim() : "");
+                        }
+                        rows.put(row.get(keyColumn), row);
+                    }
+                    return rows;
+                }
+            }
+        - type: code
+          language: java
+          caption: 'src/main/java/com/example/tasks/Retry.java'
+          code: |
+            package com.example.tasks;
+
+            import java.time.Duration;
+            import java.util.function.Supplier;
+
+            /** Retries an action with exponential backoff: wait d, 2d, 4d ... between attempts. */
+            public final class Retry {
+
+                /** Lets tests replace Thread.sleep so they run instantly. */
+                public interface Sleeper {
+                    void sleep(Duration d) throws InterruptedException;
+                }
+
+                private Retry() {}
+
+                public static <T> T withBackoff(Supplier<T> action, int maxAttempts, Duration firstDelay,
+                                                Class<? extends RuntimeException> retryOn, Sleeper sleeper)
+                        throws InterruptedException {
+                    Duration delay = firstDelay;
+                    for (int attempt = 1; ; attempt++) {
+                        try {
+                            return action.get();
+                        } catch (RuntimeException e) {
+                            if (!retryOn.isInstance(e) || attempt == maxAttempts) {
+                                throw e;                                 // not retryable, or out of attempts
+                            }
+                            sleeper.sleep(delay);
+                            delay = delay.multipliedBy(2);
+                        }
+                    }
+                }
+            }
+        - type: code
+          language: java
+          caption: 'src/main/java/com/example/tasks/Wait.java'
+          code: |
+            package com.example.tasks;
+
+            import java.time.Duration;
+            import java.util.function.BooleanSupplier;
+
+            /** Polls a condition until it is true or the timeout passes — the idea behind explicit waits. */
+            public final class Wait {
+
+                private Wait() {}
+
+                public static void until(BooleanSupplier condition, Duration timeout, Duration pollEvery, String what)
+                        throws InterruptedException {
+                    long deadline = System.nanoTime() + timeout.toNanos();   // nanoTime: not affected by clock changes
+                    while (true) {
+                        if (condition.getAsBoolean()) return;
+                        if (System.nanoTime() >= deadline) {
+                            throw new IllegalStateException("Timed out after " + timeout.toMillis() + " ms waiting for " + what);
+                        }
+                        Thread.sleep(pollEvery.toMillis());
+                    }
+                }
+            }
+        - type: code
+          language: java
+          caption: 'src/main/java/com/example/tasks/Dates.java'
+          code: |
+            package com.example.tasks;
+
+            import java.time.DayOfWeek;
+            import java.time.Instant;
+            import java.time.LocalDate;
+            import java.time.ZoneId;
+            import java.time.ZonedDateTime;
+            import java.time.format.DateTimeFormatter;
+            import java.time.temporal.ChronoUnit;
+            import java.util.Locale;
+
+            public final class Dates {
+
+                private static final DateTimeFormatter DISPLAY = DateTimeFormatter.ofPattern("dd MMM yyyy", Locale.ENGLISH);
+
+                private Dates() {}
+
+                /** Adds working days, skipping Saturday and Sunday (public holidays not handled). */
+                public static LocalDate addBusinessDays(LocalDate start, int days) {
+                    LocalDate d = start;
+                    int added = 0;
+                    while (added < days) {
+                        d = d.plusDays(1);
+                        if (d.getDayOfWeek() != DayOfWeek.SATURDAY && d.getDayOfWeek() != DayOfWeek.SUNDAY) {
+                            added++;
+                        }
+                    }
+                    return d;
+                }
+
+                public static long daysBetween(String isoFrom, String isoTo) {
+                    return ChronoUnit.DAYS.between(LocalDate.parse(isoFrom), LocalDate.parse(isoTo));
+                }
+
+                /** "2026-12-07T18:45:00Z" shown in another time zone. */
+                public static ZonedDateTime inZone(String isoInstant, String zone) {
+                    return Instant.parse(isoInstant).atZone(ZoneId.of(zone));
+                }
+
+                public static String display(LocalDate date) {
+                    return date.format(DISPLAY);
+                }
+            }
+        - type: code
+          language: java
+          caption: 'src/test/java/com/example/tasks/AutomationTasksTest.java'
+          code: |
+            package com.example.tasks;
+
+            import static org.junit.jupiter.api.Assertions.assertEquals;
+            import static org.junit.jupiter.api.Assertions.assertThrows;
+            import static org.junit.jupiter.api.Assertions.assertTrue;
+
+            import com.fasterxml.jackson.databind.JsonNode;
+            import com.fasterxml.jackson.databind.ObjectMapper;
+            import java.math.BigDecimal;
+            import java.nio.file.Path;
+            import java.time.Duration;
+            import java.time.LocalDate;
+            import java.util.ArrayList;
+            import java.util.HashSet;
+            import java.util.List;
+            import java.util.Set;
+            import java.util.concurrent.atomic.AtomicInteger;
+            import org.junit.jupiter.api.Test;
+
+            class AutomationTasksTest {
+
+                private static final ObjectMapper MAPPER = new ObjectMapper();
+
+                private static final String RESPONSE = """
+                        {
+                          "page": 1,
+                          "total": 3,
+                          "items": [
+                            {"id": "B3", "title": "Grid Notebook",    "price": 6.75,  "tags": []},
+                            {"id": "B2", "title": "SQL Pocket Guide", "price": 19.50, "tags": ["sql"]},
+                            {"id": "B1", "title": "Clean Test Code",  "price": 29.99, "tags": ["testing", "java"]}
+                          ]
+                        }
+                        """;
+
+                // ---- Task 1: parse a JSON response and assert on it ----
+                @Test
+                void responseIsConsistent() throws Exception {
+                    JsonNode root = MAPPER.readTree(RESPONSE);
+                    JsonNode items = root.get("items");
+
+                    assertEquals(root.get("total").asInt(), items.size(), "total matches number of items");
+
+                    Set<String> ids = new HashSet<>();
+                    BigDecimal previous = BigDecimal.ZERO;
+                    for (JsonNode item : items) {
+                        assertTrue(ids.add(item.get("id").asText()), "duplicate id " + item.get("id"));
+                        BigDecimal price = item.get("price").decimalValue();
+                        assertTrue(price.signum() > 0, "price must be positive");
+                        assertTrue(price.compareTo(previous) >= 0, "items sorted by price ascending");
+                        previous = price;
+                    }
+
+                    // JSON Pointer reaches into the tree without null checks at every step
+                    assertEquals("java", root.at("/items/2/tags/1").asText());
+                    assertTrue(root.at("/items/9/title").isMissingNode());
+                }
+
+                record Book(String id, String title, BigDecimal price, List<String> tags) {}
+
+                record BookPage(int page, int total, List<Book> items) {}
+
+                @Test
+                void responseMapsToTypedObjects() throws Exception {
+                    BookPage page = MAPPER.readValue(RESPONSE, BookPage.class);
+                    Book sqlBook = page.items().stream()
+                            .filter(b -> b.title().equals("SQL Pocket Guide"))
+                            .findFirst().orElseThrow();
+                    assertEquals(new BigDecimal("19.50"), sqlBook.price());
+                    assertEquals(List.of("sql"), sqlBook.tags());
+                }
+
+                // ---- Task 2: compare two JSON documents ----
+                @Test
+                void jsonDiffReportsEveryDifferenceAndIgnoresVolatileFields() throws Exception {
+                    JsonNode expected = MAPPER.readTree("""
+                            {"id": "B2", "price": 19.5, "tags": ["sql"], "updatedAt": "2026-01-01",
+                             "author": {"name": "Ann", "country": "IN"}}""");
+                    JsonNode actual = MAPPER.readTree("""
+                            {"id": "B2", "price": 19.50, "tags": ["sql", "db"], "updatedAt": "2026-12-07",
+                             "author": {"name": "Anne"}, "stock": 12}""");
+
+                    List<String> diff = JsonDiff.diff(expected, actual, Set.of("updatedAt"));
+
+                    assertEquals(List.of(
+                            "$.author.country: \"IN\" -> <missing>",
+                            "$.author.name: \"Ann\" -> \"Anne\"",
+                            "$.stock: <missing> -> 12",
+                            "$.tags[1]: <missing> -> \"db\""), diff);
+                }
+
+                // ---- Task 3: compare two CSV files ----
+                @Test
+                void csvDiffFindsChangedMissingAndUnexpectedRows() throws Exception {
+                    List<String> diff = CsvDiff.diff(
+                            Path.of("src/test/resources/books-expected.csv"),
+                            Path.of("src/test/resources/books-actual.csv"), "id");
+                    assertEquals(List.of(
+                            "B2.price: 19.50 -> 21.00",
+                            "missing row B3",
+                            "unexpected row B4"), diff);
+                }
+
+                // ---- Task 4: retry with exponential backoff ----
+                @Test
+                void retrySucceedsOnThirdAttemptWithDoublingDelays() throws Exception {
+                    AtomicInteger calls = new AtomicInteger();
+                    List<Duration> sleeps = new ArrayList<>();
+
+                    String result = Retry.withBackoff(() -> {
+                        if (calls.incrementAndGet() < 3) throw new IllegalStateException("503 from server");
+                        return "ok";
+                    }, 5, Duration.ofMillis(100), IllegalStateException.class, sleeps::add);
+
+                    assertEquals("ok", result);
+                    assertEquals(3, calls.get());
+                    assertEquals(List.of(Duration.ofMillis(100), Duration.ofMillis(200)), sleeps);
+                }
+
+                @Test
+                void retryGivesUpAfterMaxAttemptsAndDoesNotRetryOtherErrors() {
+                    AtomicInteger calls = new AtomicInteger();
+                    assertThrows(IllegalStateException.class, () -> Retry.withBackoff(() -> {
+                        calls.incrementAndGet();
+                        throw new IllegalStateException("still down");
+                    }, 3, Duration.ofMillis(1), IllegalStateException.class, d -> { }));
+                    assertEquals(3, calls.get());
+
+                    AtomicInteger other = new AtomicInteger();
+                    assertThrows(IllegalArgumentException.class, () -> Retry.withBackoff(() -> {
+                        other.incrementAndGet();
+                        throw new IllegalArgumentException("400 bad request");   // a client error: retrying will not help
+                    }, 3, Duration.ofMillis(1), IllegalStateException.class, d -> { }));
+                    assertEquals(1, other.get());
+                }
+
+                // ---- Task 5: wait until a condition is true ----
+                @Test
+                void waitUntilReturnsAsSoonAsConditionIsTrue() throws Exception {
+                    AtomicInteger polls = new AtomicInteger();
+                    Wait.until(() -> polls.incrementAndGet() >= 3, Duration.ofSeconds(2), Duration.ofMillis(10), "job done");
+                    assertEquals(3, polls.get());
+                }
+
+                @Test
+                void waitUntilTimesOutWithAClearMessage() {
+                    IllegalStateException e = assertThrows(IllegalStateException.class,
+                            () -> Wait.until(() -> false, Duration.ofMillis(200), Duration.ofMillis(50), "order status PAID"));
+                    assertEquals("Timed out after 200 ms waiting for order status PAID", e.getMessage());
+                }
+
+                // ---- Task 6: dates ----
+                @Test
+                void dateHandling() {
+                    // 2026-12-04 is a Friday: 3 business days later is Wednesday 2026-12-09
+                    assertEquals(LocalDate.of(2026, 12, 9), Dates.addBusinessDays(LocalDate.of(2026, 12, 4), 3));
+                    assertEquals(366, Dates.daysBetween("2027-12-07", "2028-12-07"));   // 2028 is a leap year
+                    assertEquals("2026-12-08T00:15+05:30[Asia/Kolkata]",
+                            Dates.inZone("2026-12-07T18:45:00Z", "Asia/Kolkata").toString());
+                    assertEquals("2026-12-07T13:45-05:00[America/New_York]",
+                            Dates.inZone("2026-12-07T18:45:00Z", "America/New_York").toString());
+                    assertEquals("07 Dec 2026", Dates.display(LocalDate.of(2026, 12, 7)));
+                }
+            }
+        - type: code
+          language: text
+          caption: mvn test — result line from the Surefire report
+          code: |
+            Tests run: 9, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.804 s -- in com.example.tasks.AutomationTasksTest
+        - type: code
+          language: text
+          caption: 'requirements.txt'
+          code: |
+            pytest==9.2.0
+            tzdata==2026.6
+        - type: code
+          language: text
+          caption: 'pytest.ini'
+          code: |
+            [pytest]
+            pythonpath = .
+        - type: code
+          language: python
+          caption: 'automation_tasks.py'
+          code: |
+            import csv
+            import time
+            from datetime import date, datetime, timedelta
+            from zoneinfo import ZoneInfo
+
+            _MISSING = "<missing>"
+
+
+            # ---- Task 2: list every difference between two JSON values as "path: expected -> actual"
+            def json_diff(expected, actual, ignored_keys=frozenset(), path="$"):
+                out = []
+                if isinstance(expected, dict) and isinstance(actual, dict):
+                    for key in sorted(expected.keys() | actual.keys()):
+                        if key not in ignored_keys:
+                            out += json_diff(expected.get(key, _MISSING), actual.get(key, _MISSING),
+                                             ignored_keys, f"{path}.{key}")
+                elif isinstance(expected, list) and isinstance(actual, list):
+                    for i in range(max(len(expected), len(actual))):
+                        e = expected[i] if i < len(expected) else _MISSING
+                        a = actual[i] if i < len(actual) else _MISSING
+                        out += json_diff(e, a, ignored_keys, f"{path}[{i}]")
+                elif expected != actual or isinstance(expected, bool) != isinstance(actual, bool):  # 1 == True in Python
+                    out.append(f"{path}: {expected!r} -> {actual!r}")
+                return out
+
+
+            # ---- Task 3: compare two CSV files row by row, using one column as the key
+            def csv_diff(expected_file, actual_file, key):
+                def read(path):
+                    with open(path, newline="", encoding="utf-8") as f:
+                        return {row[key]: row for row in csv.DictReader(f)}
+
+                expected, actual = read(expected_file), read(actual_file)
+                out = []
+                for k, exp_row in expected.items():
+                    if k not in actual:
+                        out.append(f"missing row {k}")
+                        continue
+                    for col, value in exp_row.items():
+                        if actual[k].get(col) != value:
+                            out.append(f"{k}.{col}: {value} -> {actual[k].get(col)}")
+                out += [f"unexpected row {k}" for k in actual if k not in expected]
+                return out
+
+
+            # ---- Task 4: retry with exponential backoff
+            def retry(action, max_attempts=3, first_delay=0.5, retry_on=(Exception,), sleep=time.sleep):
+                delay = first_delay
+                for attempt in range(1, max_attempts + 1):
+                    try:
+                        return action()
+                    except retry_on:
+                        if attempt == max_attempts:
+                            raise                    # out of attempts: let the last error surface
+                        sleep(delay)
+                        delay *= 2
+
+
+            # ---- Task 5: poll a condition until it is true or the timeout passes
+            def wait_until(condition, timeout=10.0, poll_every=0.5, what="condition"):
+                deadline = time.monotonic() + timeout          # monotonic: not affected by clock changes
+                while True:
+                    if condition():
+                        return
+                    if time.monotonic() >= deadline:
+                        raise TimeoutError(f"Timed out after {timeout} s waiting for {what}")
+                    time.sleep(poll_every)
+
+
+            # ---- Task 6: dates
+            def add_business_days(start: date, days: int) -> date:
+                d, added = start, 0
+                while added < days:
+                    d += timedelta(days=1)
+                    if d.weekday() < 5:              # Monday=0 ... Friday=4
+                        added += 1
+                return d
+
+
+            def days_between(iso_from: str, iso_to: str) -> int:
+                return (date.fromisoformat(iso_to) - date.fromisoformat(iso_from)).days
+
+
+            def in_zone(iso_instant: str, zone: str) -> datetime:
+                utc = datetime.fromisoformat(iso_instant.replace("Z", "+00:00"))
+                return utc.astimezone(ZoneInfo(zone))
+
+
+            def display(d: date) -> str:
+                return d.strftime("%d %b %Y")        # %b is locale-dependent; English under the default C locale
+        - type: code
+          language: python
+          caption: 'tests/test_automation_tasks.py'
+          code: |
+            import json
+            from datetime import date
+            from decimal import Decimal
+            from pathlib import Path
+
+            import pytest
+
+            from automation_tasks import (add_business_days, csv_diff, days_between, display, in_zone,
+                                          json_diff, retry, wait_until)
+
+            DATA = Path(__file__).parent / "data"
+
+            RESPONSE = """
+            {
+              "page": 1,
+              "total": 3,
+              "items": [
+                {"id": "B3", "title": "Grid Notebook",    "price": 6.75,  "tags": []},
+                {"id": "B2", "title": "SQL Pocket Guide", "price": 19.50, "tags": ["sql"]},
+                {"id": "B1", "title": "Clean Test Code",  "price": 29.99, "tags": ["testing", "java"]}
+              ]
+            }
+            """
+
+
+            # ---- Task 1: parse a JSON response and assert on it ----
+            def test_response_is_consistent():
+                body = json.loads(RESPONSE, parse_float=Decimal)   # exact decimals for money
+                items = body["items"]
+
+                assert body["total"] == len(items)
+                ids = [i["id"] for i in items]
+                assert len(ids) == len(set(ids)), f"duplicate ids in {ids}"
+                prices = [i["price"] for i in items]
+                assert all(p > 0 for p in prices)
+                assert prices == sorted(prices), "items sorted by price ascending"
+
+                sql_book = next(i for i in items if i["title"] == "SQL Pocket Guide")
+                assert sql_book["price"] == Decimal("19.50")
+                assert items[2]["tags"][1] == "java"
+
+
+            # ---- Task 2: compare two JSON documents ----
+            def test_json_diff_reports_every_difference_and_ignores_volatile_fields():
+                expected = json.loads('{"id": "B2", "price": 19.5, "tags": ["sql"], "updatedAt": "2026-01-01",'
+                                      ' "author": {"name": "Ann", "country": "IN"}, "active": 1}')
+                actual = json.loads('{"id": "B2", "price": 19.50, "tags": ["sql", "db"], "updatedAt": "2026-12-07",'
+                                    ' "author": {"name": "Anne"}, "stock": 12, "active": true}')
+
+                assert json_diff(expected, actual, ignored_keys={"updatedAt"}) == [
+                    "$.active: 1 -> True",
+                    "$.author.country: 'IN' -> '<missing>'",
+                    "$.author.name: 'Ann' -> 'Anne'",
+                    "$.stock: '<missing>' -> 12",
+                    "$.tags[1]: '<missing>' -> 'db'",
+                ]
+
+
+            # ---- Task 3: compare two CSV files ----
+            def test_csv_diff_finds_changed_missing_and_unexpected_rows():
+                assert csv_diff(DATA / "books-expected.csv", DATA / "books-actual.csv", key="id") == [
+                    "B2.price: 19.50 -> 21.00",
+                    "missing row B3",
+                    "unexpected row B4",
+                ]
+
+
+            # ---- Task 4: retry with exponential backoff ----
+            def test_retry_succeeds_on_third_attempt_with_doubling_delays():
+                calls, sleeps = [], []
+
+                def flaky():
+                    calls.append(1)
+                    if len(calls) < 3:
+                        raise ConnectionError("503 from server")
+                    return "ok"
+
+                assert retry(flaky, max_attempts=5, first_delay=0.1, retry_on=(ConnectionError,), sleep=sleeps.append) == "ok"
+                assert len(calls) == 3
+                assert sleeps == [0.1, 0.2]
+
+
+            def test_retry_gives_up_and_does_not_retry_other_errors():
+                calls = []
+
+                def always_down():
+                    calls.append(1)
+                    raise ConnectionError("still down")
+
+                with pytest.raises(ConnectionError):
+                    retry(always_down, max_attempts=3, first_delay=0, retry_on=(ConnectionError,), sleep=lambda s: None)
+                assert len(calls) == 3
+
+                other = []
+
+                def bad_request():
+                    other.append(1)
+                    raise ValueError("400 bad request")      # a client error: retrying will not help
+
+                with pytest.raises(ValueError):
+                    retry(bad_request, max_attempts=3, retry_on=(ConnectionError,), sleep=lambda s: None)
+                assert len(other) == 1
+
+
+            # ---- Task 5: wait until a condition is true ----
+            def test_wait_until_returns_as_soon_as_condition_is_true():
+                polls = []
+                wait_until(lambda: polls.append(1) or len(polls) >= 3, timeout=2, poll_every=0.01, what="job done")
+                assert len(polls) == 3
+
+
+            def test_wait_until_times_out_with_a_clear_message():
+                with pytest.raises(TimeoutError, match="Timed out after 0.2 s waiting for order status PAID"):
+                    wait_until(lambda: False, timeout=0.2, poll_every=0.05, what="order status PAID")
+
+
+            # ---- Task 6: dates ----
+            def test_date_handling():
+                assert add_business_days(date(2026, 12, 4), 3) == date(2026, 12, 9)   # Friday + 3 working days
+                assert days_between("2027-12-07", "2028-12-07") == 366                 # 2028 is a leap year
+                assert in_zone("2026-12-07T18:45:00Z", "Asia/Kolkata").isoformat() == "2026-12-08T00:15:00+05:30"
+                assert in_zone("2026-12-07T18:45:00Z", "America/New_York").isoformat() == "2026-12-07T13:45:00-05:00"
+                assert display(date(2026, 12, 7)) == "07 Dec 2026"
+        - type: code
+          language: text
+          caption: 'tests/data/books-expected.csv'
+          code: |
+            id,title,price,stock
+            B1,Clean Test Code,29.99,40
+            B2,SQL Pocket Guide,19.50,12
+            B3,Grid Notebook,6.75,60
+        - type: code
+          language: text
+          caption: 'tests/data/books-actual.csv'
+          code: |
+            id,title,price,stock
+            B1,Clean Test Code,29.99,40
+            B2,SQL Pocket Guide,21.00,12
+            B4,Coffee Mug,8.00,0
+        - type: code
+          language: text
+          caption: 'python -m pytest -v'
+          code: |
+            tests/test_automation_tasks.py::test_response_is_consistent PASSED       [ 12%]
+            tests/test_automation_tasks.py::test_json_diff_reports_every_difference_and_ignores_volatile_fields PASSED [ 25%]
+            tests/test_automation_tasks.py::test_csv_diff_finds_changed_missing_and_unexpected_rows PASSED [ 37%]
+            tests/test_automation_tasks.py::test_retry_succeeds_on_third_attempt_with_doubling_delays PASSED [ 50%]
+            tests/test_automation_tasks.py::test_retry_gives_up_and_does_not_retry_other_errors PASSED [ 62%]
+            tests/test_automation_tasks.py::test_wait_until_returns_as_soon_as_condition_is_true PASSED [ 75%]
+            tests/test_automation_tasks.py::test_wait_until_times_out_with_a_clear_message PASSED [ 87%]
+            tests/test_automation_tasks.py::test_date_handling PASSED                [100%]
+            ============================== 8 passed in 0.28s ==============================
+    scenarios:
+      blocks:
+        - type: qa
+          items:
+            - q: 'The task: "after POST /orders, the order becomes PAID within 30 seconds — write the test". What do you write?'
+              a: >-
+                Create the order, keep its id, then poll GET /orders/{id} with a wait-until helper (timeout 30 s,
+                interval about 500 ms) until status is PAID; fail with a message naming the order id and the last
+                status seen. Also assert that it never passes through an unexpected status, and do not use a fixed
+                30-second sleep.
+            - q: A test comparing yesterday's report export with today's fails because rows are in a different order and a generated timestamp column differs. How do you fix the comparison?
+              a: >-
+                Compare by a business key instead of by line, and ignore the volatile column — exactly what the CSV
+                diff with an ignored-columns parameter does. Then the failure lists only real differences.
+            - q: A delivery-date test passes in India and fails on the CI server in the US. What is the likely cause?
+              a: >-
+                The code or the test uses the machine's default time zone (`LocalDate.now()`, `datetime.now()`), so
+                "today" differs between the two machines for part of the day. Pass a clock or zone explicitly (Java
+                `Clock`, Python an aware datetime) and fix the zone in tests.
+    common_mistakes:
+      blocks:
+        - type: list
+          items:
+            - '`Thread.sleep(5000)` / `time.sleep(5)` instead of a polling wait — slow when the system is fast and flaky when it is slow.'
+            - 'Measuring timeouts with the wall clock.'
+            - 'A JSON diff that stops at the first difference — fixing one problem at a time takes many runs.'
+            - 'Ignoring a field name everywhere when only one path is volatile — real differences in other places with the same name are hidden.'
+            - 'Formatting dates without an explicit locale in Java.'
+            - 'Using `datetime.utcnow()` (naive, deprecated since Python 3.12) instead of `datetime.now(timezone.utc)`.'
+    exercises_intermediate:
+      blocks:
+        - type: exercise
+          prompt: Add jitter to the retry helper — each delay becomes a random value between 50% and 100% of the current backoff — and keep it testable.
+          solution: 'Inject a random source as well as the sleeper. Python: add `rand=random.random` and sleep `delay * (0.5 + rand() / 2)`; tests pass `rand=lambda: 1.0` to get the exact backoff or `lambda: 0.0` for the minimum. Java: pass a `DoubleSupplier` (or `java.util.Random` seeded in tests) and compute `delay.toMillis() * (0.5 + random.getAsDouble() / 2)`.'
+        - type: exercise
+          prompt: Change wait_until so it returns the value that satisfied the condition, for example the order JSON once its status is PAID.
+          solution: |-
+            Let the condition return a value or None/null and stop at the first non-empty result.
+            Python: `result = supplier(); if result is not None: return result`.
+            Java: take a `Supplier<Optional<T>>` and return `value.get()` when `value.isPresent()`. The test then reads the order from the return value instead of fetching it again.
+        - type: exercise
+          prompt: Make the JSON diff ignore the order of elements in arrays that contain only strings (such as tags).
+          solution: 'Before comparing two arrays, if both contain only strings, compare sorted copies — Python `sorted(expected) != sorted(actual)` reported as one difference at that path; Java copy the texts into lists, sort and compare. Keep index-by-index comparison for arrays of objects, where order usually matters or a key should be used.'
+    interview_questions:
+      blocks:
+        - type: qa
+          items:
+            - q: How is an explicit wait in Selenium related to your wait-until helper?
+              a: >-
+                It is the same pattern: `WebDriverWait` polls an ExpectedCondition every 500 ms by default until it
+                returns a non-null / true value or the timeout passes, then throws a TimeoutException. Playwright
+                builds the same polling into its auto-waiting and web-first assertions.
+            - q: How do you test code that depends on the current time?
+              a: >-
+                Inject the time source — `java.time.Clock` (use `Clock.fixed` in tests) or a function/argument in
+                Python — instead of calling now() inside the code. Then tests can set any date, including edge cases
+                like month ends, leap days and daylight-saving changes.
+            - q: What is the difference between LocalDateTime, ZonedDateTime and Instant?
+              a: >-
+                LocalDateTime is a date and time without a zone — it is not a point in time. ZonedDateTime adds a
+                region such as Asia/Kolkata with its rules. Instant is a point on the UTC timeline, best for storing
+                and comparing timestamps.
+            - q: How would you compare two large JSON files efficiently?
+              a: >-
+                Parse once, then diff recursively in a single pass (O(size)); for big arrays of objects, index both
+                sides by a key field so matching is O(n) instead of comparing every pair; stream very large files and
+                report a capped number of differences.

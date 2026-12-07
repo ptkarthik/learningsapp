@@ -1,0 +1,484 @@
+slug: json-schema-validation
+title: JSON Schema Validation for API Tests
+summary: Describe the structure of API responses with JSON Schema and validate them automatically in Python, JavaScript and Java — keywords, $ref, strictness, formats and how schemas relate to contracts and OpenAPI.
+baseDifficulty: intermediate
+estMinutes: 45
+technologies: [api-testing]
+techVersionNote: JSON Schema 2020-12; jsonschema 4.26 (Python), Ajv 8 (JavaScript), REST Assured 7 (Java).
+provenance:
+  authorKind: ai
+  model: claude-opus-5-5
+  promptVersion: batch5-1
+prerequisites:
+  - { slug: api-testing-fundamentals, strength: required }
+  - { slug: api-testing-with-python-requests, strength: recommended }
+objectives:
+  beginner:
+    - Explain what JSON Schema is and why API tests use it.
+    - Read and write schemas with type, properties, required, additionalProperties and limits.
+    - Validate a response against a schema in a test.
+  intermediate:
+    - Reuse schemas with $ref and validate with Ajv and REST Assured.
+    - Choose how strict a schema should be, and handle formats correctly.
+    - Explain how schemas relate to OpenAPI and contract testing.
+references:
+  - url: https://json-schema.org/understanding-json-schema/reference
+    title: Understanding JSON Schema
+    publisher: JSON Schema
+    isOfficial: true
+  - url: https://json-schema.org/draft/2020-12
+    title: JSON Schema 2020-12
+    publisher: JSON Schema
+    isOfficial: true
+  - url: https://python-jsonschema.readthedocs.io/en/stable/
+    title: jsonschema (Python)
+    publisher: python-jsonschema
+    isOfficial: true
+  - url: https://ajv.js.org/
+    title: Ajv JSON schema validator
+    publisher: Ajv
+    isOfficial: true
+  - url: https://rest-assured.io/docs/usage/json-schema/
+    title: REST Assured — JSON Schema validation
+    publisher: REST Assured
+    isOfficial: true
+
+levels:
+  beginner:
+    what_is:
+      blocks:
+        - type: paragraph
+          text: >-
+            **JSON Schema** is a standard, written in JSON itself, for describing what a JSON document must look like:
+            which properties it has, their types, which are required, and limits such as minimum values or maximum
+            lengths. A **validator** checks a document against a schema and lists every place it does not match.
+        - type: paragraph
+          text: >-
+            In API testing you write a schema for each kind of response — a book, a page of books, an error — and assert
+            that real responses match it. The current version of the standard is **2020-12**.
+    why_exists:
+      blocks:
+        - type: paragraph
+          text: >-
+            Checking every field of every response by hand is slow and easy to forget. One schema check catches a whole
+            class of defects at once: a field renamed or removed, a number sent as a string, a `null` where an object
+            was expected, or an internal field (such as an owner id or a password hash) leaking into a response. Front
+            ends and mobile apps break on exactly these changes.
+    analogy:
+      blocks:
+        - type: paragraph
+          text: >-
+            A schema is a stencil for a form: it does not care what name someone wrote, only that the name box is filled,
+            the date box holds a date, and nothing is scribbled outside the boxes. Value checks (is the name *correct*?)
+            are still your tests' job.
+    simple_explanation:
+      blocks:
+        - type: code
+          language: json
+          caption: schemas/book.schema.json
+          code: |
+            {
+              "$schema": "https://json-schema.org/draft/2020-12/schema",
+              "title": "Book",
+              "type": "object",
+              "required": [
+                "id",
+                "title",
+                "author",
+                "year",
+                "available"
+              ],
+              "properties": {
+                "id": {
+                  "type": "integer",
+                  "minimum": 1
+                },
+                "title": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 200
+                },
+                "author": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 100
+                },
+                "year": {
+                  "type": "integer",
+                  "minimum": 1450
+                },
+                "available": {
+                  "type": "boolean"
+                }
+              },
+              "additionalProperties": false
+            }
+        - type: table
+          caption: Keywords you will use most
+          headers: [Keyword, Meaning]
+          rows:
+            - ['`type`', '`object`, `array`, `string`, `number`, `integer`, `boolean` or `null` (or a list of them, such as `["string", "null"]`)']
+            - ['`properties`', A schema for each named property]
+            - ['`required`', Properties that must be present]
+            - ['`additionalProperties: false`', No properties other than those listed are allowed]
+            - ['`minLength` / `maxLength`, `pattern`', String length limits and a regular expression]
+            - ['`minimum` / `maximum`, `exclusiveMinimum` / `exclusiveMaximum`', Numeric limits]
+            - ['`enum` / `const`', 'The value must be one of a list / exactly one value']
+            - ['`items`, `minItems`, `maxItems`, `uniqueItems`', 'Rules for arrays and their elements']
+            - ['`$ref`, `$defs`', Reuse a schema defined elsewhere]
+            - ['`format`', 'A named format such as `date-time` or `email` — see the intermediate level: validators do not always check it']
+        - type: callout
+          tone: note
+          text: >-
+            `required` and `properties` are independent. A property listed in `properties` but not in `required` may be
+            missing; a property in `required` but not in `properties` must be present but can have any value.
+    practical_implementation:
+      blocks:
+        - type: paragraph
+          text: >-
+            Save the schema above, and the page-of-books schema below, in a `schemas` folder next to your tests. The page
+            schema reuses the book schema through `$ref`.
+        - type: code
+          language: json
+          caption: schemas/book-list.schema.json
+          code: |
+            {
+              "$schema": "https://json-schema.org/draft/2020-12/schema",
+              "title": "Page of books",
+              "type": "object",
+              "required": [
+                "items",
+                "total",
+                "limit",
+                "offset"
+              ],
+              "properties": {
+                "items": {
+                  "type": "array",
+                  "maxItems": 50,
+                  "items": {
+                    "$ref": "book.schema.json"
+                  }
+                },
+                "total": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "limit": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 50
+                },
+                "offset": {
+                  "type": "integer",
+                  "minimum": 0
+                }
+              },
+              "additionalProperties": false
+            }
+        - type: paragraph
+          text: >-
+            In Python, install the validator with `pip install jsonschema`. The `referencing` library (installed with
+            it) tells the validator where to find `book.schema.json` when the page schema refers to it.
+        - type: code
+          language: python
+          caption: test_book_schema.py
+          code: |
+            import json
+            from pathlib import Path
+
+            import pytest
+            import requests
+            from jsonschema import Draft202012Validator
+            from referencing import Registry, Resource
+
+            BASE_URL = "http://localhost:3333"
+            SCHEMAS = Path(__file__).parent / "schemas"
+
+
+            def load(name):
+                schema = json.loads((SCHEMAS / name).read_text(encoding="utf-8"))
+                Draft202012Validator.check_schema(schema)  # fail fast if the schema itself is invalid
+                return schema
+
+
+            BOOK_SCHEMA = load("book.schema.json")
+            REGISTRY = Registry().with_resource("book.schema.json", Resource.from_contents(BOOK_SCHEMA))
+            BOOK = Draft202012Validator(BOOK_SCHEMA)
+            BOOK_LIST = Draft202012Validator(load("book-list.schema.json"), registry=REGISTRY)
+            ERROR = Draft202012Validator({
+                "type": "object",
+                "required": ["error"],
+                "properties": {
+                    "error": {"type": "string", "minLength": 1},
+                    "details": {"type": "array", "items": {"type": "string"}},
+                },
+                "additionalProperties": False,
+            })
+
+
+            def schema_errors(validator, document):
+                """All problems, sorted, so a failing assert shows every one of them."""
+                return sorted(error.message for error in validator.iter_errors(document))
+
+
+            @pytest.fixture(autouse=True)
+            def reset_data():
+                requests.post(f"{BASE_URL}/reset", timeout=5).raise_for_status()
+
+
+            def test_a_book_matches_the_schema():
+                response = requests.get(f"{BASE_URL}/books/1", timeout=5)
+
+                assert response.status_code == 200
+                assert schema_errors(BOOK, response.json()) == []
+
+
+            def test_a_page_of_books_matches_the_schema():
+                response = requests.get(f"{BASE_URL}/books", params={"limit": 2}, timeout=5)
+
+                assert response.status_code == 200
+                assert schema_errors(BOOK_LIST, response.json()) == []
+
+
+            @pytest.mark.parametrize("path", ["/books/9999", "/books?limit=0"])
+            def test_errors_match_the_error_schema(path):
+                response = requests.get(BASE_URL + path, timeout=5)
+
+                assert response.status_code in (400, 404)
+                assert schema_errors(ERROR, response.json()) == []
+
+
+            def test_the_schema_catches_a_broken_response():
+                broken = {"id": 1, "title": "Clean Code", "year": "2008", "available": True, "ownerId": 3}
+
+                assert schema_errors(BOOK, broken) == [
+                    "'2008' is not of type 'integer'",
+                    "'author' is a required property",
+                    "Additional properties are not allowed ('ownerId' was unexpected)",
+                ]
+        - type: list
+          items:
+            - '`iter_errors` returns **every** problem, not only the first, so one failing run shows the whole picture.'
+            - 'The last test proves the schema really detects the three typical defects: a wrong type, a missing field and a leaked field. A schema that accepts everything would pass the other tests too.'
+    common_mistakes:
+      blocks:
+        - type: list
+          items:
+            - '**Forgetting `required`** — then a response with no properties at all is valid.'
+            - '**Leaving out `additionalProperties: false`** when you want to detect leaked or renamed fields.'
+            - '**Treating a passing schema check as a passing test.** The schema says the year is an integer, not that it is the *right* year.'
+            - '**Never checking that the schema can fail.** Validate a deliberately broken document at least once.'
+    exercises_beginner:
+      blocks:
+        - type: exercise
+          prompt: 'Write a JSON Schema for the login response `{"token": "…", "tokenType": "Bearer", "expiresIn": 3600}`.'
+          solution: |
+            ```json
+            {
+              "$schema": "https://json-schema.org/draft/2020-12/schema",
+              "type": "object",
+              "required": ["token", "tokenType", "expiresIn"],
+              "properties": {
+                "token": { "type": "string", "pattern": "^[\\w-]+\\.[\\w-]+\\.[\\w-]+$" },
+                "tokenType": { "const": "Bearer" },
+                "expiresIn": { "type": "integer", "minimum": 1 }
+              },
+              "additionalProperties": false
+            }
+            ```
+            The pattern checks the three dot-separated parts of a JWT.
+        - type: exercise
+          prompt: 'Is `{"id": 2, "title": "T", "author": "A", "year": 1999.0, "available": true}` valid against the book schema?'
+          solution: 'Yes. JSON Schema treats a number with a zero fractional part, such as `1999.0`, as an integer. `1999.5` would fail the `integer` type.'
+    interview_questions:
+      blocks:
+        - type: qa
+          items:
+            - q: What is JSON schema validation and why use it in API tests?
+              a: >-
+                Checking a JSON response against a schema that defines its structure: properties, types, required fields,
+                limits and whether extra properties are allowed. It catches structural defects — missing or renamed
+                fields, wrong types, unexpected nulls, leaked internal data — across a whole response in one assertion,
+                and complements value assertions.
+            - q: 'What does `additionalProperties: false` do?'
+              a: >-
+                It makes any property not listed in `properties` invalid. That detects leaked or misspelled fields, but
+                also fails when the API adds a new legitimate field, so decide deliberately where to use it.
+    topic_assessment:
+      blocks:
+        - type: qa
+          items:
+            - q: Which keyword lists the properties that must be present?
+              a: '`required`.'
+            - q: Does a schema check prove a response's values are correct?
+              a: No — it checks structure and constraints. Value checks still need normal assertions.
+  intermediate:
+    internals:
+      blocks:
+        - type: heading
+          text: The same schemas in JavaScript and Java
+        - type: paragraph
+          text: >-
+            **Ajv** is the most widely used JSON Schema validator for JavaScript. Its default `Ajv` class validates
+            draft-07 schemas; for 2020-12 schemas import the `Ajv2020` class. Install it with `npm install ajv`.
+        - type: code
+          language: javascript
+          caption: validate-books.mjs
+          code: |
+            import { readFileSync } from 'node:fs';
+            import Ajv2020 from 'ajv/dist/2020.js';
+
+            const load = (name) => JSON.parse(readFileSync(new URL(`./schemas/${name}`, import.meta.url), 'utf8'));
+
+            const ajv = new Ajv2020({ allErrors: true }); // report every error, not only the first
+            ajv.addSchema(load('book.schema.json'), 'book.schema.json'); // makes the $ref resolvable
+            const validateBook = ajv.getSchema('book.schema.json');
+            const validatePage = ajv.compile(load('book-list.schema.json'));
+
+            const page = await (await fetch('http://localhost:3333/books')).json();
+            console.log('page valid:', validatePage(page));
+
+            const broken = { id: 1, title: 'Clean Code', year: '2008', available: true, ownerId: 3 };
+            console.log('broken valid:', validateBook(broken));
+            for (const error of validateBook.errors) console.log(` ${error.instancePath || '(root)'} ${error.message}`);
+        - type: code
+          language: text
+          caption: node validate-books.mjs
+          code: |
+            page valid: true
+            broken valid: false
+             (root) must have required property 'author'
+             (root) must NOT have additional properties
+             /year must be integer
+        - type: paragraph
+          text: >-
+            In Java, REST Assured's `json-schema-validator` module turns a schema into a Hamcrest matcher. Put the
+            `schemas` folder under `src/test/resources` so the files are on the test classpath; relative `$ref`s are
+            resolved from there.
+        - type: code
+          language: java
+          caption: BookSchemaTest.java
+          code: |
+            package com.example.api;
+
+            import static io.restassured.RestAssured.given;
+            import static io.restassured.module.jsv.JsonSchemaValidator.matchesJsonSchema;
+            import static io.restassured.module.jsv.JsonSchemaValidator.matchesJsonSchemaInClasspath;
+            import static org.hamcrest.MatcherAssert.assertThat;
+            import static org.hamcrest.Matchers.not;
+
+            import io.restassured.builder.RequestSpecBuilder;
+            import io.restassured.specification.RequestSpecification;
+            import org.junit.jupiter.api.Test;
+
+            class BookSchemaTest {
+
+                static final RequestSpecification API = new RequestSpecBuilder().setBaseUri("http://localhost:3333").build();
+
+                @Test
+                void aBookMatchesTheSchema() {
+                    given(API)
+                        .get("/books/1")
+                    .then()
+                        .statusCode(200)
+                        .body(matchesJsonSchemaInClasspath("schemas/book.schema.json"));
+                }
+
+                @Test
+                void aPageOfBooksMatchesTheSchema() {
+                    given(API)
+                        .queryParam("limit", 2)
+                        .get("/books")
+                    .then()
+                        .statusCode(200)
+                        .body(matchesJsonSchemaInClasspath("schemas/book-list.schema.json"));
+                }
+
+                @Test
+                void theSchemaRejectsALeakedField() {
+                    String leaked = """
+                        {"id": 1, "title": "Clean Code", "author": "Robert C. Martin",
+                         "year": 2008, "available": true, "ownerId": 3}
+                        """;
+
+                    assertThat(leaked, not(matchesJsonSchemaInClasspath("schemas/book.schema.json")));
+                    assertThat("{\"error\": \"Book not found\"}",
+                        matchesJsonSchema("{\"type\": \"object\", \"required\": [\"error\"]}"));
+                }
+            }
+        - type: callout
+          tone: note
+          text: >-
+            Since REST Assured 7.0.0 the module validates draft-06, draft-07, 2019-09 and 2020-12 schemas with the
+            networknt validator and reads the `$schema` keyword to choose the draft. Schemas without `$schema` are treated
+            as draft-04 — so always declare `$schema`. Draft-03 needs an extra dependency.
+        - type: heading
+          text: Formats are annotations by default
+        - type: paragraph
+          text: >-
+            In 2020-12, `format` (for example `"format": "email"` or `"date-time"`) is an **annotation** by default:
+            validators are not required to check it. Python's jsonschema checks formats only when you pass
+            `format_checker=Draft202012Validator.FORMAT_CHECKER`; Ajv needs the `ajv-formats` plugin and, in its default
+            strict mode, rejects a schema that uses a format it does not know. If a format matters, enable checking
+            explicitly — or use `pattern`.
+        - type: heading
+          text: Draft differences that bite
+        - type: list
+          items:
+            - '**`exclusiveMinimum` / `exclusiveMaximum`** were booleans modifying `minimum` / `maximum` in draft-04, and are numbers in draft-06 and later.'
+            - '**`definitions`** was renamed **`$defs`** in 2019-09.'
+            - '**`items` with an array** (tuple validation) became **`prefixItems`** in 2020-12.'
+    practical_implementation:
+      blocks:
+        - type: heading
+          text: How strict should a schema be?
+        - type: table
+          headers: [Who runs the test, Recommended strictness, Why]
+          rows:
+            - [The API's own team, 'Strict: `additionalProperties: false`, tight limits', 'They must notice every change to their contract, including accidental leaks']
+            - [A consumer of someone else's API, 'Tolerant: require and type only the fields you use; allow extra properties', 'The provider may add fields at any time; that must not break your tests (the "tolerant reader" principle)']
+        - type: heading
+          text: Schemas, OpenAPI and contract testing
+        - type: list
+          items:
+            - '**OpenAPI** documents describe a whole API; their request and response bodies are schemas (OpenAPI 3.1 uses JSON Schema 2020-12 directly). Teams often generate test schemas from the OpenAPI file instead of writing them by hand, so the tests and documentation cannot drift apart.'
+            - '**Contract testing** checks that a provider and its consumers agree. In *consumer-driven* contract testing (for example with Pact), each consumer records the requests it sends and the responses it relies on; the provider''s build replays them to prove it still satisfies every consumer.'
+            - 'A schema check is a lightweight, one-sided contract test: it verifies the provider''s responses match the agreed shape.'
+    scenarios:
+      blocks:
+        - type: paragraph
+          text: >-
+            A mobile app crashed for 4% of users after a release. The cause: the API started returning `"price": null` for
+            items on pre-order, where it had always sent a number. Every functional test passed because none of the test
+            products were on pre-order. The team added schema validation to every API test and a data set including
+            pre-order items; a `null` now fails the `"type": "number"` check before release.
+    common_mistakes:
+      blocks:
+        - type: list
+          items:
+            - '**Copying schemas by hand into many test projects** — they drift. Keep one source, ideally generated from OpenAPI.'
+            - '**Assuming `format` is checked.** Turn format checking on, or it silently passes.'
+            - '**Omitting `$schema`**, so different tools apply different draft rules to the same file.'
+    exercises_intermediate:
+      blocks:
+        - type: exercise
+          prompt: 'Change the book schema so `year` may be `null` for books with an unknown publication year. Show the property schema.'
+          solution: '`"year": { "type": ["integer", "null"], "minimum": 1450 }` — `minimum` applies only to numbers, so `null` passes and integers must still be at least 1450.'
+        - type: exercise
+          prompt: 'Your consumer tests use the provider''s strict schema and fail every time the provider adds a field. What do you change?'
+          solution: 'Use a consumer schema that requires and types only the fields the consumer uses and allows additional properties (omit `additionalProperties: false`). Keep the strict schema in the provider''s own tests — or adopt consumer-driven contract tests.'
+    interview_questions:
+      blocks:
+        - type: qa
+          items:
+            - q: How do you validate a response against a JSON schema in REST Assured?
+              a: >-
+                Add the `io.rest-assured:json-schema-validator` dependency, put the schema on the test classpath and
+                assert `.body(matchesJsonSchemaInClasspath("schemas/book.schema.json"))`. Declare `$schema` so the right
+                draft is used.
+            - q: What is the difference between schema validation and contract testing?
+              a: >-
+                Schema validation checks that responses have the agreed structure. Contract testing goes further: it
+                checks that provider and consumers agree on concrete interactions — requests and the response fields the
+                consumer relies on — usually with tools such as Pact, run in both the consumer's and the provider's builds.

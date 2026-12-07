@@ -1,0 +1,522 @@
+slug: test-data-management
+title: Test Data Management for Automation
+summary: Create, control and clean up test data for automated tests — kinds and sources of data, generated data with Faker, factory_boy and Datafaker, builders and factories, unique data for parallel runs, data-driven and boundary tests, seeds for reproducibility, cleanup strategies and privacy rules for production data.
+baseDifficulty: intermediate
+estMinutes: 50
+technologies: [software-testing, python, java]
+techVersionNote: Python with pytest 9.2, Faker 40.69, factory_boy 3.3 and pytest-xdist 3.8; Java 17+ with Datafaker 3.0 and JUnit 6.1.
+provenance:
+  authorKind: ai
+  model: claude-opus-5-5
+  promptVersion: batch8-1
+prerequisites:
+  - { slug: api-testing-with-python-requests, strength: recommended }
+  - { slug: test-environments-config-and-secrets, strength: recommended }
+objectives:
+  beginner:
+    - Name the kinds of test data a test needs and where data can come from.
+    - Generate realistic, valid data with Faker and factories instead of hard-coding it.
+    - Write data-driven and boundary tests from a data file and parameters.
+  intermediate:
+    - Keep tests independent with unique data and reliable cleanup, also in parallel runs.
+    - Make generated data reproducible with seeds.
+    - Choose between synthetic, masked and subset data and follow privacy rules.
+references:
+  - url: https://faker.readthedocs.io/
+    title: Faker documentation
+    publisher: Faker
+    isOfficial: true
+  - url: https://factoryboy.readthedocs.io/
+    title: factory_boy documentation
+    publisher: factory_boy
+    isOfficial: true
+  - url: https://www.datafaker.net/documentation/getting-started/
+    title: Datafaker — Getting started
+    publisher: Datafaker
+    isOfficial: true
+  - url: https://docs.pytest.org/en/stable/how-to/parametrize.html
+    title: How to parametrize fixtures and test functions
+    publisher: pytest
+    isOfficial: true
+  - url: https://martinfowler.com/bliki/ObjectMother.html
+    title: Object Mother
+    publisher: Martin Fowler
+    isOfficial: false
+
+levels:
+  beginner:
+    what_is:
+      blocks:
+        - type: paragraph
+          text: >-
+            **Test data** is everything a test needs to exist before or during its run — users, products, orders,
+            files — plus the input values it sends. **Test data management** means deciding where that data comes
+            from, creating it in a controlled way, keeping tests from disturbing each other's data, and removing it
+            afterwards. In automation, the usual answer is: **each test creates the data it needs, with values that are
+            valid, realistic and unique, and cleans up after itself**.
+    why_exists:
+      blocks:
+        - type: paragraph
+          text: >-
+            Many "flaky" automated tests are really data problems: a test expects a user that another test deleted, two
+            parallel tests change the same record, a hard-coded order number already exists, or the data on staging was
+            changed by hand. Tests that own their data give the same result on every run, on every environment, in any
+            order and in parallel.
+    analogy:
+      blocks:
+        - type: paragraph
+          text: >-
+            A cooking class. If every student takes ingredients from one shared bowl, results depend on who came first.
+            If each student gets their own labelled tray (unique data) and washes it afterwards (cleanup), every
+            student can follow the recipe at the same time and get the same dish.
+    simple_explanation:
+      blocks:
+        - type: table
+          headers: [Kind of data, Example for a book API]
+          rows:
+            - ['Valid', 'A normal book: title, author, year 1999']
+            - ['Invalid', 'A missing title, a year as text, an unknown field']
+            - ['Boundary', 'Year 1449, 1450, this year, next year']
+            - ['Special', 'Unicode titles, very long text, spaces only']
+            - ['Reference / master data', 'Countries, categories, currencies the system needs to work']
+        - type: table
+          headers: [Source, Good for, Watch out]
+          rows:
+            - ['Hand-written values', 'A few clear examples and expected results', 'Repeated values clash in shared environments']
+            - ['Generated (Faker, Datafaker)', 'Realistic, varied, unique values in any amount', 'Random failures must be reproducible — use seeds']
+            - ['Data files (JSON, CSV)', 'Tables of cases that non-programmers can extend', 'Keep them next to the tests and small']
+            - ['Created through the API or database', 'The state a test needs before it starts', 'Must be cleaned up']
+            - ['Copies of production data', 'Realistic volumes and odd cases', 'Personal data — must be masked or not used']
+        - type: paragraph
+          text: >-
+            The example tests the practice API from the earlier lessons. It needs `ADMIN_USERNAME` and
+            `ADMIN_PASSWORD` set (admin / admin-pass for the practice API).
+        - type: code
+          language: text
+          caption: requirements.txt
+          code: |
+            pytest==9.2.0
+            requests==2.34.2
+            Faker==40.69.0
+            factory-boy==3.3.3
+            pytest-xdist==3.8.0
+        - type: code
+          language: ini
+          caption: pytest.ini
+          code: |
+            [pytest]
+            testpaths = tests
+            addopts = -ra --strict-markers -p no:faker
+        - type: code
+          language: python
+          caption: tests/factories.py
+          code: |
+            import factory
+
+
+            class BookFactory(factory.DictFactory):
+                """Valid request bodies for POST /books, different on every call."""
+
+                title = factory.Faker("sentence", nb_words=4)
+                author = factory.Faker("name")
+                year = factory.Faker("random_int", min=1900, max=2020)
+
+                class Params:
+                    # BookFactory(classic=True) gives an old book
+                    classic = factory.Trait(year=factory.Faker("random_int", min=1450, max=1899))
+        - type: list
+          items:
+            - '`factory.Faker("name")` calls the Faker library for each new object, so every book is different.'
+            - '`BookFactory()` returns a dict ready to send as JSON; `BookFactory(year=1450)` overrides one field; `BookFactory.build_batch(2, author=…)` makes two.'
+            - 'A **trait** (`classic=True`) switches on a named set of values.'
+    practical_implementation:
+      blocks:
+        - type: code
+          language: python
+          caption: tests/conftest.py
+          code: |
+            import os
+            import random
+
+            import factory.random
+            import pytest
+            import requests
+
+            def pytest_configure(config):
+                # Choose the seed once; pytest-xdist workers start later and inherit the variable.
+                os.environ.setdefault("TEST_SEED", str(random.randrange(1_000_000)))
+                factory.random.reseed_random(int(os.environ["TEST_SEED"]))  # same seed, same generated data
+
+
+            def pytest_report_header(config):
+                seed = os.environ["TEST_SEED"]
+                return f"test data seed: {seed} (repeat this run's data with TEST_SEED={seed})"
+
+
+            @pytest.fixture(scope="session")
+            def base_url():
+                return os.environ.get("API_BASE_URL", "http://localhost:3333")
+
+
+            @pytest.fixture(scope="session")
+            def api():
+                session = requests.Session()
+                session.headers["Accept"] = "application/json"
+                yield session
+                session.close()
+
+
+            @pytest.fixture(scope="session")
+            def admin_headers(api, base_url):
+                response = api.post(
+                    f"{base_url}/auth/login",
+                    json={"username": os.environ["ADMIN_USERNAME"], "password": os.environ["ADMIN_PASSWORD"]},
+                    timeout=5,
+                )
+                response.raise_for_status()
+                return {"Authorization": f"Bearer {response.json()['token']}"}
+
+
+            class BookApi:
+                """Creates books through the API and remembers them, so they can be deleted afterwards."""
+
+                def __init__(self, api, base_url, headers):
+                    self.api, self.base_url, self.headers = api, base_url, headers
+                    self.created_ids = []
+
+                def create(self, book):
+                    response = self.api.post(f"{self.base_url}/books", json=book, headers=self.headers, timeout=5)
+                    if response.status_code == 201:
+                        self.created_ids.append(response.json()["id"])
+                    return response
+
+                def delete_created(self):
+                    for book_id in self.created_ids:
+                        self.api.delete(f"{self.base_url}/books/{book_id}", headers=self.headers, timeout=5)
+
+
+            @pytest.fixture
+            def books(api, base_url, admin_headers):
+                book_api = BookApi(api, base_url, admin_headers)
+                yield book_api
+                book_api.delete_created()  # clean up even when the test failed
+        - type: code
+          language: json
+          caption: tests/data/invalid_books.json
+          code: |
+            [
+              { "case": "missing-title", "change": { "title": null }, "message": "title must be a string" },
+              { "case": "blank-author", "change": { "author": "   " }, "message": "author must be a string" },
+              { "case": "year-as-text", "change": { "year": "1999" }, "message": "year must be an integer" },
+              { "case": "unknown-field", "change": { "isbn": "978-0" }, "message": "unknown field: isbn" }
+            ]
+        - type: code
+          language: python
+          caption: tests/test_book_data.py
+          code: |
+            import datetime
+            import json
+            import uuid
+            from pathlib import Path
+
+            import pytest
+
+            from factories import BookFactory
+
+            INVALID_BOOKS = json.loads((Path(__file__).parent / "data" / "invalid_books.json").read_text(encoding="utf-8"))
+            THIS_YEAR = datetime.date.today().year
+
+
+            def test_admin_can_add_a_generated_book(api, base_url, books):
+                book = BookFactory()
+                created = books.create(book)
+                assert created.status_code == 201
+                stored = api.get(f"{base_url}/books/{created.json()['id']}", timeout=5).json()
+                assert {key: stored[key] for key in book} == book
+
+
+            def test_filter_by_author_finds_only_this_tests_books(api, base_url, books):
+                author = f"Test Author {uuid.uuid4().hex[:8]}"  # unique: no other test or person uses it
+                for book in BookFactory.build_batch(2, author=author):
+                    assert books.create(book).status_code == 201
+                response = api.get(f"{base_url}/books", params={"author": author}, timeout=5)
+                assert response.json()["total"] == 2
+
+
+            @pytest.mark.parametrize("case", INVALID_BOOKS, ids=[case["case"] for case in INVALID_BOOKS])
+            def test_invalid_books_are_rejected(books, case):
+                book = {**BookFactory(), **case["change"]}
+                response = books.create(book)
+                assert response.status_code == 400
+                assert any(case["message"] in detail for detail in response.json()["details"])
+
+
+            @pytest.mark.parametrize(
+                ("year", "status"),
+                [(1449, 400), (1450, 201), (THIS_YEAR, 201), (THIS_YEAR + 1, 400)],
+            )
+            def test_year_boundaries(books, year, status):
+                assert books.create(BookFactory(year=year)).status_code == status
+
+
+            def test_classic_trait(books):
+                assert BookFactory(classic=True)["year"] < 1900
+        - type: list
+          items:
+            - '`pytest` runs 11 tests; afterwards the API still has its three starting books, because the `books` fixture deletes every book the test created — also when the test fails.'
+            - 'The test does not reset the whole database, so it is also safe where other people work at the same time.'
+            - 'The author filter test uses a unique author name, so the count is exactly 2 no matter which other books exist.'
+            - 'The invalid cases live in a JSON file; adding a case needs no code. `ids=` gives each case a readable name in the output, such as `test_invalid_books_are_rejected[year-as-text]`.'
+            - 'The boundary test checks both sides of each limit: 1449 and 1450, this year and next year — computed when the test runs, so it does not break on 1 January.'
+            - 'The header shows the seed, for example `test data seed: 833967`. Running again with `TEST_SEED=833967` creates the same data.'
+    common_mistakes:
+      blocks:
+        - type: list
+          items:
+            - '**Tests that depend on data created by another test** — they fail when run alone, in another order or in parallel.'
+            - '**Hard-coded unique values** such as `user1@example.com` — the second run fails with "already exists".'
+            - '**Random data without a seed in the log** — a failure that cannot be repeated cannot be debugged.'
+            - '**Using the data the test itself sends to calculate the expected result in a complicated way** — expected values should be simple and obvious.'
+            - '**No cleanup** — shared environments fill up with thousands of "Test Book" records.'
+    exercises_beginner:
+      blocks:
+        - type: exercise
+          prompt: 'Add a case to invalid_books.json for a title longer than 200 characters.'
+          solution: 'Add `{ "case": "title-too-long", "change": { "title": "xxxx…" }, "message": "title must be a string of 1 to 200 characters" }` with a 201-character title. JSON cannot repeat a string, so either write it out or build long values in Python instead, e.g. a separate parametrized test with `"x" * 201`.'
+        - type: exercise
+          prompt: 'Write boundary values for an "age" field that must be from 18 to 65.'
+          solution: '17 (invalid), 18 (valid), 65 (valid), 66 (invalid) — the values just outside and on each edge. Add one typical valid value (for example 40) and invalid types such as "18" as text or 18.5 if the field must be a whole number.'
+    interview_questions:
+      blocks:
+        - type: qa
+          items:
+            - q: How do you manage test data in automated tests?
+              a: >-
+                Each test creates the data it needs, through the API or a factory, with realistic generated values and
+                unique identifiers, and deletes it in a fixture's teardown or an after-hook. Reference data is set up
+                once per environment. Data tables for many cases live in data files and are used through
+                parametrization. Generated data is seeded so failures can be repeated.
+            - q: What are the advantages and risks of random test data?
+              a: >-
+                It finds problems that fixed values miss, avoids collisions between runs, and keeps tests realistic.
+                The risk is failures that do not repeat; log the seed and allow running with a fixed seed, and keep
+                generated values within the valid range so random data does not create random false failures.
+    topic_assessment:
+      blocks:
+        - type: qa
+          items:
+            - q: Why should every test create its own data?
+              a: 'So it does not depend on other tests, the order of tests or the state of a shared environment, and can run in parallel.'
+            - q: What does a factory (or builder) give you?
+              a: 'Valid default values for every field, so a test only states the fields that matter to it.'
+  intermediate:
+    internals:
+      blocks:
+        - type: heading
+          text: Seeds and parallel runs
+        - type: paragraph
+          text: >-
+            A seed fixes the random number generator, so the same seed produces the same sequence of generated values
+            when the tests run in the same order. With pytest-xdist (`pytest -n 4`), each worker is a separate process
+            that imports `conftest.py` itself. If each worker chose its own random seed at import time, the seed shown
+            in the header would not be the one the workers used. That is why the seed is chosen once in
+            `pytest_configure` and stored in `TEST_SEED`: workers start later and inherit the variable. In parallel
+            runs, tests are spread over workers differently each time, so a seed reproduces a test's data reliably
+            only when you rerun that test serially.
+        - type: heading
+          text: Builders in Java with Datafaker
+        - type: code
+          language: xml
+          caption: pom.xml
+          code: |
+            <?xml version="1.0" encoding="UTF-8"?>
+            <project xmlns="http://maven.apache.org/POM/4.0.0"
+                     xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+                     xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
+              <modelVersion>4.0.0</modelVersion>
+              <groupId>com.example</groupId>
+              <artifactId>test-data</artifactId>
+              <version>1.0-SNAPSHOT</version>
+
+              <properties>
+                <maven.compiler.release>17</maven.compiler.release>
+                <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
+              </properties>
+
+              <dependencies>
+                <dependency>
+                  <groupId>net.datafaker</groupId>
+                  <artifactId>datafaker</artifactId>
+                  <version>3.0.0</version>
+                  <scope>test</scope>
+                </dependency>
+                <dependency>
+                  <groupId>org.junit.jupiter</groupId>
+                  <artifactId>junit-jupiter</artifactId>
+                  <version>6.1.3</version>
+                  <scope>test</scope>
+                </dependency>
+              </dependencies>
+
+              <build>
+                <plugins>
+                  <plugin>
+                    <groupId>org.apache.maven.plugins</groupId>
+                    <artifactId>maven-surefire-plugin</artifactId>
+                    <version>3.5.4</version>
+                  </plugin>
+                </plugins>
+              </build>
+            </project>
+        - type: code
+          language: java
+          caption: src/test/java/com/example/data/Book.java
+          code: |
+            package com.example.data;
+
+            public record Book(String title, String author, int year) {}
+        - type: code
+          language: java
+          caption: src/test/java/com/example/data/BookBuilder.java
+          code: |
+            package com.example.data;
+
+            import net.datafaker.Faker;
+
+            /** Test data builder: valid random values by default, override only what a test cares about. */
+            public class BookBuilder {
+                private final Faker faker;
+                private String title;
+                private String author;
+                private int year;
+
+                public BookBuilder(Faker faker) {
+                    this.faker = faker;
+                    this.title = faker.book().title();
+                    this.author = faker.book().author();
+                    this.year = faker.number().numberBetween(1900, 2021); // upper bound is exclusive
+                }
+
+                public BookBuilder withTitle(String title) {
+                    this.title = title;
+                    return this;
+                }
+
+                public BookBuilder withAuthor(String author) {
+                    this.author = author;
+                    return this;
+                }
+
+                public BookBuilder withYear(int year) {
+                    this.year = year;
+                    return this;
+                }
+
+                public Book build() {
+                    return new Book(title, author, year);
+                }
+            }
+        - type: code
+          language: java
+          caption: src/test/java/com/example/data/BookBuilderTest.java
+          code: |
+            package com.example.data;
+
+            import static org.junit.jupiter.api.Assertions.assertEquals;
+            import static org.junit.jupiter.api.Assertions.assertFalse;
+            import static org.junit.jupiter.api.Assertions.assertTrue;
+
+            import java.util.Random;
+            import net.datafaker.Faker;
+            import org.junit.jupiter.api.RepeatedTest;
+            import org.junit.jupiter.api.Test;
+
+            class BookBuilderTest {
+
+                @RepeatedTest(20)
+                void defaultsAreValidBooks() {
+                    Book book = new BookBuilder(new Faker()).build();
+                    assertFalse(book.title().isBlank());
+                    assertFalse(book.author().isBlank());
+                    assertTrue(book.year() >= 1900 && book.year() <= 2020, "year " + book.year());
+                }
+
+                @Test
+                void sameSeedGivesSameData() {
+                    Book first = new BookBuilder(new Faker(new Random(42))).build();
+                    Book second = new BookBuilder(new Faker(new Random(42))).build();
+                    assertEquals(first, second);
+                    System.out.println("seed 42 -> " + first);
+                }
+
+                @Test
+                void testsOverrideOnlyWhatMatters() {
+                    Book oldBook = new BookBuilder(new Faker()).withYear(1450).build();
+                    assertEquals(1450, oldBook.year());
+                }
+            }
+        - type: list
+          items:
+            - '`new Faker(new Random(42))` is seeded: two builders with seed 42 produce the same book.'
+            - 'Datafaker''s `numberBetween(min, max)` excludes `max` — `numberBetween(1900, 2021)` gives 1900 to 2020. Python Faker''s `random_int(min, max)` includes `max`. Check each library''s documentation.'
+            - 'The builder pattern does in Java what factory_boy does in Python: valid defaults, overrides with `withYear(1450)`.'
+    practical_implementation:
+      blocks:
+        - type: table
+          headers: [Cleanup strategy, How, Fits]
+          rows:
+            - ['Track and delete', 'Remember created ids, delete in teardown (as in the example)', 'APIs and shared environments']
+            - ['Reset to a known state', 'A reset endpoint, a database snapshot or a fresh container per run', 'Local and CI environments that only tests use']
+            - ['Transaction rollback', 'Run each test in a database transaction and roll back', 'Tests that talk to the database directly, in the same process']
+            - ['Unique namespace', 'Prefix data with a run id; delete everything with that prefix at the end', 'When teardown may not run, e.g. a crashed job']
+            - ['Expiry', 'A scheduled job removes test data older than a day', 'A safety net for long-lived environments']
+        - type: table
+          headers: [Production-based data, Use]
+          rows:
+            - ['Masking / anonymisation', 'Replace names, emails, addresses, card numbers with fake values, keeping formats and relations']
+            - ['Subsetting', 'Copy a small, consistent slice (for example 1% of customers with all their orders)']
+            - ['Synthetic data', 'Generate everything — no personal data at all; the safest choice for automation']
+        - type: callout
+          tone: warning
+          text: >-
+            Real personal data in test environments is usually against data protection law (such as the GDPR) and
+            company policy. Test environments have weaker access control, logs and backups. Use synthetic data or data
+            that has been properly masked before it leaves production.
+    scenarios:
+      blocks:
+        - type: paragraph
+          text: >-
+            A checkout suite failed in about one run in ten on CI. Each test logged in as `test.user@example.com`,
+            and when two tests ran in parallel, one emptied the shopping cart of the other. The team changed the suite
+            to create a new user per test with a generated, unique email and to delete it in teardown. The failures
+            stopped, and the suite could run on eight workers instead of one.
+    common_mistakes:
+      blocks:
+        - type: list
+          items:
+            - '**Resetting a shared database from tests** — it destroys other people''s data and other tests'' state.'
+            - '**Cleanup that runs only when the test passes** — put cleanup in fixtures or after-hooks.'
+            - '**Factories that produce invalid data by accident**, e.g. a random year outside the allowed range.'
+            - '**Copying production data "just for a quick test"** — personal data in a test environment is a data breach waiting to happen.'
+    exercises_intermediate:
+      blocks:
+        - type: exercise
+          prompt: 'A test fails only sometimes. The log shows "test data seed: 51234". How do you investigate?'
+          solution: 'Run that one test serially with the same seed: `TEST_SEED=51234 pytest tests/test_book_data.py::<test name>` — it gets the same generated data in the same order. If the failure repeats, the data triggers it (for example a generated title with an apostrophe or an edge year); add that value as a fixed case. If it does not repeat, look at timing or other tests sharing data.'
+        - type: exercise
+          prompt: 'Your books fixture deletes created books in teardown, but when the CI job is cancelled, books are left behind. How can you clean them up anyway?'
+          solution: 'Give every generated record a marker of the run, for example an author or title prefix with the CI run id, and add a cleanup step that runs at the start (and end) of each pipeline and deletes all records with an old test prefix. A scheduled job that removes test data older than a day is a further safety net.'
+    interview_questions:
+      blocks:
+        - type: qa
+          items:
+            - q: How do you make tests safe to run in parallel?
+              a: >-
+                No shared mutable data: each test creates its own records with unique values (ids, emails, names with a
+                random or worker-specific part), uses its own user accounts, and cleans up only what it created. Global
+                resets are not allowed during a parallel run. Reference data is read-only.
+            - q: Would you use production data for testing?
+              a: >-
+                Not as it is. Personal data must not reach test environments; if production-like data is needed, use a
+                masked or anonymised subset, keeping formats and relationships, or generate synthetic data. For
+                automated tests, synthetic data created by the tests themselves is the most reliable and safest choice.

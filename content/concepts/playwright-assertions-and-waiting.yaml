@@ -1,0 +1,327 @@
+slug: playwright-assertions-and-waiting
+title: Playwright Assertions and Auto-Waiting
+summary: How Playwright waits for elements before acting, how web-first assertions retry until the page is right, and how to replace fixed sleeps for good.
+baseDifficulty: intermediate
+estMinutes: 40
+technologies: [playwright, typescript, javascript]
+provenance:
+  authorKind: ai
+  model: claude-opus-5-5
+  promptVersion: batch3-1
+prerequisites:
+  - { slug: playwright-locators, strength: required }
+objectives:
+  beginner:
+    - List the actionability checks Playwright performs before clicking or typing.
+    - Use web-first assertions such as toBeVisible, toHaveText, toHaveCount, toHaveValue and toHaveURL.
+    - Explain why `expect(await locator.textContent())` is flaky and what to use instead.
+  intermediate:
+    - Use soft assertions, custom messages and per-assertion timeouts.
+    - Wait for non-DOM conditions with expect.poll and expect(...).toPass.
+    - Diagnose and fix common causes of flaky tests.
+references:
+  - url: https://playwright.dev/docs/actionability
+    title: Auto-waiting
+    publisher: Playwright
+    isOfficial: true
+  - url: https://playwright.dev/docs/test-assertions
+    title: Assertions
+    publisher: Playwright
+    isOfficial: true
+  - url: https://playwright.dev/docs/test-timeouts
+    title: Timeouts
+    publisher: Playwright
+    isOfficial: true
+
+levels:
+  beginner:
+    what_is:
+      blocks:
+        - type: paragraph
+          text: >-
+            **Auto-waiting** means that before Playwright performs an action, it waits until the element is ready for it.
+            **Web-first assertions** are checks that keep retrying until the page reaches the expected state, or until a
+            timeout expires. Together they remove the need for manual waits in almost every test.
+    why_exists:
+      blocks:
+        - type: paragraph
+          text: >-
+            Web pages change constantly: data arrives from the server, animations run, frameworks re-render. A test that
+            checks the page at one instant may run a few milliseconds too early and fail — then pass on the next run.
+            These **flaky** tests destroy trust in a suite. Fixed sleeps (`wait 3 seconds`) make tests slow and are still
+            too short on a busy CI machine. Waiting for the right *condition* is both faster and reliable.
+    analogy:
+      blocks:
+        - type: paragraph
+          text: >-
+            Waiting for a kettle: you do not pour after exactly three minutes regardless (a fixed sleep), and you do not
+            check once and give up. You watch until it boils — but not forever: if it has not boiled after ten minutes,
+            something is wrong.
+    simple_explanation:
+      blocks:
+        - type: heading
+          text: Actionability checks
+        - type: table
+          caption: What Playwright waits for before each action (simplified)
+          headers: [Check, Meaning, Applies to]
+          rows:
+            - [Visible, 'Has a size and is not hidden by `visibility: hidden`', 'click, check, fill, hover, …']
+            - [Stable, 'Not moving — the same position for two animation frames', 'click, check, hover, …']
+            - [Receives events, 'Not covered by another element at the click point', 'click, check, hover, …']
+            - [Enabled, 'Not disabled', 'click, check, fill, …']
+            - [Editable, 'Enabled and not read-only', 'fill, clear']
+        - type: paragraph
+          text: >-
+            If the checks do not pass within the action timeout (no limit by default, so the test timeout of 30 seconds
+            applies), the action fails with a message saying which check was not met.
+        - type: heading
+          text: Web-first assertions
+        - type: table
+          headers: [Assertion, Passes when]
+          rows:
+            - ['`toBeVisible()` / `toBeHidden()`', 'The element is visible / hidden or absent']
+            - ['`toHaveText(text)`', 'The element''s text matches (string, regex, or an array for a list of elements)']
+            - ['`toContainText(text)`', 'The text contains the substring']
+            - ['`toHaveCount(n)`', 'The locator matches exactly n elements']
+            - ['`toHaveValue(value)`', 'An input has this value']
+            - ['`toBeChecked()`', 'A checkbox or radio is checked']
+            - ['`toBeEnabled()` / `toBeDisabled()`', 'The control is enabled / disabled']
+            - ['`toHaveAttribute(name, value)` / `toHaveClass(cls)`', 'The attribute or class matches']
+            - ['`expect(page).toHaveURL(url)` / `toHaveTitle(title)`', 'The page URL / title matches']
+        - type: paragraph
+          text: >-
+            Each retries until it passes or the **expect timeout** (5 seconds by default) runs out. Add `.not` to negate:
+            `expect(locator).not.toBeVisible()` waits until the element is gone.
+    practical_implementation:
+      blocks:
+        - type: code_variants
+          caption: Assertions that wait for the page to update
+          variants:
+            typescript: |
+              import { test, expect } from '@playwright/test';
+
+              test('counter, button and filter follow the todos', async ({ page }) => {
+                await page.goto('https://demo.playwright.dev/todomvc/');
+                const newTodo = page.getByPlaceholder('What needs to be done?');
+                const count = page.getByTestId('todo-count');
+                const clearCompleted = page.getByRole('button', { name: 'Clear completed' });
+
+                for (const title of ['Buy milk', 'Pay rent']) {
+                  await newTodo.fill(title);
+                  await newTodo.press('Enter');
+                }
+                await expect(newTodo).toHaveValue('');
+                await expect(count).toHaveText('2 items left');
+                await expect(clearCompleted).toBeHidden();
+
+                const milk = page.getByTestId('todo-item').filter({ hasText: 'Buy milk' });
+                await milk.getByRole('checkbox', { name: 'Toggle Todo' }).check();
+
+                await expect(milk.getByRole('checkbox', { name: 'Toggle Todo' })).toBeChecked();
+                await expect(count).toHaveText('1 item left');
+                await expect(clearCompleted).toBeVisible();
+
+                await page.getByRole('link', { name: 'Active' }).click();
+                await expect(page).toHaveURL(/#\/active$/);
+                await expect(page.getByTestId('todo-title')).toHaveText(['Pay rent']);
+              });
+            javascript: |
+              import { test, expect } from '@playwright/test';
+
+              test('counter, button and filter follow the todos', async ({ page }) => {
+                await page.goto('https://demo.playwright.dev/todomvc/');
+                const newTodo = page.getByPlaceholder('What needs to be done?');
+                const count = page.getByTestId('todo-count');
+                const clearCompleted = page.getByRole('button', { name: 'Clear completed' });
+
+                for (const title of ['Buy milk', 'Pay rent']) {
+                  await newTodo.fill(title);
+                  await newTodo.press('Enter');
+                }
+                await expect(newTodo).toHaveValue('');
+                await expect(count).toHaveText('2 items left');
+                await expect(clearCompleted).toBeHidden();
+
+                const milk = page.getByTestId('todo-item').filter({ hasText: 'Buy milk' });
+                await milk.getByRole('checkbox', { name: 'Toggle Todo' }).check();
+
+                await expect(milk.getByRole('checkbox', { name: 'Toggle Todo' })).toBeChecked();
+                await expect(count).toHaveText('1 item left');
+                await expect(clearCompleted).toBeVisible();
+
+                await page.getByRole('link', { name: 'Active' }).click();
+                await expect(page).toHaveURL(/#\/active$/);
+                await expect(page.getByTestId('todo-title')).toHaveText(['Pay rent']);
+              });
+        - type: paragraph
+          text: >-
+            There is not a single wait or sleep in the test, yet every step waits exactly as long as the page needs: the
+            "Clear completed" button only exists once a todo is completed, and the assertion simply waits for it.
+        - type: callout
+          tone: danger
+          title: The classic flaky pattern
+          text: >-
+            `expect(await page.getByTestId('todo-count').textContent()).toBe('1 item left')` reads the text **once** and
+            compares it with a plain, non-retrying assertion. If the app has not updated yet, the test fails. Write
+            `await expect(page.getByTestId('todo-count')).toHaveText('1 item left')` instead — note that the `await` moves
+            to the front.
+    common_mistakes:
+      blocks:
+        - type: list
+          items:
+            - '**`page.waitForTimeout(…)` to "let the page settle".** Slow and still flaky; wait for the condition you actually need.'
+            - '**Forgetting `await` before `expect(locator)…`.** Web-first assertions return promises; without `await` the test ends before the check runs.'
+            - '**Checking state with `isVisible()` in an `if`.** `isVisible()` returns immediately without waiting; use it only for genuinely optional elements, not for assertions.'
+            - '**Raising timeouts to fix flakiness.** A longer timeout hides the symptom; find out what the test is not waiting for.'
+    exercises_beginner:
+      blocks:
+        - type: exercise
+          prompt: Rewrite `expect(await page.locator('#status').innerText()).toContain('Saved')` as a web-first assertion.
+          solution: "await expect(page.locator('#status')).toContainText('Saved'). Better still, find the element by role or test ID rather than an id selector."
+        - type: exercise
+          prompt: 'After clicking "Clear completed", assert that no completed todos remain and the button has disappeared.'
+          solution: "await page.getByRole('button', { name: 'Clear completed' }).click(); await expect(page.getByTestId('todo-item').filter({ has: page.getByRole('checkbox', { checked: true }) })).toHaveCount(0); await expect(page.getByRole('button', { name: 'Clear completed' })).toBeHidden();"
+    interview_questions:
+      blocks:
+        - type: qa
+          items:
+            - q: What does Playwright check before clicking an element?
+              a: >-
+                That the locator resolves to exactly one element, and that the element is visible, stable (not animating),
+                enabled and receives events at the click point (not covered by another element). It scrolls the element into
+                view and retries the checks until they pass or the timeout expires.
+            - q: What is the difference between a web-first assertion and a generic assertion?
+              a: >-
+                A web-first assertion such as `await expect(locator).toHaveText('x')` takes a locator and retries until the
+                condition holds or the expect timeout expires. A generic assertion such as `expect(value).toBe('x')` checks a
+                value once, immediately; it is right for plain values but flaky for page state.
+    topic_assessment:
+      blocks:
+        - type: qa
+          items:
+            - q: What is the default timeout for web-first assertions?
+              a: 5 seconds (configurable with `expect.timeout` in the config, or `{ timeout }` on one assertion).
+            - q: Which assertion waits until an element disappears?
+              a: '`toBeHidden()` — or equivalently `not.toBeVisible()`.'
+  intermediate:
+    internals:
+      blocks:
+        - type: heading
+          text: Timeouts at each level
+        - type: table
+          headers: [Timeout, Default, Set with]
+          rows:
+            - [Test, '30 seconds', '`timeout` in config, `test.setTimeout()`, or `test.slow()` (triples it)']
+            - ['Expect (assertion)', '5 seconds', '`expect: { timeout }` in config, or `{ timeout }` on one assertion']
+            - ['Action (click, fill…)', 'No limit (the test timeout applies)', '`use: { actionTimeout }`, or `{ timeout }` on one action']
+            - ['Navigation (goto…)', 'No limit (the test timeout applies)', '`use: { navigationTimeout }`']
+        - type: heading
+          text: Soft assertions and messages
+        - type: paragraph
+          text: >-
+            A failed `expect` stops the test. `expect.soft(…)` records the failure but lets the test continue, so one run
+            reports several problems — useful for checking many fields on one page. The test is still marked as failed.
+            A custom message, `expect(locator, 'cart badge shows the item').toHaveText('1')`, appears in the report and
+            makes failures self-explanatory.
+        - type: heading
+          text: Waiting for things that are not elements
+        - type: list
+          items:
+            - '`await expect.poll(() => fetchStatus()).toBe(''ready'')` calls the function repeatedly until its result passes the matcher — handy for an API or a database value.'
+            - '`await expect(async () => { … }).toPass()` retries a whole block of code, including several assertions, until it all passes.'
+    practical_implementation:
+      blocks:
+        - type: code_variants
+          caption: Soft assertions, messages, timeouts and expect.poll
+          variants:
+            typescript: |
+              import { test, expect } from '@playwright/test';
+
+              test('edit a todo and check several things at once', async ({ page }) => {
+                await page.goto('https://demo.playwright.dev/todomvc/');
+                const newTodo = page.getByPlaceholder('What needs to be done?');
+                await newTodo.fill('Buy milk');
+                await newTodo.press('Enter');
+
+                await page.getByTestId('todo-title').dblclick();
+                const edit = page.getByRole('textbox', { name: 'Edit' });
+                await expect(edit, 'edit box opens with the current title').toHaveValue('Buy milk');
+                await edit.fill('Buy oat milk');
+                await edit.press('Enter');
+
+                await expect.soft(page.getByTestId('todo-title')).toHaveText('Buy oat milk');
+                await expect.soft(page.getByTestId('todo-count')).toHaveText('1 item left');
+                await expect(page.getByTestId('todo-item')).toHaveCount(1, { timeout: 10_000 });
+
+                // The demo saves todos in localStorage; poll until the saved data matches.
+                await expect
+                  .poll(() => page.evaluate(() => localStorage.getItem('react-todos')))
+                  .toContain('Buy oat milk');
+              });
+            javascript: |
+              import { test, expect } from '@playwright/test';
+
+              test('edit a todo and check several things at once', async ({ page }) => {
+                await page.goto('https://demo.playwright.dev/todomvc/');
+                const newTodo = page.getByPlaceholder('What needs to be done?');
+                await newTodo.fill('Buy milk');
+                await newTodo.press('Enter');
+
+                await page.getByTestId('todo-title').dblclick();
+                const edit = page.getByRole('textbox', { name: 'Edit' });
+                await expect(edit, 'edit box opens with the current title').toHaveValue('Buy milk');
+                await edit.fill('Buy oat milk');
+                await edit.press('Enter');
+
+                await expect.soft(page.getByTestId('todo-title')).toHaveText('Buy oat milk');
+                await expect.soft(page.getByTestId('todo-count')).toHaveText('1 item left');
+                await expect(page.getByTestId('todo-item')).toHaveCount(1, { timeout: 10_000 });
+
+                // The demo saves todos in localStorage; poll until the saved data matches.
+                await expect
+                  .poll(() => page.evaluate(() => localStorage.getItem('react-todos')))
+                  .toContain('Buy oat milk');
+              });
+    debugging:
+      blocks:
+        - type: heading
+          text: Finding the cause of a flaky test
+        - type: steps
+          items:
+            - title: Reproduce it
+              text: 'Run it many times: `npx playwright test my.spec.ts --repeat-each=20`. Add `--workers=1` to rule out interference between parallel tests.'
+            - title: Look at the trace
+              text: 'Run with `--trace on` and open the failing run''s trace. Compare the DOM snapshot at the failing step with what the test expected.'
+            - title: Find the missing wait
+              text: 'Typical causes: a generic assertion on a value read too early, acting before data has loaded, a test that depends on data created by another test, or an animation covering the element.'
+            - title: Fix the cause
+              text: 'Replace the read-then-compare with a web-first assertion, wait for the response or the element that signals the data is ready, and give every test its own data.'
+    common_mistakes:
+      blocks:
+        - type: list
+          items:
+            - '**Using soft assertions for steps the rest of the test depends on.** If the login check fails, continuing just produces confusing follow-on errors.'
+            - '**Wrapping every test in `toPass()` or retries.** They are for genuinely eventual conditions, not for papering over races.'
+            - '**`force: true` on clicks** to get past "element is not visible" or "intercepts pointer events". It skips the checks a real user cannot skip; fix the overlay or wait for it to close instead.'
+    exercises_intermediate:
+      blocks:
+        - type: exercise
+          prompt: 'A test clicks "Save", then immediately calls the API to check the record exists, and fails one run in ten. Fix it.'
+          solution: "The API is read before the save finishes. Either wait for the UI's confirmation (await expect(page.getByText('Saved')).toBeVisible()) before calling the API, or poll: await expect.poll(async () => (await request.get('/api/items/42')).status()).toBe(200)."
+        - type: exercise
+          prompt: 'A report page legitimately takes up to 20 seconds to generate. How do you wait for it without slowing every other test?'
+          solution: "Raise the timeout only where needed: await expect(page.getByRole('heading', { name: 'Report ready' })).toBeVisible({ timeout: 20_000 }), and call test.slow() (or test.setTimeout) in that test if the total could exceed the 30-second test timeout."
+    interview_questions:
+      blocks:
+        - type: qa
+          items:
+            - q: What is the difference between expect.poll and toPass?
+              a: >-
+                `expect.poll(fn)` repeatedly calls one function and applies a single matcher to its return value.
+                `expect(async () => { … }).toPass()` repeatedly runs a whole block — which can contain several actions and
+                assertions — until none of them throws. Both retry until they pass or time out.
+            - q: Name four common causes of flaky end-to-end tests.
+              a: >-
+                Fixed sleeps instead of condition-based waits; generic assertions on values read before the page updated;
+                tests sharing or depending on each other's data or order; and environment issues such as slow third-party
+                services or animations. Unstable locators that sometimes match a different element are a fifth.
