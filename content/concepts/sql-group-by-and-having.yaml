@@ -1,0 +1,250 @@
+slug: sql-group-by-and-having
+title: 'SQL: GROUP BY, HAVING, FILTER and ROLLUP'
+summary: 'Summarise data with aggregates: GROUP BY, HAVING for conditions on groups, conditional aggregates with FILTER, subtotals
+  with ROLLUP, and the duplicate-finding pattern testers use constantly.'
+baseDifficulty: beginner
+estMinutes: 30
+technologies:
+- sql
+techVersionNote: PostgreSQL 18.7 (Docker image postgres:18) with psql. Every query and output shown was run on 2026-12-07
+  against the shop schema.
+provenance:
+  authorKind: ai
+  model: claude-opus-5-5
+  promptVersion: deep-devops-1
+prerequisites:
+- slug: sql-select-and-filtering
+  strength: recommended
+objectives:
+  beginner:
+  - Aggregate with count, sum, avg, min, max and GROUP BY.
+  - Filter groups with HAVING.
+  intermediate:
+  - Use FILTER for conditional counts.
+  - Add subtotals with ROLLUP.
+references:
+- url: https://www.postgresql.org/docs/18/queries-table-expressions.html#QUERIES-GROUP
+  title: GROUP BY and HAVING
+  publisher: PostgreSQL
+  isOfficial: true
+- url: https://www.postgresql.org/docs/18/functions-aggregate.html
+  title: Aggregate functions
+  publisher: PostgreSQL
+  isOfficial: true
+- url: https://www.postgresql.org/docs/18/sql-expressions.html#SYNTAX-AGGREGATES
+  title: Aggregate expressions (FILTER)
+  publisher: PostgreSQL
+  isOfficial: true
+levels:
+  beginner:
+    what_is:
+      blocks:
+      - type: paragraph
+        text: '`GROUP BY` collapses rows with the same values into one row per group; aggregate functions summarise each group.
+          `HAVING` filters groups after aggregation (WHERE filters rows before).'
+    why_exists:
+      blocks:
+      - type: paragraph
+        text: Counts and totals are how testers check batch jobs, reports and dashboards against the data.
+      - type: callout
+        tone: tip
+        text: Orders per status to compare with a dashboard, duplicate detection, revenue per day vs the finance report.
+        title: When a tester uses this
+    analogy:
+      blocks:
+      - type: paragraph
+        text: Sorting receipts into piles by shop and writing the total on each pile; HAVING keeps only piles over 100.
+    simple_explanation:
+      blocks:
+      - type: table
+        headers:
+        - Piece
+        - Example
+        rows:
+        - - Aggregate
+          - '`count(*)`, `count(DISTINCT x)`, `sum`, `avg`, `min`, `max`, `string_agg`'
+        - - Group
+          - '`GROUP BY status`'
+        - - Group filter
+          - '`HAVING count(*) > 1`'
+        - - Conditional
+          - '`count(*) FILTER (WHERE status = ''PAID'')`'
+        - - Subtotals
+          - '`GROUP BY ROLLUP (status)`'
+    practical_implementation:
+      blocks:
+      - type: callout
+        tone: note
+        text: Each worked example starts from a freshly loaded `shop-schema.sql` (from the SELECT and filtering lesson). Run
+          it again before an example if earlier statements changed data.
+      - type: heading
+        text: Worked example 1 — GROUP BY, HAVING and FILTER
+      - type: code
+        language: sql
+        caption: Query
+        code: |
+          SELECT o.customer_id,
+                 count(*)                                            AS item_rows,   -- inflated by the join
+                 count(DISTINCT o.id)                                AS orders,
+                 count(DISTINCT o.id) FILTER (WHERE o.status = 'PAID') AS paid_orders,
+                 sum(oi.qty * oi.unit_price)                AS item_value
+          FROM orders o JOIN order_items oi ON oi.order_id = o.id
+          GROUP BY o.customer_id
+          HAVING sum(oi.qty * oi.unit_price) > 100
+          ORDER BY item_value DESC;
+      - type: code
+        language: text
+        caption: Output
+        code: |2
+           customer_id | item_rows | orders | paid_orders | item_value
+          -------------+-----------+--------+-------------+------------
+                     3 |         3 |      2 |           1 |     495.00
+                     1 |         3 |      2 |           1 |     290.00
+          (2 rows)
+      - type: heading
+        text: Worked example 2 — duplicates
+      - type: code
+        language: sql
+        caption: Query
+        code: |
+          SELECT order_id, count(*) FROM payments GROUP BY order_id HAVING count(*) > 1;
+      - type: code
+        language: text
+        caption: Output
+        code: |2
+           order_id | count
+          ----------+-------
+                105 |     2
+          (1 row)
+      - type: heading
+        text: Worked example 3 — subtotals
+      - type: code
+        language: sql
+        caption: Query
+        code: |
+          SELECT COALESCE(o.status, 'ALL') AS status, count(*) AS orders
+          FROM orders o GROUP BY ROLLUP (o.status) ORDER BY o.status NULLS LAST;
+      - type: code
+        language: text
+        caption: Output
+        code: |2
+            status   | orders
+          -----------+--------
+           CANCELLED |      1
+           NEW       |      2
+           PAID      |      2
+           SHIPPED   |      1
+           ALL       |      6
+          (5 rows)
+      - type: heading
+        text: Worked example 4 — grouping by month with string_agg
+      - type: code
+        language: sql
+        caption: Query
+        code: |
+          SELECT name,
+                 CASE WHEN stock_qty = 0 THEN 'out of stock' WHEN stock_qty < 5 THEN 'low' ELSE 'ok' END AS stock_state,
+                 upper(sku) || '-' || lpad(id::text, 3, '0') AS label,
+                 length(name) AS len
+          FROM products ORDER BY id;
+          SELECT date_trunc('month', ordered_on)::date AS month, count(*) AS orders,
+                 string_agg(id::text, ',' ORDER BY id) AS ids
+          FROM orders GROUP BY 1 ORDER BY 1;
+          SELECT id, ordered_on, DATE '2026-12-07' - ordered_on AS age_days, extract(dow FROM ordered_on) AS weekday
+          FROM orders WHERE ordered_on > '2026-11-25';
+      - type: code
+        language: text
+        caption: Output
+        code: |2
+             name   | stock_state  |   label   | len
+          ----------+--------------+-----------+-----
+           Keyboard | ok           | KB-01-001 |   8
+           Mouse    | out of stock | MS-01-002 |   5
+           Monitor  | low          | MN-27-003 |   7
+           Headset  | ok           | HD-01-004 |   7
+          (4 rows)
+
+             month    | orders |       ids
+          ------------+--------+-----------------
+           2026-11-01 |      4 | 101,102,103,104
+           2026-12-01 |      2 | 105,106
+          (2 rows)
+
+           id  | ordered_on | age_days | weekday
+          -----+------------+----------+---------
+           105 | 2026-12-01 |        6 |       2
+           106 | 2026-12-02 |        5 |       3
+          (2 rows)
+    common_mistakes:
+      blocks:
+      - type: list
+        items:
+        - Selecting a column that is neither grouped nor aggregated (Postgres errors; MySQL may return an arbitrary value).
+        - Using WHERE with an aggregate (`WHERE count(*) > 1`) — use HAVING.
+        - Counting after a join that fans out.
+        - '`avg` of integers expected to be exact — cast or round as the requirement says.'
+    exercises_beginner:
+      blocks:
+      - type: exercise
+        prompt: Orders per status.
+        solution: '`SELECT status, count(*) FROM orders GROUP BY status ORDER BY status;`'
+      - type: exercise
+        prompt: Customers with more than one order.
+        solution: '`SELECT customer_id, count(*) FROM orders WHERE customer_id IS NOT NULL GROUP BY customer_id HAVING count(*)
+          > 1;` → 1 and 3'
+    interview_questions:
+      blocks:
+      - type: qa
+        items:
+        - q: WHERE vs HAVING?
+          a: WHERE filters rows before grouping; HAVING filters groups after aggregation.
+        - q: How do you find duplicate emails?
+          a: '`SELECT email, count(*) FROM users GROUP BY email HAVING count(*) > 1;` (consider lower(email)).'
+    topic_assessment:
+      blocks:
+      - type: qa
+        items:
+        - q: What does `count(DISTINCT x)` count?
+          a: Distinct non-NULL values of x.
+        - q: What does ROLLUP add?
+          a: Subtotal rows (with NULL in the rolled-up column) and a grand total.
+  intermediate:
+    internals:
+      blocks:
+      - type: paragraph
+        text: Postgres groups by hashing or sorting (HashAggregate / GroupAggregate in EXPLAIN). Since grouping by a primary
+          key determines all other columns of that table, `GROUP BY o.id` lets you select other `o.*` columns. GROUPING SETS
+          / CUBE generalise ROLLUP; `GROUPING(col)` tells real NULLs from subtotal NULLs.
+    practical_implementation:
+      blocks:
+      - type: code
+        language: sql
+        caption: Compare a dashboard tile with the data (pattern)
+        code: |
+          SELECT date_trunc('day', ordered_on)::date AS day,
+                 count(*) FILTER (WHERE status <> 'CANCELLED') AS orders_shown_on_dashboard
+          FROM orders GROUP BY 1 ORDER BY 1;
+    scenarios:
+      blocks:
+      - type: qa
+        items:
+        - q: The dashboard says 5 orders in November, the query says 4.
+          a: Check the dashboard's time zone and status filter; group by day in the same time zone (`AT TIME ZONE`) before
+            comparing.
+    common_mistakes:
+      blocks:
+      - type: list
+        items:
+        - Grouping by a formatted string (`to_char`) and sorting it alphabetically.
+    exercises_intermediate:
+      blocks:
+      - type: exercise
+        prompt: Count paid and unpaid orders per customer in one row each.
+        solution: '`SELECT customer_id, count(*) FILTER (WHERE status IN (''PAID'',''SHIPPED'')) AS paid, count(*) FILTER
+          (WHERE status = ''NEW'') AS unpaid FROM orders GROUP BY customer_id;`'
+    interview_questions:
+      blocks:
+      - type: qa
+        items:
+        - q: How do you verify a report's totals?
+          a: Recompute them with GROUP BY over the source tables using the same filters, time zone and rounding, and compare.

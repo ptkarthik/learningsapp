@@ -1,0 +1,334 @@
+slug: playwright-dialogs
+title: 'JavaScript Dialogs in Playwright: alert, confirm and prompt'
+summary: Handle alert, confirm and prompt dialogs — check the message, accept, dismiss, answer a prompt, read its default
+  value, deal with dialogs that appear later, collect several with page.on, and know what Playwright does when you do nothing.
+baseDifficulty: intermediate
+estMinutes: 30
+technologies:
+- playwright
+- typescript
+techVersionNote: '@playwright/test 1.65.2 with bundled Chromium, Node.js 24, Windows 11; practice web (port 3450) and practice
+  widgets (port 3453) started by webServer. Examples run.'
+provenance:
+  authorKind: ai
+  model: claude-opus-5-5
+  promptVersion: deep-playwright-2
+prerequisites:
+- slug: playwright-role-locators
+  strength: recommended
+objectives:
+  beginner:
+  - Accept and dismiss dialogs and assert their message.
+  - Answer a prompt.
+  intermediate:
+  - Choose between once, on and waitForEvent.
+  - Know the default dismissal behaviour.
+references:
+- url: https://playwright.dev/docs/dialogs
+  title: Dialogs
+  publisher: Playwright
+  isOfficial: true
+- url: https://playwright.dev/docs/api/class-dialog
+  title: Dialog API
+  publisher: Playwright
+  isOfficial: true
+levels:
+  beginner:
+    what_is:
+      blocks:
+      - type: paragraph
+        text: 'Native `alert`, `confirm`, `prompt` (and `beforeunload`) dialogs pause the page until answered. Playwright
+          emits a `dialog` event with a **Dialog** object: `type()`, `message()`, `defaultValue()`, `accept(text?)`, `dismiss()`.'
+    why_exists:
+      blocks:
+      - type: paragraph
+        text: '"Delete this order?" is a business rule. If the confirm is cancelled by accident the test checks the wrong
+          outcome; if its wording changes, users may misread it. Tests must answer dialogs on purpose and check what they
+          say.'
+    analogy:
+      blocks:
+      - type: paragraph
+        text: 'A guard who stops everyone at a gate: someone must say "yes, let them in" or "no" before anything moves.'
+    simple_explanation:
+      blocks:
+      - type: table
+        headers:
+        - API
+        - Use
+        rows:
+        - - '`page.once(''dialog'', d => d.accept())`'
+          - Answer the next dialog
+        - - '`page.waitForEvent(''dialog'')`'
+          - Get the dialog object to inspect before answering
+        - - '`page.on(''dialog'', …)`'
+          - Answer every dialog (remember to remove it)
+        - - No handler
+          - Playwright dismisses dialogs automatically
+    practical_implementation:
+      blocks:
+      - type: paragraph
+        text: 'Setup for every example in this lesson: one npm project with `@playwright/test`, the practice web shop (`practice-web.mjs`,
+          from the Selenium introduction lesson) and the practice widgets site (`practice-widgets.mjs`, published with the
+          Selenium deep-dive lessons) next to this config. `webServer` starts both. Install with `npm install` and `npx playwright
+          install chromium`, run with `npx playwright test`.'
+      - type: code
+        language: json
+        caption: package.json
+        code: |
+          {
+            "name": "playwright-deep-practice",
+            "private": true,
+            "scripts": {
+              "test": "playwright test"
+            },
+            "devDependencies": {
+              "@playwright/test": "1.65.2",
+              "@types/node": "26.6.11"
+            }
+          }
+      - type: code
+        language: typescript
+        caption: playwright.config.ts
+        code: |
+          import { defineConfig, devices } from '@playwright/test';
+
+          export default defineConfig({
+            testDir: './tests',
+            fullyParallel: true,
+            reporter: 'list',
+            use: { baseURL: 'http://localhost:3450', trace: 'retain-on-failure' },
+            webServer: [
+              { command: 'node practice-web.mjs', url: 'http://localhost:3450', env: { PORT: '3450' }, reuseExistingServer: !process.env.CI },
+              { command: 'node practice-widgets.mjs', url: 'http://localhost:3453', env: { PORT: '3453' }, reuseExistingServer: !process.env.CI },
+            ],
+            projects: [{ name: 'chromium', use: { ...devices['Desktop Chrome'] } }],
+          });
+      - type: paragraph
+        text: The beforeEach opens the widgets alerts page. Register a one-time handler, then click; the handler checks type
+          and message and accepts.
+      - type: code
+        language: typescript
+        caption: 'Worked example 1 — alert: check the message, then accept'
+        code: |
+          test('alert: check the message, then accept', async ({ page }) => {
+            page.once('dialog', async (dialog) => {
+              expect(dialog.type()).toBe('alert');
+              expect(dialog.message()).toBe('Profile saved');
+              await dialog.accept();
+            });
+            await page.getByRole('button', { name: 'Show alert' }).click();
+            await expect(page.locator('#result')).toHaveText('alert closed');
+          });
+      - type: paragraph
+        text: 'confirm: accept means OK, dismiss means Cancel — the page shows which.'
+      - type: code
+        language: typescript
+        caption: 'Worked example 2 — confirm: accept is OK, dismiss is Cancel'
+        code: |
+          test('confirm: accept is OK, dismiss is Cancel', async ({ page }) => {
+            page.once('dialog', (dialog) => dialog.accept());
+            await page.getByRole('button', { name: 'Show confirm' }).click();
+            await expect(page.locator('#result')).toHaveText('confirmed');
+            page.once('dialog', (dialog) => dialog.dismiss());
+            await page.getByRole('button', { name: 'Show confirm' }).click();
+            await expect(page.locator('#result')).toHaveText('cancelled');
+          });
+      - type: paragraph
+        text: 'prompt: get the dialog through waitForEvent, read its default value ("guest"), answer with text. The click
+          promise is awaited after the dialog is answered, because the click cannot finish while the dialog is open.'
+      - type: code
+        language: typescript
+        caption: 'Worked example 3 — prompt: read the default value and answer'
+        code: |
+          test('prompt: read the default value and answer', async ({ page }) => {
+            const dialogPromise = page.waitForEvent('dialog');
+            const click = page.getByRole('button', { name: 'Show prompt' }).click();
+            const dialog = await dialogPromise;
+            expect(dialog.defaultValue()).toBe('guest');
+            await dialog.accept('Asha');
+            await click;
+            await expect(page.locator('#result')).toHaveText('Hello, Asha');
+          });
+      - type: paragraph
+        text: With no handler Playwright dismisses dialogs, so a confirm becomes "cancelled" and a prompt returns null. Safe
+          for unexpected alerts, dangerous when you meant to accept.
+      - type: code
+        language: typescript
+        caption: 'Worked example 4 — no handler: Playwright dismisses the dialog'
+        code: |
+          test('no handler: Playwright dismisses the dialog', async ({ page }) => {
+            await page.getByRole('button', { name: 'Show confirm' }).click();
+            await expect(page.locator('#result')).toHaveText('cancelled');
+            await page.getByRole('button', { name: 'Show prompt' }).click();
+            await expect(page.locator('#result')).toHaveText('prompt cancelled');
+          });
+      - type: paragraph
+        text: 'A dialog that appears 1.5 s after the click: the waitForEvent promise simply waits for it.'
+      - type: code
+        language: typescript
+        caption: Worked example 5 — a dialog that appears later, after a timer
+        code: |
+          test('a dialog that appears later, after a timer', async ({ page }) => {
+            const dialogPromise = page.waitForEvent('dialog');
+            await page.getByRole('button', { name: 'Alert after 1.5 s' }).click();
+            const dialog = await dialogPromise;
+            expect(dialog.message()).toBe('Session about to expire');
+            await dialog.accept();
+            await expect(page.locator('#result')).toHaveText('delayed alert closed');
+          });
+      - type: paragraph
+        text: page.on collects every dialog of a flow — useful when one action shows several in a row.
+      - type: code
+        language: typescript
+        caption: Worked example 6 — collect every dialog of a flow with page.on
+        code: |
+          test('collect every dialog of a flow with page.on', async ({ page }) => {
+            const messages: string[] = [];
+            page.on('dialog', async (dialog) => { messages.push(dialog.message()); await dialog.accept('x'); });
+            await page.getByRole('button', { name: 'Show alert' }).click();
+            await page.getByRole('button', { name: 'Show confirm' }).click();
+            await page.getByRole('button', { name: 'Show prompt' }).click();
+            expect(messages).toEqual(['Profile saved', 'Delete this order?', 'Your name?']);
+          });
+      - type: paragraph
+        text: 'The complete file, ready to run:'
+      - type: code
+        language: typescript
+        caption: tests/dialogs.spec.ts
+        code: |
+          import { test, expect } from '@playwright/test';
+
+          const W = 'http://localhost:3453';
+
+          test.beforeEach(async ({ page }) => page.goto(`${W}/alerts`));
+
+          test('alert: check the message, then accept', async ({ page }) => {
+            page.once('dialog', async (dialog) => {
+              expect(dialog.type()).toBe('alert');
+              expect(dialog.message()).toBe('Profile saved');
+              await dialog.accept();
+            });
+            await page.getByRole('button', { name: 'Show alert' }).click();
+            await expect(page.locator('#result')).toHaveText('alert closed');
+          });
+
+          test('confirm: accept is OK, dismiss is Cancel', async ({ page }) => {
+            page.once('dialog', (dialog) => dialog.accept());
+            await page.getByRole('button', { name: 'Show confirm' }).click();
+            await expect(page.locator('#result')).toHaveText('confirmed');
+            page.once('dialog', (dialog) => dialog.dismiss());
+            await page.getByRole('button', { name: 'Show confirm' }).click();
+            await expect(page.locator('#result')).toHaveText('cancelled');
+          });
+
+          test('prompt: read the default value and answer', async ({ page }) => {
+            const dialogPromise = page.waitForEvent('dialog');
+            const click = page.getByRole('button', { name: 'Show prompt' }).click();
+            const dialog = await dialogPromise;
+            expect(dialog.defaultValue()).toBe('guest');
+            await dialog.accept('Asha');
+            await click;
+            await expect(page.locator('#result')).toHaveText('Hello, Asha');
+          });
+
+          test('no handler: Playwright dismisses the dialog', async ({ page }) => {
+            await page.getByRole('button', { name: 'Show confirm' }).click();
+            await expect(page.locator('#result')).toHaveText('cancelled');
+            await page.getByRole('button', { name: 'Show prompt' }).click();
+            await expect(page.locator('#result')).toHaveText('prompt cancelled');
+          });
+
+          test('a dialog that appears later, after a timer', async ({ page }) => {
+            const dialogPromise = page.waitForEvent('dialog');
+            await page.getByRole('button', { name: 'Alert after 1.5 s' }).click();
+            const dialog = await dialogPromise;
+            expect(dialog.message()).toBe('Session about to expire');
+            await dialog.accept();
+            await expect(page.locator('#result')).toHaveText('delayed alert closed');
+          });
+
+          test('collect every dialog of a flow with page.on', async ({ page }) => {
+            const messages: string[] = [];
+            page.on('dialog', async (dialog) => { messages.push(dialog.message()); await dialog.accept('x'); });
+            await page.getByRole('button', { name: 'Show alert' }).click();
+            await page.getByRole('button', { name: 'Show confirm' }).click();
+            await page.getByRole('button', { name: 'Show prompt' }).click();
+            expect(messages).toEqual(['Profile saved', 'Delete this order?', 'Your name?']);
+          });
+      - type: table
+        caption: When a tester uses these
+        headers:
+        - Technique
+        - When a tester uses it
+        - Typical failure
+        rows:
+        - - once + accept
+          - Delete confirmations
+          - Handler registered after the click
+        - - waitForEvent
+          - Checking prompt defaults and messages
+          - Awaiting the click first → deadlock until timeout
+        - - 'on'
+          - Flows with several dialogs
+          - Handler stays active and answers dialogs in later steps
+        - - default dismiss
+          - Unexpected alerts
+          - A confirm you needed accepted is cancelled
+    common_mistakes:
+      blocks:
+      - type: list
+        items:
+        - A handler that neither accepts nor dismisses — the page stays blocked and the action times out.
+        - '`await page.click(…)` before handling a prompt you obtained with waitForEvent.'
+        - Not asserting the message.
+    exercises_beginner:
+      blocks:
+      - type: exercise
+        prompt: Accept the confirm and assert the result.
+        solution: '`page.once(''dialog'', d => d.accept())`, click Show confirm, expect `#result` to be `confirmed`.'
+      - type: exercise
+        prompt: Dismiss the prompt. What does the page show?
+        solution: '`prompt cancelled`.'
+    topic_assessment:
+      blocks:
+      - type: qa
+        items:
+        - q: What happens to a dialog with no handler?
+          a: Playwright dismisses it.
+        - q: Which method answers a prompt with text?
+          a: '`dialog.accept(text)`.'
+        - q: Which Dialog method returns the prompt default?
+          a: '`defaultValue()`.'
+  intermediate:
+    internals:
+      blocks:
+      - type: paragraph
+        text: 'Dialogs are modal for the page''s JavaScript: the `confirm()` call does not return until the dialog is answered,
+          so the click that triggered it cannot resolve. Playwright answers dialogs from the test process; if no listener
+          exists it dismisses immediately so tests never hang on a forgotten alert.'
+    practical_implementation:
+      blocks:
+      - type: steps
+        items:
+        - title: Fixture for strict suites
+          text: An auto fixture that fails the test on any unexpected dialog (record messages in `page.on`, assert empty in
+            teardown).
+        - title: beforeunload
+          text: 'Close pages with `page.close({ runBeforeUnload: true })` to test "unsaved changes" warnings.'
+    scenarios:
+      blocks:
+      - type: qa
+        items:
+        - q: A "Delete" test passes, but nothing was deleted.
+          a: The confirm was auto-dismissed. Accept it explicitly and assert the message.
+    common_mistakes:
+      blocks:
+      - type: list
+        items:
+        - Using page.on and page.once for the same dialog — both run, and answering an already handled dialog throws an error.
+    exercises_intermediate:
+      blocks:
+      - type: exercise
+        prompt: Write an auto fixture that fails any test where an unexpected dialog appeared.
+        solution: 'In the fixture: collect `page.on(''dialog'', d => { msgs.push(d.message()); d.dismiss(); })`, `await use()`,
+          then `expect(msgs).toEqual([])`.'

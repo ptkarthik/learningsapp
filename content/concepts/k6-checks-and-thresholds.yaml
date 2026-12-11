@@ -1,0 +1,379 @@
+slug: k6-checks-and-thresholds
+title: 'k6: Checks and Thresholds — Pass/Fail Criteria'
+summary: Checks verify responses without stopping the test; thresholds turn metrics into pass/fail criteria and the exit code
+  CI uses. Write checks, thresholds on built-in and custom metrics, per-tag thresholds, abortOnFail, and expected-status handling.
+baseDifficulty: intermediate
+estMinutes: 30
+technologies:
+- performance-testing
+- javascript
+techVersionNote: k6 2.4.0 (grafana/k6 image) in Docker 29.10.1 against the practice API; scripts run on 2026-12-07.
+provenance:
+  authorKind: ai
+  model: claude-opus-5-5
+  promptVersion: deep-devops-1
+prerequisites:
+- slug: load-testing-with-k6
+  strength: recommended
+- slug: k6-executors
+  strength: recommended
+objectives:
+  beginner:
+  - Write checks on status and body.
+  - Add thresholds that fail CI.
+  intermediate:
+  - Threshold on tags and custom metrics.
+  - Use abortOnFail and expectedStatuses.
+references:
+- url: https://grafana.com/docs/k6/latest/using-k6/checks/
+  title: Checks
+  publisher: Grafana k6 docs
+  isOfficial: true
+- url: https://grafana.com/docs/k6/latest/using-k6/thresholds/
+  title: Thresholds
+  publisher: Grafana k6 docs
+  isOfficial: true
+- url: https://grafana.com/docs/k6/latest/javascript-api/k6-http/expected-statuses/
+  title: expectedStatuses
+  publisher: Grafana k6 docs
+  isOfficial: true
+levels:
+  beginner:
+    what_is:
+      blocks:
+      - type: paragraph
+        text: A **check** is a named boolean assertion on a response; failures are counted in the `checks` metric but do not
+          stop the test. A **threshold** is a condition on a metric (`p(95)<300`, `rate<0.01`); if any threshold fails, k6
+          exits with a non-zero code.
+    why_exists:
+      blocks:
+      - type: paragraph
+        text: A load test must answer "did we meet the goal?" automatically. Checks catch wrong responses; thresholds encode
+          the SLA.
+      - type: callout
+        tone: tip
+        text: 'Every k6 test in CI: checks on each response and thresholds for error rate, p95 latency and check rate, so
+          the pipeline fails on regressions.'
+        title: When a tester uses this
+    analogy:
+      blocks:
+      - type: paragraph
+        text: Checks are the quality inspector stamping each item; thresholds are the factory's rule "if more than 1% fail
+          inspection, stop the line".
+    simple_explanation:
+      blocks:
+      - type: table
+        headers:
+        - Concept
+        - Example
+        rows:
+        - - Check
+          - '`check(res, { ''status 200'': (r) => r.status === 200 })`'
+        - - Threshold on built-in metric
+          - '`http_req_duration: [''p(95)<300'']`'
+        - - Error-rate threshold
+          - '`http_req_failed: [''rate<0.01'']`'
+        - - Threshold on checks
+          - '`checks: [''rate>0.99'']`'
+        - - Threshold on a tag
+          - '`''http_req_duration{name:GET /books/:id}'': [''p(99)<500'']`'
+        - - Abort early
+          - '`{ threshold: ''rate==1'', abortOnFail: true, delayAbortEval: ''2s'' }`'
+    practical_implementation:
+      blocks:
+      - type: paragraph
+        text: Examples run k6 from the official image against the practice books API (`ddo-api:3480` on the Docker network
+          `ddo-perf`; `localhost:3480` when run directly). `BASE_URL` is passed as an environment variable so the scripts
+          work in both places.
+      - type: code
+        language: text
+        caption: users.csv
+        code: |
+          username,password,role
+          alice,alice-pass,user
+          bob,bob-pass,user
+          admin,admin-pass,admin
+      - type: heading
+        text: Worked example — one journey, six thresholds
+      - type: code
+        language: javascript
+        caption: journey.js
+        code: |
+          // journey.js — data from CSV, login in setup, correlation, groups, checks, custom metrics, thresholds
+          import http from 'k6/http';
+          import { check, group, sleep, fail } from 'k6';
+          import { SharedArray } from 'k6/data';
+          import exec from 'k6/execution';
+          import { Counter, Trend, Rate } from 'k6/metrics';
+
+          const BASE = __ENV.BASE_URL || 'http://localhost:3480';
+          const JSON_HEADERS = { 'Content-Type': 'application/json' };
+
+          // Read the CSV once in the init stage; SharedArray keeps one copy for all VUs
+          const users = new SharedArray('users', () => {
+            const [header, ...lines] = open('./users.csv').trim().split(/\r?\n/);
+            const keys = header.split(',');
+            return lines.map((line) => Object.fromEntries(line.split(',').map((v, i) => [keys[i], v])));
+          });
+
+          const booksCreated = new Counter('books_created');
+          const createTime = new Trend('create_book_duration', true);
+          const searchHit = new Rate('search_hit');
+
+          export const options = {
+            scenarios: {
+              browse: { executor: 'constant-vus', vus: 3, duration: '5s', exec: 'browse', tags: { journey: 'browse' } },
+              admin:  { executor: 'per-vu-iterations', vus: 1, iterations: 3, exec: 'createAndDelete', startTime: '1s',
+                        tags: { journey: 'admin' } },
+            },
+            thresholds: {
+              http_req_failed: ['rate<0.01'],
+              'http_req_duration{journey:browse}': ['p(95)<300'],
+              'http_req_duration{name:GET /books/:id}': ['p(99)<500'],
+              checks: [{ threshold: 'rate==1', abortOnFail: true, delayAbortEval: '2s' }],
+              books_created: ['count==3'],
+              search_hit: ['rate>0.9'],
+            },
+          };
+
+          // setup runs once; whatever it returns is passed to every VU
+          export function setup() {
+            const admin = users.find((u) => u.role === 'admin');
+            const res = http.post(`${BASE}/auth/login`, JSON.stringify({ username: admin.username, password: admin.password }),
+              { headers: JSON_HEADERS });
+            if (res.status !== 200) fail(`admin login failed: ${res.status}`);
+            return { adminToken: res.json('token') };
+          }
+
+          export function browse() {
+            // each VU picks "its" user from the CSV
+            const user = users[(exec.vu.idInTest - 1) % users.length];
+
+            group('login', () => {
+              const res = http.post(`${BASE}/auth/login`, JSON.stringify({ username: user.username, password: user.password }),
+                { headers: JSON_HEADERS, tags: { name: 'POST /auth/login' } });
+              check(res, { 'login 200': (r) => r.status === 200, 'has token': (r) => r.json('token') !== undefined });
+            });
+
+            group('browse', () => {
+              const list = http.get(`${BASE}/books?limit=5`, { tags: { name: 'GET /books' } });
+              const ids = list.json('items.#.id');                      // correlation: take ids from the response
+              const id = ids[Math.floor(Math.random() * ids.length)];
+              const one = http.get(`${BASE}/books/${id}`, { tags: { name: 'GET /books/:id' } });   // one name for all ids
+              check(one, { 'book 200': (r) => r.status === 200, 'same id': (r) => r.json('id') === id });
+
+              const search = http.get(`${BASE}/books?author=Fowler`, { tags: { name: 'GET /books?author' } });
+              searchHit.add(search.json('total') > 0);
+            });
+
+            group('parallel requests', () => {
+              const responses = http.batch([
+                ['GET', `${BASE}/health`, null, { tags: { name: 'GET /health' } }],
+                ['GET', `${BASE}/books/1`, null, { tags: { name: 'GET /books/:id' } }],
+              ]);
+              check(responses[0], { 'health 200': (r) => r.status === 200 });
+            });
+
+            // a 404 that the test expects: do not count it as a failed request
+            const missing = http.get(`${BASE}/books/99999`, {
+              tags: { name: 'GET /books/:id (missing)' },
+              responseCallback: http.expectedStatuses(404),
+            });
+            check(missing, { 'missing book is 404': (r) => r.status === 404 });
+            sleep(0.5);
+          }
+
+          export function createAndDelete(data) {
+            const auth = { headers: { ...JSON_HEADERS, Authorization: `Bearer ${data.adminToken}` } };
+            const res = http.post(`${BASE}/books`,
+              JSON.stringify({ title: `k6 book ${exec.scenario.iterationInTest}`, author: 'k6', year: 2026 }),
+              { ...auth, tags: { name: 'POST /books' } });
+            createTime.add(res.timings.duration);
+            if (check(res, { 'created 201': (r) => r.status === 201 })) {
+              booksCreated.add(1);
+              const del = http.del(`${BASE}/books/${res.json('id')}`, null, { ...auth, tags: { name: 'DELETE /books/:id' } });
+              check(del, { 'deleted 204': (r) => r.status === 204 });
+            }
+          }
+
+          // teardown runs once at the end with the same data
+          export function teardown(data) {
+            const res = http.get(`${BASE}/books`);
+            console.log(`books after the test: ${res.json('total')}`);
+          }
+
+          // replace the end-of-test summary: write JSON and a short text file
+          export function handleSummary(data) {
+            const m = data.metrics;
+            const line = `checks=${(m.checks.values.rate * 100).toFixed(1)}% p95=${m.http_req_duration.values['p(95)'].toFixed(1)}ms ` +
+              `created=${m.books_created.values.count}\n`;
+            return { stdout: line, 'results/summary.json': JSON.stringify(data, null, 2), 'results/summary.txt': line };
+          }
+      - type: code
+        language: bash
+        caption: Run with Docker
+        code: |
+          docker run --rm --network ddo-perf -v "$PWD:/scripts" -w /scripts \
+            -e BASE_URL=http://ddo-api:3480 grafana/k6:2.4.0 run journey.js
+      - type: table
+        headers:
+        - Check / metric
+        - Result
+        rows:
+        - - login 200 / has token
+          - 30 / 30 passed
+        - - book 200 / same id
+          - 30 / 30 passed
+        - - health 200
+          - 30 passed
+        - - missing book is 404
+          - 30 passed
+        - - created 201 / deleted 204
+          - 3 / 3 passed
+        - - checks
+          - rate 1 (186 passes, 0 fails) — threshold `rate==1` ok
+        - - http_reqs
+          - 218; http_req_failed 0% (the expected 404s do not count)
+        - - http_req_duration
+          - avg 1.19 ms, p(95) 2.94 ms
+        - - books_created
+          - 3 — threshold `count==3` ok
+        - - search_hit
+          - rate 1 — threshold `rate>0.9` ok
+        - - teardown log
+          - '`books after the test: 3`'
+        - - stdout from handleSummary
+          - '`checks=100.0% p95=2.9ms created=3`'
+        caption: journey.js results (from results/summary.json)
+      - type: paragraph
+        text: 'Things to notice:'
+      - type: list
+        items:
+        - 'The checks threshold uses `abortOnFail` with `delayAbortEval: ''2s''`: if any check fails after the first 2 s,
+          the test stops immediately instead of hammering a broken system for minutes.'
+        - '`http.expectedStatuses(404)` on the missing-book request tells k6 a 404 is expected, so it does not count in `http_req_failed`
+          — and the check verifies it is 404.'
+        - '`''http_req_duration{journey:browse}''` uses the scenario tag `journey`; `''{name:GET /books/:id}''` uses the request
+          name tag. Each creates a sub-metric shown in the summary.'
+        - '`books_created` and `search_hit` are custom metrics with their own thresholds.'
+      - type: heading
+        text: Exit codes
+      - type: table
+        headers:
+        - Outcome
+        - Exit code
+        rows:
+        - - All thresholds passed
+          - '0'
+        - - A threshold failed
+          - '99'
+        - - Aborted by abortOnFail
+          - '99'
+        - - Script error
+          - non-zero (e.g. 107)
+    common_mistakes:
+      blocks:
+      - type: list
+        items:
+        - 'Using checks only: the test exits 0 even when 30% of checks fail. Add `checks: [''rate>0.99'']`.'
+        - Thresholds on averages instead of percentiles.
+        - Counting expected 4xx (negative tests) as failures in http_req_failed.
+        - 'A threshold on a tag that is never set: k6 creates an empty sub-metric that trivially passes or never evaluates
+          — check the summary shows data for it.'
+        - abortOnFail without delayAbortEval, aborting on the first warm-up blip.
+    exercises_beginner:
+      blocks:
+      - type: exercise
+        prompt: Fail the test if more than 1% of requests fail or p95 > 400 ms.
+        solution: '`thresholds: { http_req_failed: [''rate<0.01''], http_req_duration: [''p(95)<400''] }`.'
+      - type: exercise
+        prompt: Check that a JSON response contains `total` greater than 0.
+        solution: '`check(res, { ''has books'': (r) => r.json(''total'') > 0 })`.'
+    interview_questions:
+      blocks:
+      - type: qa
+        items:
+        - q: Check vs threshold?
+          a: A check validates one response and records pass/fail without stopping; a threshold evaluates a metric over the
+            test and decides the exit code.
+        - q: How do you make a k6 test fail a CI build?
+          a: Define thresholds; k6 exits non-zero (99) when any fails, which fails the CI step.
+        - q: How do you handle expected error responses?
+          a: 'Use `responseCallback: http.expectedStatuses(...)` on the request (or globally with `http.setResponseCallback`)
+            so they are not counted as failed, and assert them with checks.'
+    topic_assessment:
+      blocks:
+      - type: qa
+        items:
+        - q: Do failed checks stop the test?
+          a: No — unless a threshold on `checks` with abortOnFail fails.
+        - q: Threshold for 99th percentile of one endpoint?
+          a: '`''http_req_duration{name:GET /books/:id}'': [''p(99)<500'']` with the request tagged by name.'
+        - q: Exit code for a failed threshold?
+          a: '99.'
+  intermediate:
+    internals:
+      blocks:
+      - type: paragraph
+        text: 'Thresholds are evaluated periodically during the run and at the end. Sub-metrics (`metric{tag:value}`) are
+          created only for tags referenced in thresholds. `http_req_failed` is a Rate built from the response callback: by
+          default statuses 200–399 are expected.'
+      - type: paragraph
+        text: Checks are a Rate metric named `checks`, tagged with `check` name, group and scenario, so you can threshold
+          `checks{scenario:ui}` as in the browser lesson.
+    practical_implementation:
+      blocks:
+      - type: heading
+        text: Threshold expressions
+      - type: table
+        headers:
+        - Metric type
+        - Aggregations
+        rows:
+        - - Trend
+          - avg, min, max, med, p(N)
+        - - Rate
+          - rate
+        - - Counter
+          - count, rate
+        - - Gauge
+          - value
+      - type: code
+        language: javascript
+        caption: Several conditions on one metric (not run)
+        code: |
+          thresholds: {
+            http_req_duration: ['p(90)<200', 'p(95)<300', 'max<2000'],
+            'http_req_duration{group:::checkout}': ['p(95)<800'],
+          }
+      - type: paragraph
+        text: Group tags use `::` paths (`group:::checkout` for a top-level group named checkout).
+    scenarios:
+      blocks:
+      - type: steps
+        items:
+        - title: CI green, but dashboard shows 5% errors
+          text: No threshold on http_req_failed or checks. Add them.
+        - title: Negative-test 404s make error rate 20%
+          text: Use expectedStatuses for those requests.
+        - title: Test aborted after 1 s
+          text: abortOnFail fired during warm-up; add delayAbortEval.
+    common_mistakes:
+      blocks:
+      - type: list
+        items:
+        - Tagging dynamic URLs without a `name` tag, creating thousands of sub-metric series.
+        - Thresholds that are always true (e.g. p(95)<60000) giving false confidence.
+    exercises_intermediate:
+      blocks:
+      - type: exercise
+        prompt: Add a threshold that only the admin scenario's requests are below 200 ms at p95.
+        solution: 'Tag the scenario (`tags: { journey: ''admin'' }`) and add `''http_req_duration{journey:admin}'': [''p(95)<200'']`.'
+    interview_questions:
+      blocks:
+      - type: qa
+        items:
+        - q: Why percentiles and not averages for SLAs?
+          a: Averages hide tail latency; p95/p99 describe what most users actually experience, including slow outliers.
+        - q: How do you stop a test early when the system is clearly broken?
+          a: Threshold with abortOnFail (and delayAbortEval for warm-up) on error rate or checks.

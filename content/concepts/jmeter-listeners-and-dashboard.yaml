@@ -1,0 +1,284 @@
+slug: jmeter-listeners-and-dashboard
+title: 'JMeter: Listeners, Results Files and the HTML Dashboard'
+summary: 'Collect results the right way: which listeners to use while debugging and which to avoid under load, what a JTL
+  file contains, generating the HTML dashboard from the command line, reading its percentiles and errors, and failing a CI
+  build on the results.'
+baseDifficulty: intermediate
+estMinutes: 35
+technologies:
+- performance-testing
+- java
+techVersionNote: JMeter 5.6.3 (Java 21, eclipse-temurin:21-jre) in Docker 29.10.1, non-GUI mode against the practice API;
+  plans run on 2026-12-07.
+provenance:
+  authorKind: ai
+  model: claude-opus-5-5
+  promptVersion: deep-devops-1
+prerequisites:
+- slug: load-testing-with-jmeter
+  strength: recommended
+- slug: jmeter-assertions
+  strength: recommended
+objectives:
+  beginner:
+  - Write results to a JTL file.
+  - Generate and read the HTML dashboard.
+  intermediate:
+  - Configure saved fields.
+  - Gate CI on statistics.json.
+references:
+- url: https://jmeter.apache.org/usermanual/generating-dashboard.html
+  title: Generating Report Dashboard
+  publisher: Apache JMeter
+  isOfficial: true
+- url: https://jmeter.apache.org/usermanual/listeners.html
+  title: Introduction to listeners
+  publisher: Apache JMeter
+  isOfficial: true
+- url: https://jmeter.apache.org/usermanual/get-started.html#non_gui
+  title: CLI mode
+  publisher: Apache JMeter
+  isOfficial: true
+levels:
+  beginner:
+    what_is:
+      blocks:
+      - type: paragraph
+        text: '**Listeners** receive sample results: they show them (View Results Tree, Summary Report, Aggregate Report)
+          or save them. In non-GUI runs, `-l results.jtl` saves every sample to a CSV (or XML) file and `-e -o report` builds
+          the **HTML dashboard** from it.'
+    why_exists:
+      blocks:
+      - type: paragraph
+        text: The numbers you report — percentiles, throughput, errors over time — come from results files, not from what
+          you saw in the GUI.
+      - type: callout
+        tone: tip
+        text: Debugging a plan with View Results Tree for 1 user; then running load in CLI mode and sharing the dashboard
+          folder as a CI artifact.
+        title: When a tester uses this
+    analogy:
+      blocks:
+      - type: paragraph
+        text: The JTL is the raw till roll of every sale; the dashboard is the monthly report built from it.
+    simple_explanation:
+      blocks:
+      - type: table
+        headers:
+        - Listener / output
+        - Use
+        - Under load?
+        rows:
+        - - View Results Tree
+          - See requests and responses, test extractors
+          - No — memory heavy
+        - - Summary / Aggregate Report
+          - Quick tables while building
+          - Avoid in GUI
+        - - Simple Data Writer / `-l file.jtl`
+          - Save raw samples
+          - 'Yes'
+        - - Backend Listener
+          - Stream to InfluxDB/Graphite for live Grafana
+          - Yes (not run here)
+        - - '`-e -o dir`'
+          - HTML dashboard after the run
+          - 'Yes'
+        - - '`-g file.jtl -o dir`'
+          - Dashboard from an existing JTL
+          - After the run
+    practical_implementation:
+      blocks:
+      - type: paragraph
+        text: All examples use one test plan, `books-journey.jmx`, against the practice books API from the API testing lessons
+          (running in a container named `ddo-api` on port 3480, on a Docker network `ddo-perf`). JMeter itself runs from a
+          small image so every reader gets the same version.
+      - type: heading
+        text: Worked example 1 — run and produce the dashboard
+      - type: code
+        language: bash
+        caption: Run the plan in non-GUI mode, write results and the HTML dashboard
+        code: |
+          docker build -t ddo-jmeter:5.6.3 .
+          docker run --rm --network ddo-perf -v "$PWD:/work" ddo-jmeter:5.6.3 \
+            -n -t books-journey.jmx -Jhost=ddo-api -Jport=3480 -Jusers=3 -Jloops=4 \
+            -l results.jtl -e -o report
+      - type: code
+        language: text
+        caption: Last summariser line of the run
+        code: |
+          summary =     91 in 00:00:04 =   21.6/s Avg:     3 Min:     1 Max:   105 Err:     0 (0.00%)
+      - type: code
+        language: text
+        caption: results.jtl (first rows)
+        code: |
+          timeStamp,elapsed,label,responseCode,responseMessage,threadName,dataType,success,failureMessage,bytes,sentBytes,grpThreads,allThreads,URL,Latency,IdleTime,Connect
+          1796648452536,105,POST /reset,204,No Content,setUp: reset data 1-1,,true,,83,195,1,1,http://ddo-api:3480/reset,0,0,84
+          1796648452729,18,POST /auth/login,200,OK,Users 1-1,text,true,,388,241,1,1,http://ddo-api:3480/auth/login,17,0,2
+      - type: table
+        headers:
+        - Column
+        - Meaning
+        rows:
+        - - timeStamp
+          - Start time (epoch ms)
+        - - elapsed
+          - Full response time ms
+        - - label
+          - Sampler name
+        - - responseCode / success / failureMessage
+          - Outcome
+        - - bytes / sentBytes
+          - Sizes
+        - - grpThreads / allThreads
+          - Active threads at the time
+        - - Latency / Connect / IdleTime
+          - Time to first byte / connect / idle (timers)
+      - type: heading
+        text: Worked example 2 — read the dashboard
+      - type: paragraph
+        text: '`report/index.html` opens in a browser: APDEX, Requests Summary, Statistics (per label: samples, errors, average,
+          min, max, median, 90th, 95th, 99th percentile, throughput, KB/s), Errors and Top 5 errors, and Charts (response
+          times over time, throughput, percentiles, active threads).'
+      - type: code
+        language: text
+        caption: report/statistics.json — Total (from our run)
+        code: |
+          sampleCount 91, errorCount 0, meanResTime 3.53 ms,
+          pct1ResTime (90th) 3.0 ms, pct2ResTime (95th) 4.0 ms, pct3ResTime (99th) 105.0 ms, throughput 23.2/s
+      - type: paragraph
+        text: The 99th percentile is 105 ms because the very first request (`POST /reset`, 105 ms) was slow — JVM and connection
+          warm-up. With 91 samples one outlier owns the 99th percentile; short runs give unstable high percentiles.
+      - type: heading
+        text: Worked example 3 — gate CI on the results
+      - type: code
+        language: python
+        caption: check_sla.py (the JSON layout is from our run; the script itself was not run)
+        code: |
+          import json, sys
+          stats = json.load(open("report/statistics.json"))
+          total = stats["Total"]
+          problems = []
+          if total["errorCount"] > 0:
+              problems.append(f"errors: {total['errorCount']}")
+          if total["pct2ResTime"] > 300:          # 95th percentile in ms
+              problems.append(f"p95 {total['pct2ResTime']} ms > 300 ms")
+          print("\n".join(problems) or "SLA ok")
+          sys.exit(1 if problems else 0)
+      - type: callout
+        tone: tip
+        text: Build and debug plans in the GUI, but run load in non-GUI (`-n`) mode. The GUI with listeners attached uses
+          a lot of memory and CPU and distorts the numbers.
+        title: GUI for building, CLI for running
+    common_mistakes:
+      blocks:
+      - type: list
+        items:
+        - 'View Results Tree enabled during load: memory fills and the load generator becomes the bottleneck.'
+        - Reporting averages only; users feel percentiles.
+        - 'Reusing an output folder: `-o` requires an empty or non-existent directory.'
+        - Comparing runs of different durations or warm-up — short runs have noisy 99th percentiles.
+        - 'Appending to an old JTL: JMeter appends to an existing file, mixing runs. Delete it or use a new name.'
+    exercises_beginner:
+      blocks:
+      - type: exercise
+        prompt: You have results.jtl from last night. Build the dashboard without rerunning.
+        solution: '`jmeter -g results.jtl -o report-night` (directory must not exist or be empty).'
+      - type: exercise
+        prompt: Which statistic do you quote for "most users get a response within X"?
+        solution: 'A percentile: e.g. 95th percentile, not the average.'
+    interview_questions:
+      blocks:
+      - type: qa
+        items:
+        - q: Which listeners do you use during a load test?
+          a: None in the GUI. Run non-GUI with `-l` to write a JTL (and optionally a Backend Listener for live dashboards),
+            then generate the HTML report.
+        - q: What is APDEX?
+          a: 'Application Performance Index: (satisfied + tolerating/2) / total, with thresholds T (satisfied) and F (frustrated)
+            configurable in user.properties; gives a 0–1 score per label.'
+        - q: 90th percentile meaning?
+          a: 90% of samples were at or below this time.
+    topic_assessment:
+      blocks:
+      - type: qa
+        items:
+        - q: Command to run a plan and build the dashboard?
+          a: '`jmeter -n -t plan.jmx -l results.jtl -e -o report`.'
+        - q: Why was our 99th percentile 105 ms with average 3.5 ms?
+          a: One slow warm-up request among only 91 samples.
+        - q: Where do assertion messages appear in the JTL?
+          a: The failureMessage column.
+  intermediate:
+    internals:
+      blocks:
+      - type: paragraph
+        text: Results are written by the SampleSaveConfiguration settings in `jmeter.properties`/`user.properties` (`jmeter.save.saveservice.*`).
+          CSV is the default and the dashboard needs it. The report generator reads the CSV, applies filters (`jmeter.reportgenerator.sample_filter`),
+          and computes statistics with configurable percentiles and granularity.
+      - type: table
+        headers:
+        - Property
+        - Effect
+        rows:
+        - - '`jmeter.reportgenerator.overall_granularity`'
+          - Chart bucket size ms (default 60000)
+        - - '`aggregate_rpt_pct1/2/3`'
+          - Which percentiles (90/95/99)
+        - - '`jmeter.reportgenerator.apdex_satisfied_threshold`'
+          - APDEX T
+        - - '`jmeter.save.saveservice.response_data.on_error`'
+          - Save bodies of failed samples (XML only)
+        - - '`jmeter.reportgenerator.exporter.html.series_filter`'
+          - Which labels to chart
+    practical_implementation:
+      blocks:
+      - type: heading
+        text: Useful report properties (not run)
+      - type: code
+        language: properties
+        caption: user.properties
+        code: |
+          jmeter.reportgenerator.overall_granularity=1000
+          jmeter.reportgenerator.apdex_satisfied_threshold=300
+          jmeter.reportgenerator.apdex_tolerated_threshold=1200
+          aggregate_rpt_pct1=50
+          aggregate_rpt_pct2=95
+          aggregate_rpt_pct3=99
+      - type: heading
+        text: Live dashboards (not run)
+      - type: paragraph
+        text: A Backend Listener with the InfluxDB implementation sends aggregated metrics every few seconds to InfluxDB;
+          a Grafana dashboard shows them live. This was not set up for this lesson — the dashboard from the JTL is enough
+          to start.
+    scenarios:
+      blocks:
+      - type: steps
+        items:
+        - title: Charts have one point
+          text: Granularity 60 s on a 15 s test. Set `overall_granularity=1000` for short runs.
+        - title: Report shows label-0, label-1 rows
+          text: Sub-results from redirects or embedded resources. Filter them or disable sub-result saving.
+        - title: 'Dashboard generation fails: folder not empty'
+          text: Use a fresh `-o` folder per run (e.g. include the build number).
+    common_mistakes:
+      blocks:
+      - type: list
+        items:
+        - Saving response bodies for all samples in a long test — gigabytes of JTL.
+        - Comparing p95 between runs with different labels or plan changes.
+    exercises_intermediate:
+      blocks:
+      - type: exercise
+        prompt: Make CI fail when any label's p95 exceeds 500 ms.
+        solution: Loop over every key except `Total` in statistics.json and check `pct2ResTime` (95th with default settings);
+          exit non-zero on violations.
+    interview_questions:
+      blocks:
+      - type: qa
+        items:
+        - q: How do you compare two load-test runs fairly?
+          a: Same plan, data, duration, environment and warm-up; compare percentiles and error rates per label, plus resource
+            metrics; repeat runs to see natural variance.
+        - q: JTL CSV vs XML?
+          a: CSV is compact and required for the dashboard; XML can store response bodies for debugging but is large.

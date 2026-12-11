@@ -1,0 +1,965 @@
+slug: sql-coding-classic-interview-programs
+title: 'SQL Coding Programs: Classic Interview Questions'
+summary: The SQL questions interviewers ask again and again, as complete runnable programs — Nth highest salary (five ways), duplicates and deleting duplicates, employees earning more than their manager, department top earners, consecutive days and logins, gaps and islands, missing numbers, swapping values, cumulative sums, retention, median, friends and followers, seat swaps and more — each with its own setup, the real result table and MySQL/PostgreSQL notes.
+baseDifficulty: intermediate
+estMinutes: 46
+technologies:
+- sql
+techVersionNote: Queries run on SQLite 3.45; notes cover MySQL 8 and PostgreSQL 16+. Written content-first; answers not yet audited.
+provenance:
+  authorKind: ai
+  model: claude-opus-5-5
+  promptVersion: iq-1
+prerequisites:
+- slug: sql-advanced-for-testers
+  strength: recommended
+objectives:
+  beginner:
+  - Answer the fresher-level questions on this topic clearly, with a small example.
+  intermediate:
+  - Answer 2–5-year-experience questions, including output and coding questions.
+  advanced:
+  - 'Handle senior and scenario questions: trade-offs, internals and design.'
+references:
+- url: https://www.sqlite.org/lang.html
+  title: SQL As Understood By SQLite
+  publisher: SQLite
+  isOfficial: true
+- url: https://www.sqlite.org/windowfunctions.html
+  title: Window Functions (SQLite)
+  publisher: SQLite
+  isOfficial: true
+- url: https://www.postgresql.org/docs/current/sql.html
+  title: The SQL Language (PostgreSQL documentation)
+  publisher: PostgreSQL Global Development Group
+  isOfficial: true
+- url: https://dev.mysql.com/doc/refman/8.4/en/sql-statements.html
+  title: 'MySQL 8.4 Reference Manual: SQL Statements'
+  publisher: Oracle
+  isOfficial: true
+levels:
+  beginner:
+    simple_explanation:
+      blocks:
+      - type: heading
+        text: How to use this bank
+      - type: list
+        items:
+        - ★ marks the most-asked queries.
+        - Ask about ties and NULLs before you write the query — interviewers reward the question.
+        - 'Know at least two answers for Nth highest salary: a subquery/LIMIT one and a DENSE_RANK one.'
+        - Talk through the edge case where the answer does not exist (return NULL, not an empty set, if asked).
+    interview_questions:
+      blocks:
+      - type: heading
+        text: Nth highest salary
+      - type: qa
+        items:
+        - q: '★ Query: Second highest salary (MAX with subquery)'
+          a: |
+            The maximum salary below the overall maximum.
+            ```sql
+            CREATE TABLE employees (id INTEGER PRIMARY KEY, name TEXT, salary INTEGER);
+            INSERT INTO employees VALUES (1,'Asha',70000),(2,'Ravi',90000),(3,'Meera',80000),(4,'Lina',90000),(5,'Om',60000);
+            SELECT MAX(salary) AS second_highest FROM employees WHERE salary < (SELECT MAX(salary) FROM employees);
+            ```
+            Output:
+            ```text
+            second_highest
+            --------------
+            80000
+            (1 row)
+            ```
+            Handles the tie at 90000 correctly and returns NULL if there is no second value. Same in MySQL/PostgreSQL.
+        - q: '★ Query: Second highest salary (LIMIT/OFFSET with DISTINCT)'
+          a: |
+            Sort distinct salaries descending and skip one.
+            ```sql
+            CREATE TABLE employees (id INTEGER PRIMARY KEY, name TEXT, salary INTEGER);
+            INSERT INTO employees VALUES (1,'Asha',70000),(2,'Ravi',90000),(3,'Meera',80000),(4,'Lina',90000),(5,'Om',60000);
+            SELECT DISTINCT salary FROM employees ORDER BY salary DESC LIMIT 1 OFFSET 1;
+            ```
+            Output:
+            ```text
+            salary
+            ------
+            80000
+            (1 row)
+            ```
+            Without DISTINCT you would get 90000 again. Wrap in `SELECT (… ) AS second_highest` to return NULL instead of no row. MySQL: `LIMIT 1, 1`.
+        - q: '★ Query: Nth highest salary with DENSE_RANK'
+          a: |
+            DENSE_RANK gives tied salaries the same rank with no gaps — ideal for "Nth highest".
+            ```sql
+            CREATE TABLE employees (id INTEGER PRIMARY KEY, name TEXT, salary INTEGER);
+            INSERT INTO employees VALUES (1,'Asha',70000),(2,'Ravi',90000),(3,'Meera',80000),(4,'Lina',90000),(5,'Om',60000),(6,'Raj',80000);
+            -- N = 3
+            SELECT DISTINCT salary FROM (SELECT salary, DENSE_RANK() OVER (ORDER BY salary DESC) AS dr FROM employees) WHERE dr = 3;
+            ```
+            Output:
+            ```text
+            salary
+            ------
+            70000
+            (1 row)
+            ```
+            Using RANK would skip ranks after ties (90000 → 1, 80000 → 3) and give the wrong answer.
+        - q: '★ Query: Nth highest salary with a correlated subquery'
+          a: |
+            The Nth highest has exactly N-1 distinct salaries above it.
+            ```sql
+            CREATE TABLE employees (id INTEGER PRIMARY KEY, name TEXT, salary INTEGER);
+            INSERT INTO employees VALUES (1,'Asha',70000),(2,'Ravi',90000),(3,'Meera',80000),(4,'Lina',90000),(5,'Om',60000);
+            -- N = 3
+            SELECT DISTINCT salary FROM employees e1
+            WHERE 3 - 1 = (SELECT COUNT(DISTINCT salary) FROM employees e2 WHERE e2.salary > e1.salary);
+            ```
+            Output:
+            ```text
+            salary
+            ------
+            70000
+            (1 row)
+            ```
+            Works on any database, even without window functions or LIMIT; O(n²).
+        - q: 'Query: Nth highest salary per department'
+          a: |
+            DENSE_RANK partitioned by department.
+            ```sql
+            CREATE TABLE employees (id INTEGER PRIMARY KEY, name TEXT, dept TEXT, salary INTEGER);
+            INSERT INTO employees VALUES (1,'Asha','QA',60000),(2,'Meera','QA',65000),(3,'Om','QA',55000),(4,'Ravi','Dev',90000),(5,'Lina','Dev',80000),(6,'Raj','Dev',90000),(7,'Tom','Ops',40000);
+            SELECT dept, name, salary FROM (
+              SELECT dept, name, salary, DENSE_RANK() OVER (PARTITION BY dept ORDER BY salary DESC) AS dr FROM employees
+            ) WHERE dr = 2 ORDER BY dept;
+            ```
+            Output:
+            ```text
+            dept | name | salary
+            -----+------+-------
+            Dev  | Lina | 80000
+            QA   | Asha | 60000
+            (2 rows)
+            ```
+            Ops has only one salary, so it does not appear.
+        - q: 'Query: Nth highest that returns NULL when it does not exist'
+          a: |
+            Wrap in a scalar subquery so the query always returns one row.
+            ```sql
+            CREATE TABLE employees (id INTEGER PRIMARY KEY, salary INTEGER);
+            INSERT INTO employees VALUES (1,100),(2,100);
+            SELECT (SELECT DISTINCT salary FROM employees ORDER BY salary DESC LIMIT 1 OFFSET 1) AS second_highest;
+            ```
+            Output:
+            ```text
+            second_highest
+            --------------
+            NULL
+            (1 row)
+            ```
+            This is the shape LeetCode-style graders expect.
+        - q: 'Query: Top 3 salaries (distinct values)'
+          a: |
+            Distinct salaries, highest first.
+            ```sql
+            CREATE TABLE employees (id INTEGER PRIMARY KEY, salary INTEGER);
+            INSERT INTO employees VALUES (1,50),(2,90),(3,70),(4,90),(5,80),(6,70);
+            SELECT DISTINCT salary FROM employees ORDER BY salary DESC LIMIT 3;
+            ```
+            Output:
+            ```text
+            salary
+            ------
+            90
+            80
+            70
+            (3 rows)
+            ```
+            SQL Server: `SELECT DISTINCT TOP 3`.
+      - type: heading
+        text: Duplicates
+      - type: qa
+        items:
+        - q: '★ Query: Find duplicate records'
+          a: |
+            Group by the columns that define a duplicate and keep groups with more than one row.
+            ```sql
+            CREATE TABLE customers (id INTEGER PRIMARY KEY, name TEXT, email TEXT);
+            INSERT INTO customers VALUES (1,'Ann','ann@x.com'),(2,'Bob','bob@x.com'),(3,'Ann','ann@x.com'),(4,'Cid','cid@x.com'),(5,'Bob','bob@x.com'),(6,'Ann','ann@x.com');
+            SELECT name, email, COUNT(*) AS copies FROM customers GROUP BY name, email HAVING COUNT(*) > 1 ORDER BY copies DESC;
+            ```
+            Output:
+            ```text
+            name | email     | copies
+            -----+-----------+-------
+            Ann  | ann@x.com | 3
+            Bob  | bob@x.com | 2
+            (2 rows)
+            ```
+            Same everywhere.
+        - q: '★ Query: Show all rows that are duplicates (with their ids)'
+          a: |
+            Use COUNT(*) OVER to keep each duplicate row.
+            ```sql
+            CREATE TABLE customers (id INTEGER PRIMARY KEY, name TEXT, email TEXT);
+            INSERT INTO customers VALUES (1,'Ann','ann@x.com'),(2,'Bob','bob@x.com'),(3,'Ann','ann@x.com'),(4,'Cid','cid@x.com');
+            SELECT id, name, email FROM (SELECT *, COUNT(*) OVER (PARTITION BY email) AS c FROM customers) WHERE c > 1 ORDER BY id;
+            ```
+            Output:
+            ```text
+            id | name | email
+            ---+------+----------
+            1  | Ann  | ann@x.com
+            3  | Ann  | ann@x.com
+            (2 rows)
+            ```
+            Same in MySQL 8 and PostgreSQL.
+        - q: '★ Query: Delete duplicates keeping the lowest id'
+          a: |
+            Delete every row whose id is not the minimum id of its group.
+            ```sql
+            CREATE TABLE customers (id INTEGER PRIMARY KEY, name TEXT, email TEXT);
+            INSERT INTO customers VALUES (1,'Ann','ann@x.com'),(2,'Bob','bob@x.com'),(3,'Ann','ann@x.com'),(4,'Cid','cid@x.com'),(5,'Bob','bob@x.com'),(6,'Ann','ann@x.com');
+            DELETE FROM customers WHERE id NOT IN (SELECT MIN(id) FROM customers GROUP BY email);
+            SELECT * FROM customers ORDER BY id;
+            ```
+            Output:
+            ```text
+            id | name | email
+            ---+------+----------
+            1  | Ann  | ann@x.com
+            2  | Bob  | bob@x.com
+            4  | Cid  | cid@x.com
+            (3 rows)
+            ```
+            MySQL error 1093 (cannot select from the table being deleted) — wrap: `NOT IN (SELECT id FROM (SELECT MIN(id) AS id … GROUP BY email) t)`. PostgreSQL works as written.
+        - q: '★ Query: Delete duplicates with ROW_NUMBER'
+          a: |
+            Number the rows in each duplicate group and delete rn > 1.
+            ```sql
+            CREATE TABLE customers (id INTEGER PRIMARY KEY, name TEXT, email TEXT);
+            INSERT INTO customers VALUES (1,'Ann','ann@x.com'),(2,'Bob','bob@x.com'),(3,'Ann','ann@x.com'),(4,'Bob','bob@x.com'),(5,'Ann','ann@x.com');
+            DELETE FROM customers WHERE id IN (
+              SELECT id FROM (SELECT id, ROW_NUMBER() OVER (PARTITION BY email ORDER BY id) AS rn FROM customers) WHERE rn > 1
+            );
+            SELECT * FROM customers ORDER BY id;
+            ```
+            Output:
+            ```text
+            id | name | email
+            ---+------+----------
+            1  | Ann  | ann@x.com
+            2  | Bob  | bob@x.com
+            (2 rows)
+            ```
+            SQL Server lets you `DELETE` from a CTE directly (`WITH d AS (…) DELETE FROM d WHERE rn > 1`); PostgreSQL and MySQL need the id-based form.
+        - q: '★ Query: Delete exact duplicate rows in a table with no key (rowid)'
+          a: |
+            SQLite's hidden rowid identifies physical rows.
+            ```sql
+            CREATE TABLE logs (msg TEXT, level TEXT);
+            INSERT INTO logs VALUES ('boot','INFO'),('boot','INFO'),('disk','WARN'),('boot','INFO'),('disk','WARN');
+            DELETE FROM logs WHERE rowid NOT IN (SELECT MIN(rowid) FROM logs GROUP BY msg, level);
+            SELECT msg, level FROM logs ORDER BY msg;
+            ```
+            Output:
+            ```text
+            msg  | level
+            -----+------
+            boot | INFO
+            disk | WARN
+            (2 rows)
+            ```
+            PostgreSQL uses the hidden `ctid` column; MySQL has no row id — create a new table with `SELECT DISTINCT *`, then swap the tables.
+        - q: 'Query: Deduplicate into a new table'
+          a: |
+            CREATE TABLE AS SELECT DISTINCT is the safest dedupe for small tables.
+            ```sql
+            CREATE TABLE raw (email TEXT, city TEXT);
+            INSERT INTO raw VALUES ('a@x.com','Pune'),('a@x.com','Pune'),('b@x.com','Goa'),('b@x.com','Goa'),('c@x.com','Agra');
+            CREATE TABLE clean AS SELECT DISTINCT email, city FROM raw;
+            SELECT (SELECT COUNT(*) FROM raw) AS raw_rows, (SELECT COUNT(*) FROM clean) AS clean_rows;
+            ```
+            Output:
+            ```text
+            raw_rows | clean_rows
+            ---------+-----------
+            5        | 3
+            (1 row)
+            ```
+            Same in MySQL and PostgreSQL. Constraints and indexes are not copied — add them afterwards.
+      - type: heading
+        text: Employees and managers
+      - type: qa
+        items:
+        - q: '★ Query: Employees who earn more than their manager'
+          a: |
+            Self join employee to manager and compare salaries.
+            ```sql
+            CREATE TABLE employees (id INTEGER PRIMARY KEY, name TEXT, salary INTEGER, manager_id INTEGER);
+            INSERT INTO employees VALUES (1,'Kavya',100000,NULL),(2,'Asha',110000,1),(3,'Ravi',80000,1),(4,'Meera',90000,3),(5,'John',70000,3);
+            SELECT e.name AS employee, e.salary, m.name AS manager, m.salary AS manager_salary
+            FROM employees e JOIN employees m ON m.id = e.manager_id
+            WHERE e.salary > m.salary;
+            ```
+            Output:
+            ```text
+            employee | salary | manager | manager_salary
+            ---------+--------+---------+---------------
+            Asha     | 110000 | Kavya   | 100000
+            Meera    | 90000  | Ravi    | 80000
+            (2 rows)
+            ```
+            Same everywhere — one of the top-5 SQL interview questions.
+        - q: '★ Query: Managers with at least 2 direct reports'
+          a: |
+            Group the employees by manager_id and filter.
+            ```sql
+            CREATE TABLE employees (id INTEGER PRIMARY KEY, name TEXT, manager_id INTEGER);
+            INSERT INTO employees VALUES (1,'Kavya',NULL),(2,'Asha',1),(3,'Ravi',1),(4,'Meera',3),(5,'John',3),(6,'Om',3),(7,'Lina',2);
+            SELECT m.name, COUNT(*) AS reports FROM employees e JOIN employees m ON m.id = e.manager_id
+            GROUP BY m.id, m.name HAVING COUNT(*) >= 2 ORDER BY reports DESC;
+            ```
+            Output:
+            ```text
+            name  | reports
+            ------+--------
+            Ravi  | 3
+            Kavya | 2
+            (2 rows)
+            ```
+            Same everywhere.
+        - q: 'Query: Employees who are not managers'
+          a: |
+            Anti join: no one reports to them.
+            ```sql
+            CREATE TABLE employees (id INTEGER PRIMARY KEY, name TEXT, manager_id INTEGER);
+            INSERT INTO employees VALUES (1,'Kavya',NULL),(2,'Asha',1),(3,'Ravi',1),(4,'Meera',3);
+            SELECT name FROM employees e WHERE NOT EXISTS (SELECT 1 FROM employees r WHERE r.manager_id = e.id) ORDER BY id;
+            ```
+            Output:
+            ```text
+            name
+            -----
+            Asha
+            Meera
+            (2 rows)
+            ```
+            `WHERE id NOT IN (SELECT manager_id FROM employees)` returns nothing because Kavya's manager_id is NULL — the NOT IN trap.
+        - q: 'Query: Employees with the same salary as someone else'
+          a: |
+            Self join on salary with different ids.
+            ```sql
+            CREATE TABLE employees (id INTEGER PRIMARY KEY, name TEXT, salary INTEGER);
+            INSERT INTO employees VALUES (1,'Asha',70000),(2,'Ravi',80000),(3,'Meera',70000),(4,'Lina',90000),(5,'Om',80000);
+            SELECT DISTINCT a.name, a.salary FROM employees a JOIN employees b ON a.salary = b.salary AND a.id <> b.id ORDER BY a.salary, a.name;
+            ```
+            Output:
+            ```text
+            name  | salary
+            ------+-------
+            Asha  | 70000
+            Meera | 70000
+            Om    | 80000
+            Ravi  | 80000
+            (4 rows)
+            ```
+            `WHERE salary IN (SELECT salary FROM employees GROUP BY salary HAVING COUNT(*) > 1)` is another way.
+      - type: heading
+        text: Department questions
+      - type: qa
+        items:
+        - q: '★ Query: Highest salary in each department with the employee name'
+          a: |
+            DENSE_RANK per department; keep rank 1 (ties included).
+            ```sql
+            CREATE TABLE departments (id INTEGER PRIMARY KEY, name TEXT);
+            CREATE TABLE employees (id INTEGER PRIMARY KEY, name TEXT, salary INTEGER, dept_id INTEGER);
+            INSERT INTO departments VALUES (1,'IT'),(2,'Sales');
+            INSERT INTO employees VALUES (1,'Joe',70000,1),(2,'Jim',90000,1),(3,'Henry',80000,2),(4,'Sam',60000,2),(5,'Max',90000,1);
+            SELECT d.name AS department, e.name AS employee, e.salary FROM (
+              SELECT *, DENSE_RANK() OVER (PARTITION BY dept_id ORDER BY salary DESC) AS dr FROM employees
+            ) e JOIN departments d ON d.id = e.dept_id WHERE e.dr = 1 ORDER BY d.name, e.name;
+            ```
+            Output:
+            ```text
+            department | employee | salary
+            -----------+----------+-------
+            IT         | Jim      | 90000
+            IT         | Max      | 90000
+            Sales      | Henry    | 80000
+            (3 rows)
+            ```
+            Same in MySQL 8 / PostgreSQL.
+        - q: '★ Query: Top 3 distinct salaries per department (all employees in them)'
+          a: |
+            DENSE_RANK ≤ 3 per department.
+            ```sql
+            CREATE TABLE employees (id INTEGER PRIMARY KEY, name TEXT, salary INTEGER, dept TEXT);
+            INSERT INTO employees VALUES (1,'Joe',85000,'IT'),(2,'Henry',80000,'Sales'),(3,'Sam',60000,'Sales'),(4,'Max',90000,'IT'),(5,'Janet',69000,'IT'),(6,'Randy',85000,'IT'),(7,'Will',70000,'IT');
+            SELECT dept, name, salary FROM (
+              SELECT *, DENSE_RANK() OVER (PARTITION BY dept ORDER BY salary DESC) AS dr FROM employees
+            ) WHERE dr <= 3 ORDER BY dept, salary DESC, name;
+            ```
+            Output:
+            ```text
+            dept  | name  | salary
+            ------+-------+-------
+            IT    | Max   | 90000
+            IT    | Joe   | 85000
+            IT    | Randy | 85000
+            IT    | Will  | 70000
+            Sales | Henry | 80000
+            Sales | Sam   | 60000
+            (6 rows)
+            ```
+            Joe and Randy share rank 2, so IT returns four people.
+        - q: 'Query: Departments with no employees'
+          a: |
+            LEFT JOIN … IS NULL anti join.
+            ```sql
+            CREATE TABLE departments (id INTEGER PRIMARY KEY, name TEXT);
+            CREATE TABLE employees (id INTEGER PRIMARY KEY, dept_id INTEGER);
+            INSERT INTO departments VALUES (1,'IT'),(2,'Sales'),(3,'Legal');
+            INSERT INTO employees VALUES (1,1),(2,1),(3,2);
+            SELECT d.name FROM departments d LEFT JOIN employees e ON e.dept_id = d.id WHERE e.id IS NULL;
+            ```
+            Output:
+            ```text
+            name
+            -----
+            Legal
+            (1 row)
+            ```
+            Same everywhere.
+        - q: 'Query: Department with the highest average salary'
+          a: |
+            Group, order by the average, take the top.
+            ```sql
+            CREATE TABLE employees (id INTEGER PRIMARY KEY, dept TEXT, salary INTEGER);
+            INSERT INTO employees VALUES (1,'IT',90),(2,'IT',70),(3,'Sales',85),(4,'HR',60),(5,'Sales',87);
+            SELECT dept, AVG(salary) AS avg_salary FROM employees GROUP BY dept ORDER BY avg_salary DESC LIMIT 1;
+            ```
+            Output:
+            ```text
+            dept  | avg_salary
+            ------+-----------
+            Sales | 86.0
+            (1 row)
+            ```
+            Use RANK() if ties are possible.
+  intermediate:
+    interview_questions:
+      blocks:
+      - type: heading
+        text: Consecutive values, gaps and islands
+      - type: qa
+        items:
+        - q: '★ Query: Numbers that appear at least three times consecutively'
+          a: |
+            Compare each row with the next two using LEAD.
+            ```sql
+            CREATE TABLE logs (id INTEGER PRIMARY KEY, num INTEGER);
+            INSERT INTO logs VALUES (1,1),(2,1),(3,1),(4,2),(5,1),(6,2),(7,2),(8,2),(9,2);
+            SELECT DISTINCT num AS consecutive_num FROM (
+              SELECT num, LEAD(num, 1) OVER (ORDER BY id) AS n1, LEAD(num, 2) OVER (ORDER BY id) AS n2 FROM logs
+            ) WHERE num = n1 AND num = n2;
+            ```
+            Output:
+            ```text
+            consecutive_num
+            ---------------
+            1
+            2
+            (2 rows)
+            ```
+            Self-join version: `logs a JOIN logs b ON b.id = a.id+1 JOIN logs c ON c.id = a.id+2` — breaks if ids have gaps.
+        - q: '★ Query: Users who logged in on 3 or more consecutive days (gaps and islands)'
+          a: |
+            Subtract a row number from the date: consecutive dates share the same "group key".
+            ```sql
+            CREATE TABLE logins (user TEXT, login_date TEXT);
+            INSERT INTO logins VALUES ('ann','2026-03-01'),('ann','2026-03-02'),('ann','2026-03-03'),('ann','2026-03-05'),
+            ('bob','2026-03-01'),('bob','2026-03-03'),('bob','2026-03-04'),('cid','2026-03-10'),('cid','2026-03-11'),('cid','2026-03-12'),('cid','2026-03-13');
+            WITH d AS (SELECT DISTINCT user, login_date FROM logins),
+            g AS (SELECT user, login_date, date(login_date, '-' || ROW_NUMBER() OVER (PARTITION BY user ORDER BY login_date) || ' days') AS grp FROM d)
+            SELECT user, MIN(login_date) AS streak_start, MAX(login_date) AS streak_end, COUNT(*) AS days
+            FROM g GROUP BY user, grp HAVING COUNT(*) >= 3 ORDER BY user;
+            ```
+            Output:
+            ```text
+            user | streak_start | streak_end | days
+            -----+--------------+------------+-----
+            ann  | 2026-03-01   | 2026-03-03 | 3
+            cid  | 2026-03-10   | 2026-03-13 | 4
+            (2 rows)
+            ```
+            MySQL: `DATE_SUB(login_date, INTERVAL rn DAY)`; PostgreSQL: `login_date - rn::int`. The DISTINCT handles several logins on one day.
+        - q: '★ Query: Gaps and islands — group consecutive ids into ranges'
+          a: |
+            id − ROW_NUMBER is constant within a run of consecutive ids.
+            ```sql
+            CREATE TABLE seats (id INTEGER);
+            INSERT INTO seats VALUES (1),(2),(3),(5),(6),(9),(10),(11),(12),(15);
+            SELECT MIN(id) AS range_start, MAX(id) AS range_end, COUNT(*) AS len
+            FROM (SELECT id, id - ROW_NUMBER() OVER (ORDER BY id) AS grp FROM seats) GROUP BY grp ORDER BY range_start;
+            ```
+            Output:
+            ```text
+            range_start | range_end | len
+            ------------+-----------+----
+            1           | 3         | 3
+            5           | 6         | 2
+            9           | 12        | 4
+            15          | 15        | 1
+            (4 rows)
+            ```
+            The classic "islands" answer; same in MySQL 8 and PostgreSQL.
+        - q: '★ Query: Find the gaps (missing ranges) in a sequence'
+          a: |
+            Use LEAD to see where the next id jumps by more than 1.
+            ```sql
+            CREATE TABLE invoices (id INTEGER);
+            INSERT INTO invoices VALUES (1),(2),(3),(5),(6),(9),(10),(14);
+            SELECT id + 1 AS gap_start, next_id - 1 AS gap_end FROM (
+              SELECT id, LEAD(id) OVER (ORDER BY id) AS next_id FROM invoices
+            ) WHERE next_id - id > 1;
+            ```
+            Output:
+            ```text
+            gap_start | gap_end
+            ----------+--------
+            4         | 4
+            7         | 8
+            11        | 13
+            (3 rows)
+            ```
+            Very useful in QA for missing invoice numbers or broken sequences.
+        - q: '★ Query: Find missing numbers in a range'
+          a: |
+            Generate the full range with a recursive CTE and anti-join.
+            ```sql
+            CREATE TABLE ids (n INTEGER);
+            INSERT INTO ids VALUES (1),(2),(4),(5),(7),(10);
+            WITH RECURSIVE r(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM r WHERE n < 10)
+            SELECT r.n AS missing FROM r WHERE r.n NOT IN (SELECT n FROM ids);
+            ```
+            Output:
+            ```text
+            missing
+            -------
+            3
+            6
+            8
+            9
+            (4 rows)
+            ```
+            PostgreSQL: `generate_series(1, 10)`.
+        - q: 'Query: Longest winning streak per player'
+          a: |
+            Islands of consecutive wins, then the max length.
+            ```sql
+            CREATE TABLE matches (player TEXT, match_no INTEGER, result TEXT);
+            INSERT INTO matches VALUES ('ann',1,'W'),('ann',2,'W'),('ann',3,'L'),('ann',4,'W'),('ann',5,'W'),('ann',6,'W'),
+            ('bob',1,'L'),('bob',2,'W'),('bob',3,'L'),('bob',4,'W');
+            WITH t AS (
+              SELECT player, match_no, result,
+                     ROW_NUMBER() OVER (PARTITION BY player ORDER BY match_no) - ROW_NUMBER() OVER (PARTITION BY player, result ORDER BY match_no) AS grp
+              FROM matches
+            )
+            SELECT player, MAX(len) AS longest_win_streak FROM (
+              SELECT player, grp, COUNT(*) AS len FROM t WHERE result = 'W' GROUP BY player, grp
+            ) GROUP BY player ORDER BY player;
+            ```
+            Output:
+            ```text
+            player | longest_win_streak
+            -------+-------------------
+            ann    | 3
+            bob    | 1
+            (2 rows)
+            ```
+            The "difference of two row numbers" trick works for islands of any value, not only consecutive integers.
+        - q: 'Query: Status periods (start and end of each run)'
+          a: |
+            Collapse consecutive rows with the same status into one period.
+            ```sql
+            CREATE TABLE server_status (minute INTEGER, status TEXT);
+            INSERT INTO server_status VALUES (1,'UP'),(2,'UP'),(3,'DOWN'),(4,'DOWN'),(5,'DOWN'),(6,'UP'),(7,'UP'),(8,'DOWN');
+            WITH t AS (SELECT minute, status, ROW_NUMBER() OVER (ORDER BY minute) - ROW_NUMBER() OVER (PARTITION BY status ORDER BY minute) AS grp FROM server_status)
+            SELECT status, MIN(minute) AS from_min, MAX(minute) AS to_min, COUNT(*) AS minutes FROM t GROUP BY status, grp ORDER BY from_min;
+            ```
+            Output:
+            ```text
+            status | from_min | to_min | minutes
+            -------+----------+--------+--------
+            UP     | 1        | 2      | 2
+            DOWN   | 3        | 5      | 3
+            UP     | 6        | 7      | 2
+            DOWN   | 8        | 8      | 1
+            (4 rows)
+            ```
+            Great for uptime/downtime reports.
+        - q: 'Query: Days with temperature higher than the previous day'
+          a: |
+            Compare each day with yesterday (by date, not by row).
+            ```sql
+            CREATE TABLE weather (id INTEGER, record_date TEXT, temperature INTEGER);
+            INSERT INTO weather VALUES (1,'2026-01-01',10),(2,'2026-01-02',25),(3,'2026-01-03',20),(4,'2026-01-05',30),(5,'2026-01-06',35);
+            SELECT w.id, w.record_date FROM weather w JOIN weather y ON y.record_date = date(w.record_date, '-1 day')
+            WHERE w.temperature > y.temperature ORDER BY w.id;
+            ```
+            Output:
+            ```text
+            id | record_date
+            ---+------------
+            2  | 2026-01-02
+            5  | 2026-01-06
+            (2 rows)
+            ```
+            Jan 5 is not compared with Jan 3 because Jan 4 is missing — LAG would wrongly compare them. MySQL: `DATEDIFF(w.record_date, y.record_date) = 1`.
+      - type: heading
+        text: Swaps and updates
+      - type: qa
+        items:
+        - q: '★ Query: Swap gender values with one UPDATE'
+          a: |
+            CASE swaps values in a single statement.
+            ```sql
+            CREATE TABLE people (id INTEGER, name TEXT, sex TEXT);
+            INSERT INTO people VALUES (1,'A','m'),(2,'B','f'),(3,'C','m'),(4,'D','f');
+            UPDATE people SET sex = CASE sex WHEN 'm' THEN 'f' WHEN 'f' THEN 'm' ELSE sex END;
+            SELECT * FROM people;
+            ```
+            Output:
+            ```text
+            id | name | sex
+            ---+------+----
+            1  | A    | f
+            2  | B    | m
+            3  | C    | f
+            4  | D    | m
+            (4 rows)
+            ```
+            Same everywhere; no temporary table needed.
+        - q: 'Query: Swap two columns'' values'
+          a: |
+            In standard SQL all right-hand sides use the old row values.
+            ```sql
+            CREATE TABLE coords (id INTEGER, x INTEGER, y INTEGER);
+            INSERT INTO coords VALUES (1,10,20),(2,30,40);
+            UPDATE coords SET x = y, y = x;
+            SELECT * FROM coords;
+            ```
+            Output:
+            ```text
+            id | x  | y
+            ---+----+---
+            1  | 20 | 10
+            2  | 40 | 30
+            (2 rows)
+            ```
+            Works in SQLite and PostgreSQL. MySQL evaluates left to right, so both columns end up equal — use a temporary value or a self-join there.
+        - q: 'Query: Swap adjacent seats (odd/even ids)'
+          a: |
+            Odd ids move down one, even ids up one; the last odd id stays.
+            ```sql
+            CREATE TABLE seat (id INTEGER, student TEXT);
+            INSERT INTO seat VALUES (1,'Abbot'),(2,'Doris'),(3,'Emerson'),(4,'Green'),(5,'Jeames');
+            SELECT CASE WHEN id % 2 = 1 AND id = (SELECT MAX(id) FROM seat) THEN id
+                        WHEN id % 2 = 1 THEN id + 1 ELSE id - 1 END AS id, student
+            FROM seat ORDER BY id;
+            ```
+            Output:
+            ```text
+            id | student
+            ---+--------
+            1  | Doris
+            2  | Abbot
+            3  | Green
+            4  | Emerson
+            5  | Jeames
+            (5 rows)
+            ```
+            Same everywhere.
+      - type: heading
+        text: Cumulative and ratio questions
+      - type: qa
+        items:
+        - q: '★ Query: Cumulative salary per employee by month'
+          a: |
+            Running SUM partitioned by employee.
+            ```sql
+            CREATE TABLE pay (emp_id INTEGER, month INTEGER, salary INTEGER);
+            INSERT INTO pay VALUES (1,1,20),(1,2,30),(1,3,40),(2,1,20),(2,2,25),(3,2,40),(3,3,60);
+            SELECT emp_id, month, salary, SUM(salary) OVER (PARTITION BY emp_id ORDER BY month) AS cumulative
+            FROM pay ORDER BY emp_id, month;
+            ```
+            Output:
+            ```text
+            emp_id | month | salary | cumulative
+            -------+-------+--------+-----------
+            1      | 1     | 20     | 20
+            1      | 2     | 30     | 50
+            1      | 3     | 40     | 90
+            2      | 1     | 20     | 20
+            2      | 2     | 25     | 45
+            3      | 2     | 40     | 40
+            3      | 3     | 60     | 100
+            (7 rows)
+            ```
+            Same in MySQL 8 / PostgreSQL.
+        - q: 'Query: Ratio of cancelled rides per day'
+          a: |
+            Conditional aggregate divided by the total.
+            ```sql
+            CREATE TABLE trips (id INTEGER, day TEXT, status TEXT);
+            INSERT INTO trips VALUES (1,'2026-03-01','completed'),(2,'2026-03-01','cancelled'),(3,'2026-03-01','completed'),(4,'2026-03-01','completed'),
+            (5,'2026-03-02','cancelled'),(6,'2026-03-02','completed'),(7,'2026-03-03','completed');
+            SELECT day, ROUND(1.0 * SUM(status = 'cancelled') / COUNT(*), 2) AS cancellation_rate FROM trips GROUP BY day ORDER BY day;
+            ```
+            Output:
+            ```text
+            day        | cancellation_rate
+            -----------+------------------
+            2026-03-01 | 0.25
+            2026-03-02 | 0.5
+            2026-03-03 | 0.0
+            (3 rows)
+            ```
+            PostgreSQL: `AVG((status = 'cancelled')::int)`.
+        - q: 'Query: Day-1 retention (users who came back the next day)'
+          a: |
+            Join first login day to a login on the following day.
+            ```sql
+            CREATE TABLE activity (player INTEGER, event_date TEXT);
+            INSERT INTO activity VALUES (1,'2026-03-01'),(1,'2026-03-02'),(2,'2026-03-01'),(2,'2026-03-05'),(3,'2026-03-02'),(3,'2026-03-03'),(4,'2026-03-04');
+            WITH firsts AS (SELECT player, MIN(event_date) AS first_day FROM activity GROUP BY player)
+            SELECT ROUND(1.0 * COUNT(a.player) / (SELECT COUNT(*) FROM firsts), 2) AS day1_retention
+            FROM firsts f LEFT JOIN activity a ON a.player = f.player AND a.event_date = date(f.first_day, '+1 day');
+            ```
+            Output:
+            ```text
+            day1_retention
+            --------------
+            0.5
+            (1 row)
+            ```
+            Players 1 and 3 returned → 2 of 4 = 0.5.
+        - q: 'Query: Confirmation rate per user'
+          a: |
+            LEFT JOIN users to actions and average a 0/1 flag.
+            ```sql
+            CREATE TABLE signups (user_id INTEGER);
+            CREATE TABLE confirmations (user_id INTEGER, action TEXT);
+            INSERT INTO signups VALUES (1),(2),(3),(4);
+            INSERT INTO confirmations VALUES (1,'confirmed'),(1,'timeout'),(2,'confirmed'),(2,'confirmed'),(3,'timeout');
+            SELECT s.user_id, ROUND(AVG(CASE WHEN c.action = 'confirmed' THEN 1.0 ELSE 0 END), 2) AS rate
+            FROM signups s LEFT JOIN confirmations c ON c.user_id = s.user_id GROUP BY s.user_id ORDER BY s.user_id;
+            ```
+            Output:
+            ```text
+            user_id | rate
+            --------+-----
+            1       | 0.5
+            2       | 1.0
+            3       | 0.0
+            4       | 0.0
+            (4 rows)
+            ```
+            User 4 has no rows; the LEFT JOIN gives one NULL row which counts as 0.
+  advanced:
+    interview_questions:
+      blocks:
+      - type: heading
+        text: Harder classics
+      - type: qa
+        items:
+        - q: '★ Query: Median salary per department'
+          a: |
+            Average of the middle one or two rows per partition.
+            ```sql
+            CREATE TABLE employees (dept TEXT, salary INTEGER);
+            INSERT INTO employees VALUES ('IT',10),('IT',40),('IT',20),('IT',30),('HR',50),('HR',70),('HR',60);
+            SELECT dept, AVG(salary) AS median FROM (
+              SELECT dept, salary, ROW_NUMBER() OVER (PARTITION BY dept ORDER BY salary) AS rn, COUNT(*) OVER (PARTITION BY dept) AS n FROM employees
+            ) WHERE rn BETWEEN n / 2.0 AND n / 2.0 + 1 GROUP BY dept ORDER BY dept;
+            ```
+            Output:
+            ```text
+            dept | median
+            -----+-------
+            HR   | 60.0
+            IT   | 25.0
+            (2 rows)
+            ```
+            PostgreSQL: `PERCENTILE_CONT(0.5) WITHIN GROUP (ORDER BY salary)` per group.
+        - q: '★ Query: Friend requests — person with the most friends'
+          a: |
+            Friendship is symmetric: union both directions, then count.
+            ```sql
+            CREATE TABLE friendships (requester INTEGER, accepter INTEGER);
+            INSERT INTO friendships VALUES (1,2),(1,3),(2,3),(3,4);
+            SELECT id, COUNT(*) AS friends FROM (
+              SELECT requester AS id FROM friendships UNION ALL SELECT accepter FROM friendships
+            ) GROUP BY id ORDER BY friends DESC LIMIT 1;
+            ```
+            Output:
+            ```text
+            id | friends
+            ---+--------
+            3  | 3
+            (1 row)
+            ```
+            UNION ALL (not UNION) — every edge must count once for each side.
+        - q: 'Query: Customers who bought all products'
+          a: |
+            Count distinct products per customer and compare to the catalogue size (relational division).
+            ```sql
+            CREATE TABLE products (product_key INTEGER);
+            CREATE TABLE purchases (customer_id INTEGER, product_key INTEGER);
+            INSERT INTO products VALUES (5),(6);
+            INSERT INTO purchases VALUES (1,5),(2,6),(3,5),(3,6),(1,6),(4,5),(4,5);
+            SELECT customer_id FROM purchases GROUP BY customer_id
+            HAVING COUNT(DISTINCT product_key) = (SELECT COUNT(*) FROM products) ORDER BY customer_id;
+            ```
+            Output:
+            ```text
+            customer_id
+            -----------
+            1
+            3
+            (2 rows)
+            ```
+            Same everywhere.
+        - q: 'Query: Second most recent activity per user'
+          a: |
+            ROW_NUMBER newest-first; take rn = 2, or rn = 1 when the user has only one.
+            ```sql
+            CREATE TABLE activity (user TEXT, activity TEXT, start_date TEXT);
+            INSERT INTO activity VALUES ('alice','travel','2026-02-12'),('alice','dancing','2026-02-21'),('alice','travel','2026-02-24'),('bob','travel','2026-02-11');
+            SELECT user, activity, start_date FROM (
+              SELECT *, ROW_NUMBER() OVER (PARTITION BY user ORDER BY start_date DESC) AS rn, COUNT(*) OVER (PARTITION BY user) AS n FROM activity
+            ) WHERE rn = 2 OR n = 1 ORDER BY user;
+            ```
+            Output:
+            ```text
+            user  | activity | start_date
+            ------+----------+-----------
+            alice | dancing  | 2026-02-21
+            bob   | travel   | 2026-02-11
+            (2 rows)
+            ```
+            Same in MySQL 8 / PostgreSQL.
+        - q: 'Query: Running total that resets each month'
+          a: |
+            Partition by month inside the window.
+            ```sql
+            CREATE TABLE sales (day TEXT, amount INTEGER);
+            INSERT INTO sales VALUES ('2026-01-30',10),('2026-01-31',20),('2026-02-01',5),('2026-02-02',15),('2026-02-03',25);
+            SELECT day, amount, SUM(amount) OVER (PARTITION BY strftime('%Y-%m', day) ORDER BY day) AS month_to_date FROM sales;
+            ```
+            Output:
+            ```text
+            day        | amount | month_to_date
+            -----------+--------+--------------
+            2026-01-30 | 10     | 10
+            2026-01-31 | 20     | 30
+            2026-02-01 | 5      | 5
+            2026-02-02 | 15     | 20
+            2026-02-03 | 25     | 45
+            (5 rows)
+            ```
+            MySQL: `PARTITION BY DATE_FORMAT(day,'%Y-%m')`; PostgreSQL: `PARTITION BY date_trunc('month', day)`.
+        - q: 'Query: Last person who fits in the elevator (weight limit)'
+          a: |
+            Running sum of weight by queue order; keep the last row under the limit.
+            ```sql
+            CREATE TABLE queue (person TEXT, weight INTEGER, turn INTEGER);
+            INSERT INTO queue VALUES ('Alice',250,1),('Bob',175,5),('Alex',350,2),('John Cena',400,3),('Marie',200,4),('Winston',500,6);
+            SELECT person FROM (SELECT person, turn, SUM(weight) OVER (ORDER BY turn) AS total FROM queue)
+            WHERE total <= 1000 ORDER BY turn DESC LIMIT 1;
+            ```
+            Output:
+            ```text
+            person
+            ---------
+            John Cena
+            (1 row)
+            ```
+            250+350+400 = 1000 exactly, so John Cena is the last one in.
+        - q: 'Query: Pivot each student''s subject marks into columns'
+          a: |
+            Conditional aggregation by subject.
+            ```sql
+            CREATE TABLE marks (student TEXT, subject TEXT, score INTEGER);
+            INSERT INTO marks VALUES ('ann','math',90),('ann','science',80),('ann','english',70),('bob','math',60),('bob','english',85);
+            SELECT student,
+              MAX(CASE WHEN subject='math' THEN score END) AS math,
+              MAX(CASE WHEN subject='science' THEN score END) AS science,
+              MAX(CASE WHEN subject='english' THEN score END) AS english
+            FROM marks GROUP BY student ORDER BY student;
+            ```
+            Output:
+            ```text
+            student | math | science | english
+            --------+------+---------+--------
+            ann     | 90   | 80      | 70
+            bob     | 60   | NULL    | 85
+            (2 rows)
+            ```
+            MAX(CASE … END) without ELSE leaves NULL for a missing subject (bob/science), which is usually what you want.
+        - q: 'Query: Employees with a salary rise every year'
+          a: |
+            Compare each year's salary to the previous with LAG and require no drops.
+            ```sql
+            CREATE TABLE salary_history (emp TEXT, yr INTEGER, salary INTEGER);
+            INSERT INTO salary_history VALUES ('ann',2023,50),('ann',2024,55),('ann',2025,60),('bob',2023,40),('bob',2024,38),('bob',2025,45),('cid',2024,70),('cid',2025,75);
+            SELECT emp FROM (SELECT emp, salary - LAG(salary) OVER (PARTITION BY emp ORDER BY yr) AS diff FROM salary_history)
+            GROUP BY emp HAVING SUM(CASE WHEN diff <= 0 THEN 1 ELSE 0 END) = 0 ORDER BY emp;
+            ```
+            Output:
+            ```text
+            emp
+            ---
+            ann
+            cid
+            (2 rows)
+            ```
+            The first year has diff NULL, which the CASE ignores.
+        - q: 'Query: Overlapping bookings for the same room'
+          a: |
+            Self join where the intervals overlap: a.start < b.end AND b.start < a.end.
+            ```sql
+            CREATE TABLE bookings (id INTEGER, room TEXT, start_t INTEGER, end_t INTEGER);
+            INSERT INTO bookings VALUES (1,'R1',9,11),(2,'R1',10,12),(3,'R1',12,13),(4,'R2',9,10),(5,'R2',9,12);
+            SELECT a.id AS booking, b.id AS overlaps_with, a.room FROM bookings a JOIN bookings b
+              ON a.room = b.room AND a.id < b.id AND a.start_t < b.end_t AND b.start_t < a.end_t ORDER BY a.id;
+            ```
+            Output:
+            ```text
+            booking | overlaps_with | room
+            --------+---------------+-----
+            1       | 2             | R1
+            4       | 5             | R2
+            (2 rows)
+            ```
+            Booking 3 starts exactly when 2 ends, so it does not overlap. PostgreSQL range types offer `&&` and exclusion constraints.
+        - q: 'Query: Count of employees hired each year and a running headcount'
+          a: |
+            GROUP BY year plus a running SUM over the grouped result.
+            ```sql
+            CREATE TABLE employees (id INTEGER, hired TEXT);
+            INSERT INTO employees VALUES (1,'2022-03-01'),(2,'2022-08-01'),(3,'2023-01-10'),(4,'2025-05-05'),(5,'2025-06-06'),(6,'2025-07-07');
+            SELECT strftime('%Y', hired) AS yr, COUNT(*) AS hires, SUM(COUNT(*)) OVER (ORDER BY strftime('%Y', hired)) AS headcount
+            FROM employees GROUP BY yr ORDER BY yr;
+            ```
+            Output:
+            ```text
+            yr   | hires | headcount
+            -----+-------+----------
+            2022 | 2     | 2
+            2023 | 1     | 3
+            2025 | 3     | 6
+            (3 rows)
+            ```
+            Years with no hires (2024) do not appear — join to a year series if they must.

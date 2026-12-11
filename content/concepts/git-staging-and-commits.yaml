@@ -1,0 +1,312 @@
+slug: git-staging-and-commits
+title: 'Git: Staging, Committing, Amending and .gitignore'
+summary: 'How the staging area works and how testers use it precisely: add -p to commit part of a file, restore to undo, commit
+  --amend to fix the last commit, and .gitignore / check-ignore / rm --cached for reports, secrets and logs.'
+baseDifficulty: beginner
+estMinutes: 30
+technologies:
+- git
+techVersionNote: Git 2.45.2. Every command was run in a scratch repository on 2026-12-07; commit hashes will differ on your
+  machine.
+provenance:
+  authorKind: ai
+  model: claude-opus-5-5
+  promptVersion: deep-devops-1
+prerequisites:
+- slug: git-basics
+  strength: recommended
+objectives:
+  beginner:
+  - Explain working tree, staging area (index) and repository.
+  - Stage part of a file with git add -p.
+  - Undo staging and local edits with git restore.
+  intermediate:
+  - Fix the last commit with --amend without breaking shared history.
+  - Keep reports, secrets and logs out of the repository with .gitignore and rm --cached.
+references:
+- url: https://git-scm.com/docs/git-add
+  title: git-add
+  publisher: git-scm.com
+  isOfficial: true
+- url: https://git-scm.com/docs/git-restore
+  title: git-restore
+  publisher: git-scm.com
+  isOfficial: true
+- url: https://git-scm.com/docs/git-commit
+  title: git-commit
+  publisher: git-scm.com
+  isOfficial: true
+- url: https://git-scm.com/docs/gitignore
+  title: gitignore
+  publisher: git-scm.com
+  isOfficial: true
+levels:
+  beginner:
+    what_is:
+      blocks:
+      - type: paragraph
+        text: 'Git keeps three copies of your work: the **working tree** (files on disk), the **staging area** or index (what
+          the next commit will contain) and the **repository** (commits). `git add` copies changes into the staging area;
+          `git commit` turns the staging area into a commit.'
+    why_exists:
+      blocks:
+      - type: paragraph
+        text: The staging area lets one edit session become several clean commits. A tester often changes a locator, a timeout
+          and test data at the same time; reviewers understand three small commits far better than one mixed one, and a revert
+          later can undo just the risky part.
+      - type: callout
+        tone: tip
+        text: Splitting test fixes from config tweaks before a pull request; keeping `reports/`, `allure-results/`, `.env`
+          and screenshots out of Git; fixing a typo in the commit you just made.
+        title: When a tester uses this
+    analogy:
+      blocks:
+      - type: paragraph
+        text: 'Packing a parcel: the desk is the working tree, the open box is the staging area, and taping the box shut and
+          labelling it is the commit. You can take things out of the box before you tape it.'
+    simple_explanation:
+      blocks:
+      - type: table
+        headers:
+        - Command
+        - What it does
+        rows:
+        - - '`git status -s`'
+          - 'Short status: left column = staged, right column = not staged, `??` = untracked'
+        - - '`git add file`'
+          - Stage the whole file
+        - - '`git add -p file`'
+          - Walk through each change (hunk) and choose y/n; `s` splits a hunk
+        - - '`git restore --staged file`'
+          - Unstage, keep the edit
+        - - '`git restore file`'
+          - Throw away the unstaged edit
+        - - '`git commit -m "msg"`'
+          - Commit what is staged
+        - - '`git commit --amend`'
+          - Replace the last commit with staging area + new message
+        - - '`git status --ignored`'
+          - Show ignored files with `!!`
+        - - '`git check-ignore -v path`'
+          - Which .gitignore line ignores this path
+        - - '`git rm --cached file`'
+          - Stop tracking a file but keep it on disk
+    practical_implementation:
+      blocks:
+      - type: code
+        language: bash
+        caption: Practice repository used in the examples
+        code: |
+          mkdir git-drill && cd git-drill
+          git init -q --bare -b main origin.git        # a local bare repository stands in for GitHub
+          git clone -q origin.git work && cd work
+          git config user.name "Tess Tester"
+          git config user.email tess@example.com
+          git config core.autocrlf false               # Windows: keep LF line endings in this drill
+      - type: heading
+        text: Worked example 1 — first commit with a .gitignore
+      - type: code
+        language: bash
+        caption: Ignore reports and secrets
+        code: |
+          cat > config.py <<'PY'
+          BASE_URL = "http://localhost:3480"
+          TIMEOUT = 5
+          # ---------------------------------
+          # browser settings
+          # ---------------------------------
+          BROWSER = "chrome"
+          HEADLESS = True
+          PY
+          printf 'def test_login():\n    assert True\n' > test_login.py
+          printf '__pycache__/\n*.pyc\nreports/\n.env\n' > .gitignore
+          mkdir reports && echo '<html/>' > reports/index.html && echo 'TOKEN=secret' > .env
+          git add . && git commit -qm "Add login test and config" && git push -q -u origin main
+          git status --short --ignored
+          git check-ignore -v .env
+      - type: code
+        language: text
+        caption: Output
+        code: "!! .env\n!! reports/\n.gitignore:4:.env\t.env\n"
+      - type: heading
+        text: Worked example 2 — commit only part of a file
+      - type: paragraph
+        text: 'Two unrelated edits in `config.py`: a timeout change you want to commit and a HEADLESS change you were only
+          trying out.'
+      - type: code
+        language: bash
+        caption: add -p with a split
+        code: |
+          sed -i 's/TIMEOUT = 5/TIMEOUT = 10/; s/HEADLESS = True/HEADLESS = False/' config.py
+          printf 's\ny\nn\n' | git add -p config.py > /dev/null   # s = split the hunk, y = stage TIMEOUT, n = skip HEADLESS
+          git diff --cached --stat; git diff --stat
+          git commit -qm "Raise timeout to 10s"
+          git restore config.py                                  # throw away the HEADLESS change
+      - type: code
+        language: text
+        caption: 'Output: one line staged, one line still unstaged'
+        code: |2
+           config.py | 2 +-
+           1 file changed, 1 insertion(+), 1 deletion(-)
+           config.py | 2 +-
+           1 file changed, 1 insertion(+), 1 deletion(-)
+      - type: callout
+        tone: tip
+        text: Interactively you type the letters yourself. The two changes were close together, so Git showed them as one
+          hunk; `s` split it into two. `e` lets you edit a hunk by hand when even split is not enough.
+      - type: heading
+        text: Worked example 3 — amend the last commit
+      - type: code
+        language: bash
+        caption: Add a forgotten test to the commit you just made
+        code: |
+          printf 'def test_login():\n    assert True\n\ndef test_logout():\n    assert True\n' > test_login.py
+          git add test_login.py && git commit -q --amend -m "Raise timeout to 10s and add logout test"
+          git log --oneline
+      - type: code
+        language: text
+        caption: Output
+        code: |
+          623dccd Raise timeout to 10s and add logout test
+          7a96a9c Add login test and config
+      - type: heading
+        text: Worked example 4 — a file was committed by mistake
+      - type: code
+        language: bash
+        caption: Untrack run.log but keep it on disk
+        code: |
+          echo '*.log' >> .gitignore; echo 'debug' > run.log; git add -f run.log && git commit -qm "oops"
+          git rm -q --cached run.log && git add .gitignore && git commit -qm "Stop tracking logs"
+          git ls-files | grep -c run.log; ls run.log
+      - type: code
+        language: text
+        caption: 'Output: 0 tracked copies, the file is still there'
+        code: |
+          0
+          run.log
+    common_mistakes:
+      blocks:
+      - type: list
+        items:
+        - '`git add .` before every commit — screenshots, `.env` and half-finished experiments end up in history.'
+        - Amending a commit that is already pushed and shared, then force-pushing over a colleague's work.
+        - Adding a pattern to .gitignore and expecting already-tracked files to disappear; you also need `git rm --cached`.
+        - Committing a secret and then deleting it in the next commit — it is still in history. Rotate the secret.
+    exercises_beginner:
+      blocks:
+      - type: exercise
+        prompt: You changed a locator and a wait time in one page-object file. Commit them as two commits.
+        solution: '`git add -p PageObject.java`, answer `y` for the locator hunk and `n` for the wait hunk (use `s` if they
+          are in one hunk), commit; then `git add` the rest and commit again.'
+      - type: exercise
+        prompt: '`allure-results/` keeps showing in `git status`. Fix it permanently.'
+        solution: Add `allure-results/` to `.gitignore`; if it was already committed, run `git rm -r --cached allure-results`
+          and commit.
+      - type: exercise
+        prompt: You staged `secrets.json` by mistake but have not committed. Remove it from the staging area without deleting
+          it.
+        solution: '`git restore --staged secrets.json`, then add it to `.gitignore`.'
+    interview_questions:
+      blocks:
+      - type: qa
+        items:
+        - q: What is the staging area for?
+          a: It lets you choose exactly what goes into the next commit, so one working session can become several focused
+            commits.
+        - q: When is `commit --amend` safe?
+          a: When the commit has not been pushed, or only to your own branch that nobody else has based work on.
+    topic_assessment:
+      blocks:
+      - type: qa
+        items:
+        - q: Which command shows which .gitignore rule ignores a file?
+          a: '`git check-ignore -v <path>`.'
+        - q: What does `git restore --staged f` do to your edit?
+          a: Nothing — it only removes the change from the staging area; the file on disk keeps it.
+        - q: What do `!!` and `??` mean in `git status -s --ignored`?
+          a: '`!!` ignored, `??` untracked.'
+  intermediate:
+    internals:
+      blocks:
+      - type: paragraph
+        text: The index is a binary file, `.git/index`, listing every tracked path with the blob hash it will have in the
+          next commit. `git add` writes the file content into `.git/objects` as a blob and points the index at it — so staged
+          content is already saved, even before you commit. `--amend` does not edit a commit (commits are immutable); it creates
+          a new commit with the same parent and moves the branch to it. The old commit is still reachable through the reflog.
+      - type: table
+        headers:
+        - Diff command
+        - Compares
+        rows:
+        - - '`git diff`'
+          - working tree vs index
+        - - '`git diff --cached`'
+          - index vs last commit
+        - - '`git diff HEAD`'
+          - working tree vs last commit
+    practical_implementation:
+      blocks:
+      - type: steps
+        items:
+        - title: Review before staging
+          text: '`git diff` first; staging is a decision, not a habit.'
+        - title: Stage by intent
+          text: '`git add -p` for mixed files; `git add path/` for whole new folders.'
+        - title: Check what you are about to commit
+          text: '`git diff --cached --stat`.'
+        - title: Commit message
+          text: Imperative subject under ~60 characters, e.g. `Fix flaky cart total assertion`; body explains why.
+        - title: Global ignores
+          text: 'Editor folders (`.idea/`, `.vscode/`) belong in your global excludes file: `git config --global core.excludesFile
+            ~/.gitignore_global`.'
+      - type: code
+        language: text
+        caption: .gitignore for a typical test project
+        code: |
+          # build output
+          target/
+          build/
+          node_modules/
+          # test evidence
+          reports/
+          allure-results/
+          allure-report/
+          playwright-report/
+          test-results/
+          screenshots/
+          *.log
+          # secrets
+          .env
+          *.pem
+    scenarios:
+      blocks:
+      - type: qa
+        items:
+        - q: A teammate's PR shows 400 changed files, mostly HTML reports.
+          a: Reports were committed. Add the folder to .gitignore, `git rm -r --cached reports`, commit; ask them to rebuild
+            reports locally.
+        - q: You committed with the wrong author email on a work repository.
+          a: 'If unpushed: `git commit --amend --reset-author --no-edit` after fixing `user.email`.'
+    common_mistakes:
+      blocks:
+      - type: list
+        items:
+        - Using `git commit -a` and committing debug prints in files you forgot you had touched.
+        - Ignoring `*.json` to hide one report and silently ignoring test-data files too; ignore folders, not broad extensions.
+        - Negation (`!keep.json`) not working because the parent folder itself is ignored — Git does not look inside ignored
+          folders.
+    exercises_intermediate:
+      blocks:
+      - type: exercise
+        prompt: 'Prove that `git add` stores content before committing: stage a file, change it again, and show both versions.'
+        solution: '`git diff --cached` shows the staged version, `git diff` the newer edit; `git show :file` prints the staged
+          blob.'
+      - type: exercise
+        prompt: Keep `testdata/expected.json` tracked while ignoring every other file in `testdata/`.
+        solution: '`testdata/*` then `!testdata/expected.json` (ignore the files, not the folder).'
+    interview_questions:
+      blocks:
+      - type: qa
+        items:
+        - q: What actually happens on `--amend`?
+          a: A new commit replaces the old one on the branch; the old one is still in the reflog until garbage-collected.

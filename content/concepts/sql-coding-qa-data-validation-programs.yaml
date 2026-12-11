@@ -1,0 +1,880 @@
+slug: sql-coding-qa-data-validation-programs
+title: 'SQL Coding Programs: QA Data-Validation Queries'
+summary: Complete, runnable SQL queries testers use to validate data — row counts, source-vs-target reconciliation, missing and extra rows, column-by-column diffs, checksums, orphan records, duplicate keys, NULL and blank checks, format and range checks, referential and business-rule checks, ETL load validation, API-to-DB verification, test data setup and cleanup — each with its own setup, the real result table and MySQL/PostgreSQL notes.
+baseDifficulty: intermediate
+estMinutes: 41
+technologies:
+- sql
+techVersionNote: Queries run on SQLite 3.45; notes cover MySQL 8 and PostgreSQL 16+. Written content-first; answers not yet audited.
+provenance:
+  authorKind: ai
+  model: claude-opus-5-5
+  promptVersion: iq-1
+prerequisites:
+- slug: database-testing
+  strength: recommended
+objectives:
+  beginner:
+  - Answer the fresher-level questions on this topic clearly, with a small example.
+  intermediate:
+  - Answer 2–5-year-experience questions, including output and coding questions.
+  advanced:
+  - 'Handle senior and scenario questions: trade-offs, internals and design.'
+references:
+- url: https://www.sqlite.org/lang.html
+  title: SQL As Understood By SQLite
+  publisher: SQLite
+  isOfficial: true
+- url: https://www.postgresql.org/docs/current/sql.html
+  title: The SQL Language (PostgreSQL documentation)
+  publisher: PostgreSQL Global Development Group
+  isOfficial: true
+- url: https://dev.mysql.com/doc/refman/8.4/en/sql-statements.html
+  title: 'MySQL 8.4 Reference Manual: SQL Statements'
+  publisher: Oracle
+  isOfficial: true
+levels:
+  beginner:
+    simple_explanation:
+      blocks:
+      - type: heading
+        text: How to use this bank
+      - type: list
+        items:
+        - ★ marks the most-asked queries.
+        - A good validation query returns ZERO rows when the data is correct — then the test simply asserts an empty result.
+        - 'Reconcile in three steps: counts, then keys (missing/extra), then values (column diffs).'
+        - Compare with NULL-safe operators, trim and normalise case before calling something a mismatch.
+    interview_questions:
+      blocks:
+      - type: heading
+        text: Row counts
+      - type: qa
+        items:
+        - q: '★ Query: Compare row counts of source and target'
+          a: |
+            The first check after any data load or migration.
+            ```sql
+            CREATE TABLE src_orders (id INTEGER, amount INTEGER);
+            CREATE TABLE tgt_orders (id INTEGER, amount INTEGER);
+            INSERT INTO src_orders VALUES (1,100),(2,200),(3,300),(4,400);
+            INSERT INTO tgt_orders VALUES (1,100),(2,200),(3,300);
+            SELECT (SELECT COUNT(*) FROM src_orders) AS source_count, (SELECT COUNT(*) FROM tgt_orders) AS target_count,
+                   (SELECT COUNT(*) FROM src_orders) - (SELECT COUNT(*) FROM tgt_orders) AS difference;
+            ```
+            Output:
+            ```text
+            source_count | target_count | difference
+            -------------+--------------+-----------
+            4            | 3            | 1
+            (1 row)
+            ```
+            Same in MySQL and PostgreSQL. Matching counts do not prove the data matches — continue with key and value checks.
+        - q: 'Query: Row counts per table in one result'
+          a: |
+            UNION ALL several counts into a small report.
+            ```sql
+            CREATE TABLE customers (id INTEGER);
+            CREATE TABLE orders (id INTEGER);
+            CREATE TABLE payments (id INTEGER);
+            INSERT INTO customers VALUES (1),(2);
+            INSERT INTO orders VALUES (1),(2),(3);
+            INSERT INTO payments VALUES (1);
+            SELECT 'customers' AS table_name, COUNT(*) AS row_count FROM customers
+            UNION ALL SELECT 'orders', COUNT(*) FROM orders
+            UNION ALL SELECT 'payments', COUNT(*) FROM payments;
+            ```
+            Output:
+            ```text
+            table_name | row_count
+            -----------+----------
+            customers  | 2
+            orders     | 3
+            payments   | 1
+            (3 rows)
+            ```
+            PostgreSQL: `pg_stat_user_tables.n_live_tup` gives estimates; MySQL `information_schema.tables.table_rows` is an estimate for InnoDB — use COUNT(*) for exact checks.
+        - q: 'Query: Row counts by partition key (per day)'
+          a: |
+            Compare per-day counts to locate where a load lost rows.
+            ```sql
+            CREATE TABLE src (id INTEGER, load_date TEXT);
+            CREATE TABLE tgt (id INTEGER, load_date TEXT);
+            INSERT INTO src VALUES (1,'2026-03-01'),(2,'2026-03-01'),(3,'2026-03-02'),(4,'2026-03-02'),(5,'2026-03-03');
+            INSERT INTO tgt VALUES (1,'2026-03-01'),(2,'2026-03-01'),(3,'2026-03-02'),(5,'2026-03-03');
+            SELECT s.load_date, s.cnt AS src_cnt, COALESCE(t.cnt, 0) AS tgt_cnt
+            FROM (SELECT load_date, COUNT(*) AS cnt FROM src GROUP BY load_date) s
+            LEFT JOIN (SELECT load_date, COUNT(*) AS cnt FROM tgt GROUP BY load_date) t ON t.load_date = s.load_date
+            WHERE s.cnt <> COALESCE(t.cnt, 0);
+            ```
+            Output:
+            ```text
+            load_date  | src_cnt | tgt_cnt
+            -----------+---------+--------
+            2026-03-02 | 2       | 1
+            (1 row)
+            ```
+            Only the mismatching day is returned — the test asserts an empty result.
+        - q: 'Query: Expected row count after a filter'
+          a: |
+            Assert that a business rule produces the expected number of rows.
+            ```sql
+            CREATE TABLE users (id INTEGER, country TEXT, active INTEGER);
+            INSERT INTO users VALUES (1,'IN',1),(2,'IN',0),(3,'US',1),(4,'IN',1),(5,'UK',1);
+            SELECT CASE WHEN COUNT(*) = 2 THEN 'PASS' ELSE 'FAIL: got ' || COUNT(*) END AS active_indian_users_check
+            FROM users WHERE country = 'IN' AND active = 1;
+            ```
+            Output:
+            ```text
+            active_indian_users_check
+            -------------------------
+            PASS
+            (1 row)
+            ```
+            Building PASS/FAIL into SQL makes a quick smoke-check script; in test code assert on the count instead.
+      - type: heading
+        text: Missing and extra rows
+      - type: qa
+        items:
+        - q: '★ Query: Rows in source missing from target (EXCEPT)'
+          a: |
+            EXCEPT returns source rows with no identical row in the target.
+            ```sql
+            CREATE TABLE src (id INTEGER, name TEXT);
+            CREATE TABLE tgt (id INTEGER, name TEXT);
+            INSERT INTO src VALUES (1,'Ann'),(2,'Bob'),(3,'Cid'),(4,'Dee');
+            INSERT INTO tgt VALUES (1,'Ann'),(2,'Bobby'),(4,'Dee'),(5,'Eve');
+            SELECT * FROM src EXCEPT SELECT * FROM tgt;
+            ```
+            Output:
+            ```text
+            id | name
+            ---+-----
+            2  | Bob
+            3  | Cid
+            (2 rows)
+            ```
+            Row 2 appears because the name differs, row 3 because it is missing. MySQL 8.0.31+ and PostgreSQL support EXCEPT; Oracle uses MINUS.
+        - q: '★ Query: Two-way diff (missing and extra)'
+          a: |
+            Run EXCEPT in both directions and label the side.
+            ```sql
+            CREATE TABLE src (id INTEGER, name TEXT);
+            CREATE TABLE tgt (id INTEGER, name TEXT);
+            INSERT INTO src VALUES (1,'Ann'),(2,'Bob'),(3,'Cid');
+            INSERT INTO tgt VALUES (1,'Ann'),(2,'Bobby'),(4,'Dee');
+            SELECT 'only in source' AS side, * FROM (SELECT * FROM src EXCEPT SELECT * FROM tgt)
+            UNION ALL
+            SELECT 'only in target', * FROM (SELECT * FROM tgt EXCEPT SELECT * FROM src)
+            ORDER BY id, side;
+            ```
+            Output:
+            ```text
+            side           | id | name
+            ---------------+----+------
+            only in source | 2  | Bob
+            only in target | 2  | Bobby
+            only in source | 3  | Cid
+            only in target | 4  | Dee
+            (4 rows)
+            ```
+            A full table comparison in one query; empty result = identical tables. EXCEPT also treats NULLs as equal, which is what you want here.
+        - q: '★ Query: Missing keys with LEFT JOIN'
+          a: |
+            Find source ids that never reached the target.
+            ```sql
+            CREATE TABLE src (id INTEGER, name TEXT);
+            CREATE TABLE tgt (id INTEGER, name TEXT);
+            INSERT INTO src VALUES (1,'Ann'),(2,'Bob'),(3,'Cid'),(4,'Dee');
+            INSERT INTO tgt VALUES (1,'Ann'),(3,'Cid');
+            SELECT s.id, s.name FROM src s LEFT JOIN tgt t ON t.id = s.id WHERE t.id IS NULL ORDER BY s.id;
+            ```
+            Output:
+            ```text
+            id | name
+            ---+-----
+            2  | Bob
+            4  | Dee
+            (2 rows)
+            ```
+            Works on MySQL versions without EXCEPT.
+        - q: 'Query: Extra keys in target'
+          a: |
+            The reverse anti-join finds rows that should not be there.
+            ```sql
+            CREATE TABLE src (id INTEGER);
+            CREATE TABLE tgt (id INTEGER);
+            INSERT INTO src VALUES (1),(2),(3);
+            INSERT INTO tgt VALUES (1),(2),(3),(7),(8);
+            SELECT t.id FROM tgt t WHERE NOT EXISTS (SELECT 1 FROM src s WHERE s.id = t.id) ORDER BY t.id;
+            ```
+            Output:
+            ```text
+            id
+            --
+            7
+            8
+            (2 rows)
+            ```
+            Same everywhere.
+        - q: 'Query: Key reconciliation summary with FULL OUTER JOIN'
+          a: |
+            Count matched, missing and extra keys in one pass.
+            ```sql
+            CREATE TABLE src (id INTEGER);
+            CREATE TABLE tgt (id INTEGER);
+            INSERT INTO src VALUES (1),(2),(3),(4);
+            INSERT INTO tgt VALUES (2),(3),(5);
+            SELECT SUM(s.id IS NOT NULL AND t.id IS NOT NULL) AS matched,
+                   SUM(t.id IS NULL) AS missing_in_target,
+                   SUM(s.id IS NULL) AS extra_in_target
+            FROM src s FULL OUTER JOIN tgt t ON t.id = s.id;
+            ```
+            Output:
+            ```text
+            matched | missing_in_target | extra_in_target
+            --------+-------------------+----------------
+            2       | 2                 | 1
+            (1 row)
+            ```
+            PostgreSQL: wrap each boolean in `CASE WHEN … THEN 1 ELSE 0 END`. MySQL has no FULL JOIN — use LEFT JOIN UNION ALL anti-join.
+      - type: heading
+        text: Orphans and referential checks
+      - type: qa
+        items:
+        - q: '★ Query: Orphan child records (no parent)'
+          a: |
+            Orders whose customer does not exist.
+            ```sql
+            CREATE TABLE customers (id INTEGER PRIMARY KEY, name TEXT);
+            CREATE TABLE orders (id INTEGER PRIMARY KEY, customer_id INTEGER);
+            INSERT INTO customers VALUES (1,'Ann'),(2,'Bob');
+            INSERT INTO orders VALUES (10,1),(11,2),(12,3),(13,NULL),(14,9);
+            SELECT o.id, o.customer_id FROM orders o LEFT JOIN customers c ON c.id = o.customer_id
+            WHERE c.id IS NULL AND o.customer_id IS NOT NULL ORDER BY o.id;
+            ```
+            Output:
+            ```text
+            id | customer_id
+            ---+------------
+            12 | 3
+            14 | 9
+            (2 rows)
+            ```
+            Order 13 has no customer at all — decide separately whether NULL is allowed. Same SQL in MySQL/PostgreSQL.
+        - q: '★ Query: Parents with no children (childless records)'
+          a: |
+            Customers who never placed an order.
+            ```sql
+            CREATE TABLE customers (id INTEGER PRIMARY KEY, name TEXT);
+            CREATE TABLE orders (id INTEGER PRIMARY KEY, customer_id INTEGER);
+            INSERT INTO customers VALUES (1,'Ann'),(2,'Bob'),(3,'Cid');
+            INSERT INTO orders VALUES (10,1),(11,1);
+            SELECT c.id, c.name FROM customers c WHERE NOT EXISTS (SELECT 1 FROM orders o WHERE o.customer_id = c.id) ORDER BY c.id;
+            ```
+            Output:
+            ```text
+            id | name
+            ---+-----
+            2  | Bob
+            3  | Cid
+            (2 rows)
+            ```
+            Not always a defect — but required for rules like "every invoice must have at least one line".
+        - q: 'Query: Invoices without any line items'
+          a: |
+            A header-detail completeness check.
+            ```sql
+            CREATE TABLE invoices (id INTEGER PRIMARY KEY, total INTEGER);
+            CREATE TABLE invoice_lines (invoice_id INTEGER, amount INTEGER);
+            INSERT INTO invoices VALUES (1,150),(2,80),(3,0);
+            INSERT INTO invoice_lines VALUES (1,100),(1,50),(2,80);
+            SELECT i.id FROM invoices i LEFT JOIN invoice_lines l ON l.invoice_id = i.id GROUP BY i.id HAVING COUNT(l.invoice_id) = 0;
+            ```
+            Output:
+            ```text
+            id
+            --
+            3
+            (1 row)
+            ```
+            Same everywhere.
+  intermediate:
+    interview_questions:
+      blocks:
+      - type: heading
+        text: Value comparisons
+      - type: qa
+        items:
+        - q: '★ Query: Column-by-column mismatch report'
+          a: |
+            Join on the key and list each column that differs (NULL-safe).
+            ```sql
+            CREATE TABLE src (id INTEGER, email TEXT, city TEXT, amount INTEGER);
+            CREATE TABLE tgt (id INTEGER, email TEXT, city TEXT, amount INTEGER);
+            INSERT INTO src VALUES (1,'a@x.com','Pune',100),(2,'b@x.com','Goa',200),(3,'c@x.com',NULL,300);
+            INSERT INTO tgt VALUES (1,'a@x.com','Pune',100),(2,'B@x.com','Goa',250),(3,'c@x.com','Agra',300);
+            SELECT s.id, 'email' AS col, s.email AS src_val, t.email AS tgt_val FROM src s JOIN tgt t ON t.id = s.id WHERE s.email IS NOT t.email
+            UNION ALL SELECT s.id, 'city', s.city, t.city FROM src s JOIN tgt t ON t.id = s.id WHERE s.city IS NOT t.city
+            UNION ALL SELECT s.id, 'amount', s.amount, t.amount FROM src s JOIN tgt t ON t.id = s.id WHERE s.amount IS NOT t.amount
+            ORDER BY 1, 2;
+            ```
+            Output:
+            ```text
+            id | col    | src_val | tgt_val
+            ---+--------+---------+--------
+            2  | amount | 200     | 250
+            2  | email  | b@x.com | B@x.com
+            3  | city   | NULL    | Agra
+            (3 rows)
+            ```
+            PostgreSQL: `IS DISTINCT FROM`; MySQL: `NOT (a <=> b)`. A plain `<>` would miss the NULL → 'Agra' change.
+        - q: 'Query: Mismatch after normalising case and spaces'
+          a: |
+            Separate real differences from formatting noise.
+            ```sql
+            CREATE TABLE src (id INTEGER, email TEXT);
+            CREATE TABLE tgt (id INTEGER, email TEXT);
+            INSERT INTO src VALUES (1,'a@x.com'),(2,'B@X.com'),(3,'c@x.com');
+            INSERT INTO tgt VALUES (1,'a@x.com'),(2,' b@x.com'),(3,'c@y.com');
+            SELECT s.id, s.email AS src_email, t.email AS tgt_email,
+              CASE WHEN s.email = t.email THEN 'exact' WHEN LOWER(TRIM(s.email)) = LOWER(TRIM(t.email)) THEN 'format only' ELSE 'DIFFERENT' END AS verdict
+            FROM src s JOIN tgt t ON t.id = s.id ORDER BY s.id;
+            ```
+            Output:
+            ```text
+            id | src_email | tgt_email | verdict
+            ---+-----------+-----------+------------
+            1  | a@x.com   | a@x.com   | exact
+            2  | B@X.com   |  b@x.com  | format only
+            3  | c@x.com   | c@y.com   | DIFFERENT
+            (3 rows)
+            ```
+            Report "format only" differences separately — they may be acceptable transformations.
+        - q: '★ Query: Aggregate checksums (sum, min, max per column)'
+          a: |
+            Compare aggregates as a cheap fingerprint of two big tables.
+            ```sql
+            CREATE TABLE src (id INTEGER, amount INTEGER, created TEXT);
+            CREATE TABLE tgt (id INTEGER, amount INTEGER, created TEXT);
+            INSERT INTO src VALUES (1,100,'2026-03-01'),(2,250,'2026-03-02'),(3,75,'2026-03-03');
+            INSERT INTO tgt VALUES (1,100,'2026-03-01'),(2,205,'2026-03-02'),(3,75,'2026-03-03');
+            SELECT 'source' AS side, COUNT(*) AS n, SUM(amount) AS sum_amt, MIN(created) AS min_dt, MAX(created) AS max_dt, COUNT(DISTINCT id) AS ids FROM src
+            UNION ALL
+            SELECT 'target', COUNT(*), SUM(amount), MIN(created), MAX(created), COUNT(DISTINCT id) FROM tgt;
+            ```
+            Output:
+            ```text
+            side   | n | sum_amt | min_dt     | max_dt     | ids
+            -------+---+---------+------------+------------+----
+            source | 3 | 425     | 2026-03-01 | 2026-03-03 | 3
+            target | 3 | 380     | 2026-03-01 | 2026-03-03 | 3
+            (2 rows)
+            ```
+            Same count but a different sum → a value changed (250 vs 205, a typical transposition).
+        - q: 'Query: Row hash comparison'
+          a: |
+            Concatenate the columns into one string per row and compare those (a poor-man's hash).
+            ```sql
+            CREATE TABLE src (id INTEGER, name TEXT, city TEXT);
+            CREATE TABLE tgt (id INTEGER, name TEXT, city TEXT);
+            INSERT INTO src VALUES (1,'Ann','Pune'),(2,'Bob',NULL),(3,'Cid','Goa');
+            INSERT INTO tgt VALUES (1,'Ann','Pune'),(2,'Bob',''),(3,'Cid','Goa');
+            SELECT s.id FROM src s JOIN tgt t ON t.id = s.id
+            WHERE (s.name || '|' || COALESCE(s.city, '<null>')) <> (t.name || '|' || COALESCE(t.city, '<null>'));
+            ```
+            Output:
+            ```text
+            id
+            --
+            2
+            (1 row)
+            ```
+            PostgreSQL: `md5(row(s.*)::text)`; MySQL: `MD5(CONCAT_WS('|', name, IFNULL(city,'<null>')))`. Use a NULL marker so NULL and '' differ.
+        - q: 'Query: Compare totals per group between two systems'
+          a: |
+            Reconcile revenue per day between orders and payments.
+            ```sql
+            CREATE TABLE orders (id INTEGER, day TEXT, amount INTEGER);
+            CREATE TABLE payments (order_id INTEGER, day TEXT, amount INTEGER);
+            INSERT INTO orders VALUES (1,'2026-03-01',100),(2,'2026-03-01',50),(3,'2026-03-02',80),(4,'2026-03-03',60);
+            INSERT INTO payments VALUES (1,'2026-03-01',100),(2,'2026-03-01',50),(3,'2026-03-02',70),(4,'2026-03-03',60);
+            SELECT o.day, o.total AS ordered, p.total AS paid, o.total - p.total AS gap
+            FROM (SELECT day, SUM(amount) AS total FROM orders GROUP BY day) o
+            JOIN (SELECT day, SUM(amount) AS total FROM payments GROUP BY day) p ON p.day = o.day
+            WHERE o.total <> p.total;
+            ```
+            Output:
+            ```text
+            day        | ordered | paid | gap
+            -----------+---------+------+----
+            2026-03-02 | 80      | 70   | 10
+            (1 row)
+            ```
+            Aggregate each side first, then join — joining first would multiply rows.
+      - type: heading
+        text: Duplicates and keys
+      - type: qa
+        items:
+        - q: '★ Query: Duplicate business keys'
+          a: |
+            The natural key must be unique even if the surrogate id is.
+            ```sql
+            CREATE TABLE customers (id INTEGER PRIMARY KEY, email TEXT, name TEXT);
+            INSERT INTO customers VALUES (1,'a@x.com','Ann'),(2,'b@x.com','Bob'),(3,'A@X.com','Ann R'),(4,'c@x.com','Cid'),(5,'b@x.com','Bobby');
+            SELECT LOWER(email) AS email_key, COUNT(*) AS copies, GROUP_CONCAT(id) AS ids FROM customers GROUP BY LOWER(email) HAVING COUNT(*) > 1 ORDER BY email_key;
+            ```
+            Output:
+            ```text
+            email_key | copies | ids
+            ----------+--------+----
+            a@x.com   | 2      | 1,3
+            b@x.com   | 2      | 2,5
+            (2 rows)
+            ```
+            PostgreSQL: `string_agg(id::text, ',')`; MySQL: GROUP_CONCAT.
+        - q: 'Query: Duplicate primary key in a staging table (no constraint)'
+          a: |
+            Staging tables often have no keys — check before loading.
+            ```sql
+            CREATE TABLE staging (id INTEGER, sku TEXT);
+            INSERT INTO staging VALUES (1,'A'),(2,'B'),(2,'B2'),(3,'C'),(3,'C'),(3,'C3');
+            SELECT id, COUNT(*) AS copies FROM staging GROUP BY id HAVING COUNT(*) > 1;
+            ```
+            Output:
+            ```text
+            id | copies
+            ---+-------
+            2  | 2
+            3  | 3
+            (2 rows)
+            ```
+            A failed check here prevents a primary-key error halfway through the load.
+        - q: 'Query: Exact duplicate rows (all columns)'
+          a: |
+            Group by every column.
+            ```sql
+            CREATE TABLE events (user_id INTEGER, action TEXT, at TEXT);
+            INSERT INTO events VALUES (1,'login','10:00'),(1,'login','10:00'),(2,'logout','11:00'),(1,'login','10:05');
+            SELECT user_id, action, at, COUNT(*) AS copies FROM events GROUP BY user_id, action, at HAVING COUNT(*) > 1;
+            ```
+            Output:
+            ```text
+            user_id | action | at    | copies
+            --------+--------+-------+-------
+            1       | login  | 10:00 | 2
+            (1 row)
+            ```
+            Duplicates like this often come from retried messages without idempotency.
+      - type: heading
+        text: NULL, blank, format and range checks
+      - type: qa
+        items:
+        - q: '★ Query: Mandatory fields that are NULL or blank'
+          a: |
+            Find rows violating "required" rules that the schema does not enforce.
+            ```sql
+            CREATE TABLE customers (id INTEGER, name TEXT, email TEXT, phone TEXT);
+            INSERT INTO customers VALUES (1,'Ann','a@x.com','999'),(2,'','b@x.com',NULL),(3,'Cid',NULL,'888'),(4,'  ','d@x.com','777');
+            SELECT id FROM customers WHERE name IS NULL OR TRIM(name) = '' OR email IS NULL OR TRIM(email) = '' ORDER BY id;
+            ```
+            Output:
+            ```text
+            id
+            --
+            2
+            3
+            4
+            (3 rows)
+            ```
+            Same everywhere. Oracle stores '' as NULL, so only the IS NULL test is needed there.
+        - q: 'Query: Values outside an allowed list'
+          a: |
+            Find invalid status codes.
+            ```sql
+            CREATE TABLE orders (id INTEGER, status TEXT);
+            INSERT INTO orders VALUES (1,'NEW'),(2,'PAID'),(3,'paid'),(4,'SHIPPED'),(5,'UNKNOWN'),(6,NULL);
+            SELECT id, status FROM orders WHERE status IS NULL OR status NOT IN ('NEW','PAID','SHIPPED','CANCELLED') ORDER BY id;
+            ```
+            Output:
+            ```text
+            id | status
+            ---+--------
+            3  | paid
+            5  | UNKNOWN
+            6  | NULL
+            (3 rows)
+            ```
+            'paid' fails because the comparison is case-sensitive in SQLite and PostgreSQL (MySQL's default collation would accept it).
+        - q: 'Query: Numeric range check'
+          a: |
+            Find impossible values.
+            ```sql
+            CREATE TABLE people (id INTEGER, age INTEGER, discount_pct INTEGER);
+            INSERT INTO people VALUES (1,34,10),(2,-1,5),(3,150,0),(4,28,120),(5,45,NULL);
+            SELECT id, age, discount_pct FROM people WHERE age NOT BETWEEN 0 AND 120 OR discount_pct NOT BETWEEN 0 AND 100 ORDER BY id;
+            ```
+            Output:
+            ```text
+            id | age | discount_pct
+            ---+-----+-------------
+            2  | -1  | 5
+            3  | 150 | 0
+            4  | 28  | 120
+            (3 rows)
+            ```
+            Row 5 is not flagged: NULL NOT BETWEEN … is unknown. Add `OR discount_pct IS NULL` if NULL is invalid.
+        - q: 'Query: Date logic checks'
+          a: |
+            End before start, or dates in the future.
+            ```sql
+            CREATE TABLE subscriptions (id INTEGER, start_date TEXT, end_date TEXT, created TEXT);
+            INSERT INTO subscriptions VALUES (1,'2026-01-01','2026-12-31','2025-12-20'),(2,'2026-05-01','2026-04-01','2026-04-20'),(3,'2026-02-01','2027-01-31','2027-03-01');
+            SELECT id, CASE WHEN end_date < start_date THEN 'end before start' WHEN created > '2026-12-11' THEN 'created in future' END AS problem
+            FROM subscriptions WHERE end_date < start_date OR created > '2026-12-11' ORDER BY id;
+            ```
+            Output:
+            ```text
+            id | problem
+            ---+------------------
+            2  | end before start
+            3  | created in future
+            (2 rows)
+            ```
+            Use CURRENT_DATE (or a parameter) in real tests instead of a fixed date.
+        - q: 'Query: Format check on codes (fixed length and characters)'
+          a: |
+            Validate a postal code is exactly 6 digits.
+            ```sql
+            CREATE TABLE addresses (id INTEGER, pin TEXT);
+            INSERT INTO addresses VALUES (1,'411001'),(2,'41100'),(3,'4110O1'),(4,'560 001'),(5,'110001');
+            SELECT id, pin FROM addresses WHERE LENGTH(pin) <> 6 OR pin GLOB '*[^0-9]*' ORDER BY id;
+            ```
+            Output:
+            ```text
+            id | pin
+            ---+--------
+            2  | 41100
+            3  | 4110O1
+            4  | 560 001
+            (3 rows)
+            ```
+            MySQL: `pin NOT REGEXP '^[0-9]{6}$'`; PostgreSQL: `pin !~ '^[0-9]{6}$'`.
+        - q: 'Query: Leading/trailing whitespace check'
+          a: |
+            Find values that will fail exact-match lookups.
+            ```sql
+            CREATE TABLE products (id INTEGER, sku TEXT);
+            INSERT INTO products VALUES (1,'A100'),(2,' A101'),(3,'A102 '),(4,'A 103');
+            SELECT id, '[' || sku || ']' AS sku_shown FROM products WHERE sku <> TRIM(sku);
+            ```
+            Output:
+            ```text
+            id | sku_shown
+            ---+----------
+            2  | [ A101]
+            3  | [A102 ]
+            (2 rows)
+            ```
+            Inner spaces (A 103) need a separate pattern check.
+  advanced:
+    interview_questions:
+      blocks:
+      - type: heading
+        text: ETL and migration validation
+      - type: qa
+        items:
+        - q: '★ Query: Transformation rule check (target = f(source))'
+          a: |
+            Verify the target column was computed correctly from the source.
+            ```sql
+            CREATE TABLE src (id INTEGER, first TEXT, last TEXT, price_paise INTEGER);
+            CREATE TABLE tgt (id INTEGER, full_name TEXT, price_rupees REAL);
+            INSERT INTO src VALUES (1,'asha','rao',12550),(2,'ravi','k',9900),(3,'meera','iyer',100);
+            INSERT INTO tgt VALUES (1,'Asha Rao',125.5),(2,'Ravi K',99.0),(3,'Meera Iyer',10.0);
+            SELECT s.id, t.price_rupees AS actual, s.price_paise / 100.0 AS expected FROM src s JOIN tgt t ON t.id = s.id
+            WHERE t.price_rupees <> s.price_paise / 100.0
+               OR t.full_name <> UPPER(SUBSTR(s.first,1,1)) || SUBSTR(s.first,2) || ' ' || UPPER(SUBSTR(s.last,1,1)) || SUBSTR(s.last,2);
+            ```
+            Output:
+            ```text
+            id | actual | expected
+            ---+--------+---------
+            3  | 10.0   | 1.0
+            (1 row)
+            ```
+            Re-implement the rule in SQL and compare. For floating values compare with a tolerance: `ABS(a - b) > 0.005`.
+        - q: 'Query: Incremental load — only new or changed rows'
+          a: |
+            Select source rows changed after the last successful load watermark.
+            ```sql
+            CREATE TABLE src (id INTEGER, name TEXT, updated_at TEXT);
+            CREATE TABLE etl_watermark (table_name TEXT, last_loaded TEXT);
+            INSERT INTO src VALUES (1,'Ann','2026-03-01 10:00'),(2,'Bob','2026-03-05 09:00'),(3,'Cid','2026-03-06 12:00');
+            INSERT INTO etl_watermark VALUES ('src','2026-03-04 00:00');
+            SELECT id, name FROM src WHERE updated_at > (SELECT last_loaded FROM etl_watermark WHERE table_name = 'src') ORDER BY id;
+            ```
+            Output:
+            ```text
+            id | name
+            ---+-----
+            2  | Bob
+            3  | Cid
+            (2 rows)
+            ```
+            Test the boundary: a row updated exactly at the watermark must be loaded once, not zero or two times (> vs >=).
+        - q: 'Query: SCD Type 2 check — exactly one current row per key'
+          a: |
+            History tables must have one open (current) version per business key.
+            ```sql
+            CREATE TABLE dim_customer (customer_id INTEGER, city TEXT, valid_from TEXT, valid_to TEXT, is_current INTEGER);
+            INSERT INTO dim_customer VALUES (1,'Pune','2025-01-01','2026-02-01',0),(1,'Goa','2026-02-01','9999-12-31',1),
+            (2,'Agra','2025-05-01','9999-12-31',1),(2,'Delhi','2026-01-01','9999-12-31',1),(3,'Kochi','2025-01-01','2026-01-01',0);
+            SELECT customer_id, SUM(is_current) AS current_rows FROM dim_customer GROUP BY customer_id HAVING SUM(is_current) <> 1 ORDER BY customer_id;
+            ```
+            Output:
+            ```text
+            customer_id | current_rows
+            ------------+-------------
+            2           | 2
+            3           | 0
+            (2 rows)
+            ```
+            Customer 2 has two current rows, customer 3 none — both are defects.
+        - q: 'Query: SCD Type 2 check — no overlapping validity periods'
+          a: |
+            Self join versions of the same key whose date ranges overlap.
+            ```sql
+            CREATE TABLE dim_customer (customer_id INTEGER, version INTEGER, valid_from TEXT, valid_to TEXT);
+            INSERT INTO dim_customer VALUES (1,1,'2025-01-01','2025-06-30'),(1,2,'2025-07-01','9999-12-31'),(2,1,'2025-01-01','2025-12-31'),(2,2,'2025-11-01','9999-12-31');
+            SELECT a.customer_id, a.version AS v1, b.version AS v2 FROM dim_customer a JOIN dim_customer b
+              ON a.customer_id = b.customer_id AND a.version < b.version AND a.valid_from <= b.valid_to AND b.valid_from <= a.valid_to;
+            ```
+            Output:
+            ```text
+            customer_id | v1 | v2
+            ------------+----+---
+            2           | 1  | 2
+            (1 row)
+            ```
+            Use < instead of <= if the end date is exclusive in your model.
+        - q: 'Query: Sequence gaps in a load (missing batch numbers)'
+          a: |
+            Find skipped batch ids with LAG.
+            ```sql
+            CREATE TABLE loads (batch_id INTEGER, loaded_at TEXT);
+            INSERT INTO loads VALUES (101,'2026-03-01'),(102,'2026-03-02'),(104,'2026-03-04'),(105,'2026-03-05'),(108,'2026-03-08');
+            SELECT prev + 1 AS missing_from, batch_id - 1 AS missing_to FROM (SELECT batch_id, LAG(batch_id) OVER (ORDER BY batch_id) AS prev FROM loads)
+            WHERE batch_id - prev > 1;
+            ```
+            Output:
+            ```text
+            missing_from | missing_to
+            -------------+-----------
+            103          | 103
+            106          | 107
+            (2 rows)
+            ```
+            Same in MySQL 8 and PostgreSQL.
+        - q: 'Query: Freshness check — latest data is recent enough'
+          a: |
+            Fail if the newest row is older than the agreed lag.
+            ```sql
+            CREATE TABLE metrics (id INTEGER, recorded_at TEXT);
+            INSERT INTO metrics VALUES (1,'2026-12-10 22:00:00'),(2,'2026-12-11 05:30:00');
+            SELECT MAX(recorded_at) AS latest,
+              CASE WHEN MAX(recorded_at) >= datetime('2026-12-11 08:00:00', '-6 hours') THEN 'FRESH' ELSE 'STALE' END AS status
+            FROM metrics;
+            ```
+            Output:
+            ```text
+            latest              | status
+            --------------------+-------
+            2026-12-11 05:30:00 | FRESH
+            (1 row)
+            ```
+            Use the current time in production monitors (`datetime('now')`, `NOW()`, `now()`).
+        - q: 'Query: Distribution drift between two loads'
+          a: |
+            Compare the share of each category between yesterday and today.
+            ```sql
+            CREATE TABLE load_a (category TEXT);
+            CREATE TABLE load_b (category TEXT);
+            INSERT INTO load_a VALUES ('web'),('web'),('web'),('ios'),('android');
+            INSERT INTO load_b VALUES ('web'),('ios'),('ios'),('ios'),('android');
+            WITH a AS (SELECT category, 1.0 * COUNT(*) / (SELECT COUNT(*) FROM load_a) AS share FROM load_a GROUP BY category),
+                 b AS (SELECT category, 1.0 * COUNT(*) / (SELECT COUNT(*) FROM load_b) AS share FROM load_b GROUP BY category)
+            SELECT a.category, ROUND(a.share, 2) AS before, ROUND(b.share, 2) AS after FROM a JOIN b ON b.category = a.category
+            WHERE ABS(a.share - b.share) > 0.2 ORDER BY a.category;
+            ```
+            Output:
+            ```text
+            category | before | after
+            ---------+--------+------
+            ios      | 0.2    | 0.6
+            web      | 0.6    | 0.2
+            (2 rows)
+            ```
+            A simple anomaly check before a full data-quality tool is in place.
+      - type: heading
+        text: API-to-database and test-data checks
+      - type: qa
+        items:
+        - q: '★ Query: Verify a record created by an API call'
+          a: |
+            After POST /users, assert the row exists with the right values and defaults.
+            ```sql
+            CREATE TABLE users (id INTEGER PRIMARY KEY, email TEXT, role TEXT DEFAULT 'viewer', status TEXT DEFAULT 'PENDING', created_at TEXT);
+            -- the API under test inserted this row
+            INSERT INTO users (id, email, created_at) VALUES (501, 'api.tc1@test.local', '2026-12-11 09:15:00');
+            SELECT COUNT(*) AS found, MAX(role) AS role, MAX(status) AS status FROM users WHERE email = 'api.tc1@test.local';
+            ```
+            Output:
+            ```text
+            found | role   | status
+            ------+--------+--------
+            1     | viewer | PENDING
+            (1 row)
+            ```
+            Query by a unique value your test generated (email, request id), never by "latest row" — other tests may insert at the same time.
+        - q: 'Query: Verify a status change and its audit trail'
+          a: |
+            An API update must change the row and write history.
+            ```sql
+            CREATE TABLE orders (id INTEGER PRIMARY KEY, status TEXT);
+            CREATE TABLE order_history (order_id INTEGER, old_status TEXT, new_status TEXT);
+            INSERT INTO orders VALUES (77, 'SHIPPED');
+            INSERT INTO order_history VALUES (77, 'NEW', 'PAID'), (77, 'PAID', 'SHIPPED');
+            SELECT o.status, (SELECT COUNT(*) FROM order_history h WHERE h.order_id = o.id) AS history_rows,
+                   (SELECT new_status FROM order_history h WHERE h.order_id = o.id ORDER BY rowid DESC LIMIT 1) AS last_history_status
+            FROM orders o WHERE o.id = 77;
+            ```
+            Output:
+            ```text
+            status  | history_rows | last_history_status
+            --------+--------------+--------------------
+            SHIPPED | 2            | SHIPPED
+            (1 row)
+            ```
+            The last history entry must equal the current status — a cheap consistency assertion.
+        - q: 'Query: Verify a soft delete hid the record everywhere'
+          a: |
+            The row must still exist but be excluded from the active view.
+            ```sql
+            CREATE TABLE users (id INTEGER PRIMARY KEY, email TEXT, deleted_at TEXT);
+            CREATE VIEW active_users AS SELECT * FROM users WHERE deleted_at IS NULL;
+            INSERT INTO users VALUES (1,'a@x.com',NULL),(2,'b@x.com','2026-12-11 10:00:00');
+            SELECT (SELECT COUNT(*) FROM users WHERE id = 2) AS row_kept, (SELECT COUNT(*) FROM active_users WHERE id = 2) AS visible;
+            ```
+            Output:
+            ```text
+            row_kept | visible
+            ---------+--------
+            1        | 0
+            (1 row)
+            ```
+            Expected: row_kept = 1, visible = 0.
+        - q: 'Query: Total in header equals sum of lines'
+          a: |
+            A classic consistency rule between header and detail tables.
+            ```sql
+            CREATE TABLE orders (id INTEGER PRIMARY KEY, total INTEGER);
+            CREATE TABLE order_lines (order_id INTEGER, qty INTEGER, price INTEGER);
+            INSERT INTO orders VALUES (1, 700),(2, 450),(3, 90);
+            INSERT INTO order_lines VALUES (1,2,250),(1,1,200),(2,3,150),(3,1,100);
+            SELECT o.id, o.total, SUM(l.qty * l.price) AS lines_total FROM orders o JOIN order_lines l ON l.order_id = o.id
+            GROUP BY o.id, o.total HAVING o.total <> SUM(l.qty * l.price);
+            ```
+            Output:
+            ```text
+            id | total | lines_total
+            ---+-------+------------
+            3  | 90    | 100
+            (1 row)
+            ```
+            Order 3 header says 90 but lines add up to 100.
+        - q: 'Query: Seed test data idempotently'
+          a: |
+            Insert reference data only if missing, so the setup can run many times.
+            ```sql
+            CREATE TABLE roles (code TEXT PRIMARY KEY, label TEXT);
+            INSERT INTO roles VALUES ('admin','Administrator');
+            INSERT INTO roles (code, label) VALUES ('admin','Administrator'),('qa','QA Engineer'),('viewer','Viewer') ON CONFLICT(code) DO NOTHING;
+            INSERT INTO roles (code, label) VALUES ('admin','Administrator'),('qa','QA Engineer'),('viewer','Viewer') ON CONFLICT(code) DO NOTHING;
+            SELECT * FROM roles ORDER BY code;
+            ```
+            Output:
+            ```text
+            code   | label
+            -------+--------------
+            admin  | Administrator
+            qa     | QA Engineer
+            viewer | Viewer
+            (3 rows)
+            ```
+            MySQL: INSERT IGNORE or ON DUPLICATE KEY UPDATE code = code.
+        - q: 'Query: Clean up test data in child-to-parent order'
+          a: |
+            Delete children first so foreign keys do not block the cleanup.
+            ```sql
+            PRAGMA foreign_keys = ON;
+            CREATE TABLE customers (id INTEGER PRIMARY KEY, email TEXT);
+            CREATE TABLE orders (id INTEGER PRIMARY KEY, customer_id INTEGER REFERENCES customers(id));
+            INSERT INTO customers VALUES (1,'real@corp.com'),(2,'tc_9@test.local');
+            INSERT INTO orders VALUES (10,1),(11,2),(12,2);
+            DELETE FROM orders WHERE customer_id IN (SELECT id FROM customers WHERE email LIKE '%@test.local');
+            DELETE FROM customers WHERE email LIKE '%@test.local';
+            SELECT (SELECT COUNT(*) FROM customers) AS customers_left, (SELECT COUNT(*) FROM orders) AS orders_left;
+            ```
+            Output:
+            ```text
+            customers_left | orders_left
+            ---------------+------------
+            1              | 1
+            (1 row)
+            ```
+            Use a reserved test domain or tag so cleanup can never touch real data.
+        - q: 'Query: Data-quality scorecard in one query'
+          a: |
+            Several checks summarised as counts of bad rows.
+            ```sql
+            CREATE TABLE customers (id INTEGER, email TEXT, country TEXT, signup TEXT);
+            INSERT INTO customers VALUES (1,'a@x.com','IN','2026-01-01'),(2,NULL,'IN','2026-01-05'),(3,'c@x.com','XX','2026-02-01'),(4,'a@x.com','US','2026-13-01'),(5,'e@x.com','UK','2026-03-01');
+            SELECT
+              SUM(email IS NULL) AS missing_email,
+              (SELECT COUNT(*) FROM (SELECT email FROM customers WHERE email IS NOT NULL GROUP BY email HAVING COUNT(*) > 1)) AS duplicate_emails,
+              SUM(country NOT IN ('IN','US','UK')) AS bad_country,
+              SUM(date(signup) IS NULL) AS bad_date,
+              COUNT(*) AS total_rows
+            FROM customers;
+            ```
+            Output:
+            ```text
+            missing_email | duplicate_emails | bad_country | bad_date | total_rows
+            --------------+------------------+-------------+----------+-----------
+            1             | 1                | 1           | 1        | 5
+            (1 row)
+            ```
+            Schedule a query like this after each load and alert when any count is above zero.
+        - q: 'Query: Compare two query results for a regression test'
+          a: |
+            Run old and new versions of a report query and diff them.
+            ```sql
+            CREATE TABLE sales (region TEXT, amount INTEGER, refunded INTEGER);
+            INSERT INTO sales VALUES ('N',100,0),('N',50,1),('S',80,0),('S',20,0);
+            WITH old_report AS (SELECT region, SUM(amount) AS total FROM sales GROUP BY region),
+                 new_report AS (SELECT region, SUM(CASE WHEN refunded = 0 THEN amount ELSE 0 END) AS total FROM sales GROUP BY region)
+            SELECT 'old' AS version, * FROM (SELECT * FROM old_report EXCEPT SELECT * FROM new_report)
+            UNION ALL
+            SELECT 'new', * FROM (SELECT * FROM new_report EXCEPT SELECT * FROM old_report)
+            ORDER BY region, version;
+            ```
+            Output:
+            ```text
+            version | region | total
+            --------+--------+------
+            new     | N      | 100
+            old     | N      | 150
+            (2 rows)
+            ```
+            An intentional change (excluding refunds) shows up as a controlled diff for region N only.

@@ -1,0 +1,378 @@
+slug: pact-consumer-tests
+title: 'Pact: Consumer-Driven Contract Tests (Consumer Side)'
+summary: What consumer-driven contract testing is, how a Pact consumer test describes the requests a client makes and the responses it needs, how the mock server checks the client, and what the generated pact file contains.
+baseDifficulty: intermediate
+estMinutes: 35
+technologies:
+- api-testing
+- java
+techVersionNote: Pact JVM 4.7.7 (junit5 consumer/provider, Pact spec V4), JUnit 6.1.3 via junit-bom, Java 17+. Not yet run (audit pending).
+provenance:
+  authorKind: ai
+  model: claude-opus-5-5
+  promptVersion: deep-api-2
+prerequisites:
+- slug: wiremock-stubbing-and-request-matching
+  strength: recommended
+objectives:
+  beginner:
+  - Explain consumer-driven contracts and where they fit.
+  - Write Pact consumer tests with JUnit 5.
+  - Read a generated pact file.
+references:
+- url: https://docs.pact.io/
+  title: Pact documentation
+  publisher: Pact Foundation
+  isOfficial: true
+- url: https://docs.pact.io/implementation_guides/jvm/consumer/junit5
+  title: Pact JVM — JUnit 5 consumer
+  publisher: Pact Foundation
+  isOfficial: true
+- url: https://docs.pact.io/pact_broker/can_i_deploy
+  title: Pact Broker — can-i-deploy
+  publisher: Pact Foundation
+  isOfficial: true
+levels:
+  beginner:
+    what_is:
+      blocks:
+      - type: paragraph
+        text: '**Contract testing** checks that two services agree on their API without running them together. In Pact''s **consumer-driven** style, the consumer (here, the shop) writes tests that say: "when I send *this* request, I need a response like *this*". Pact runs a mock server that answers exactly that, runs the consumer''s real client code against it, and — if the client behaves — writes the expectations to a **pact file** (JSON). The provider later replays the file against the real API (provider verification). Each side is tested alone, quickly, yet the two are kept in step.'
+    why_exists:
+      blocks:
+      - type: heading
+        text: When a tester uses this
+      - type: list
+        items:
+        - Microservices owned by different teams.
+        - Replacing slow, flaky end-to-end tests for integration checks.
+        - 'Before changing an API: knowing which consumers use which fields.'
+        - Front-end/back-end and mobile/back-end pairs.
+    simple_explanation:
+      blocks:
+      - type: table
+        caption: End-to-end tests versus contract tests
+        headers:
+        - ''
+        - End-to-end
+        - Contract (Pact)
+        rows:
+        - - Needs all services running
+          - 'Yes'
+          - 'No'
+        - - Speed
+          - Slow
+          - Fast, unit-test like
+        - - Failure points to
+          - Somewhere in the system
+          - The exact interaction and field
+        - - Checks business flows
+          - 'Yes'
+          - No — only the API agreement
+        - - Who writes it
+          - Often a QA team
+          - Consumer team, verified by provider team
+      - type: steps
+        items:
+        - title: Consumer test
+          text: Describe interaction; run client against Pact mock server
+        - title: Pact file
+          text: target/pacts/shop-books-api.json
+        - title: Share
+          text: Copy, or publish to a Pact Broker
+        - title: Provider verification
+          text: Replay each interaction against the real provider
+        - title: Can I deploy?
+          text: The broker answers whether versions are compatible
+    practical_implementation:
+      blocks:
+      - type: paragraph
+        text: Maven project for both sides of the contract (consumer and provider tests live together here to keep the lesson small; in real life they are in two repositories).
+      - type: code
+        language: xml
+        caption: pom.xml
+        code: |
+          <?xml version="1.0" encoding="UTF-8"?>
+          <project xmlns="http://maven.apache.org/POM/4.0.0"
+                   xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+                   xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
+            <modelVersion>4.0.0</modelVersion>
+            <groupId>com.example</groupId>
+            <artifactId>shop-contract-tests</artifactId>
+            <version>1.0-SNAPSHOT</version>
+
+            <properties>
+              <maven.compiler.release>17</maven.compiler.release>
+              <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
+              <pact.version>4.7.7</pact.version>
+            </properties>
+
+            <!-- Pact pulls in JUnit 5 jars; the BOM lines every JUnit module up on one version -->
+            <dependencyManagement>
+              <dependencies>
+                <dependency>
+                  <groupId>org.junit</groupId>
+                  <artifactId>junit-bom</artifactId>
+                  <version>6.1.3</version>
+                  <type>pom</type>
+                  <scope>import</scope>
+                </dependency>
+              </dependencies>
+            </dependencyManagement>
+
+            <dependencies>
+              <dependency>
+                <groupId>com.fasterxml.jackson.core</groupId>
+                <artifactId>jackson-databind</artifactId>
+                <version>2.23.0</version>
+              </dependency>
+              <!-- Consumer side: a Pact mock server and the DSL to describe expectations -->
+              <dependency>
+                <groupId>au.com.dius.pact.consumer</groupId>
+                <artifactId>junit5</artifactId>
+                <version>${pact.version}</version>
+                <scope>test</scope>
+              </dependency>
+              <!-- Provider side: replays the pact against the real API -->
+              <dependency>
+                <groupId>au.com.dius.pact.provider</groupId>
+                <artifactId>junit5</artifactId>
+                <version>${pact.version}</version>
+                <scope>test</scope>
+              </dependency>
+              <dependency>
+                <groupId>org.junit.jupiter</groupId>
+                <artifactId>junit-jupiter</artifactId>
+                <scope>test</scope>
+              </dependency>
+            </dependencies>
+
+            <build>
+              <plugins>
+                <plugin>
+                  <groupId>org.apache.maven.plugins</groupId>
+                  <artifactId>maven-surefire-plugin</artifactId>
+                  <version>3.6.1</version>
+                </plugin>
+              </plugins>
+            </build>
+          </project>
+      - type: code
+        language: java
+        caption: src/main/java/com/example/shop/BooksClient.java
+        code: |
+          package com.example.shop;
+
+          import com.fasterxml.jackson.databind.DeserializationFeature;
+          import com.fasterxml.jackson.databind.ObjectMapper;
+          import java.io.IOException;
+          import java.net.URI;
+          import java.net.http.HttpClient;
+          import java.net.http.HttpRequest;
+          import java.net.http.HttpResponse;
+          import java.util.Map;
+          import java.util.Optional;
+
+          /** The consumer: the shop's code that calls the books API. */
+          public class BooksClient {
+
+              /** Only the fields the shop uses. The contract will cover exactly these. */
+              public record Book(int id, String title, String author, boolean available) {}
+
+              private final HttpClient http = HttpClient.newHttpClient();
+              private final ObjectMapper json = new ObjectMapper()
+                  .configure(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES, false); // tolerant reader
+              private final String baseUrl;
+
+              public BooksClient(String baseUrl) {
+                  this.baseUrl = baseUrl;
+              }
+
+              public Optional<Book> findBook(int id) throws IOException, InterruptedException {
+                  HttpRequest request = HttpRequest.newBuilder(URI.create(baseUrl + "/books/" + id))
+                      .header("Accept", "application/json").GET().build();
+                  HttpResponse<String> response = http.send(request, HttpResponse.BodyHandlers.ofString());
+                  if (response.statusCode() == 404) return Optional.empty();
+                  if (response.statusCode() != 200) throw new IOException("Unexpected status " + response.statusCode());
+                  return Optional.of(json.readValue(response.body(), Book.class));
+              }
+
+              public Book addBook(String token, String title, String author, int year) throws IOException, InterruptedException {
+                  String body = json.writeValueAsString(Map.of("title", title, "author", author, "year", year));
+                  HttpRequest request = HttpRequest.newBuilder(URI.create(baseUrl + "/books"))
+                      .header("Content-Type", "application/json")
+                      .header("Authorization", "Bearer " + token)
+                      .POST(HttpRequest.BodyPublishers.ofString(body)).build();
+                  HttpResponse<String> response = http.send(request, HttpResponse.BodyHandlers.ofString());
+                  if (response.statusCode() != 201) throw new IOException("Unexpected status " + response.statusCode());
+                  return json.readValue(response.body(), Book.class);
+              }
+          }
+      - type: paragraph
+        text: 'The consumer test: three interactions — a book that exists, one that does not, and adding a book. Each `@Pact` method defines one interaction; each `@Test` runs the real client against it. The mock server runs on port 3467.'
+      - type: code
+        language: java
+        caption: src/test/java/com/example/shop/BooksClientPactTest.java
+        code: |+
+          package com.example.shop;
+
+          import static org.junit.jupiter.api.Assertions.*;
+
+          import au.com.dius.pact.consumer.MockServer;
+          import au.com.dius.pact.consumer.dsl.PactDslJsonBody;
+          import au.com.dius.pact.consumer.dsl.PactDslWithProvider;
+          import au.com.dius.pact.consumer.junit5.PactConsumerTestExt;
+          import au.com.dius.pact.consumer.junit5.PactTestFor;
+          import au.com.dius.pact.core.model.V4Pact;
+          import au.com.dius.pact.core.model.annotations.Pact;
+          import com.example.shop.BooksClient.Book;
+          import java.util.Map;
+          import org.junit.jupiter.api.Test;
+          import org.junit.jupiter.api.extension.ExtendWith;
+
+          @ExtendWith(PactConsumerTestExt.class)
+          @PactTestFor(providerName = "books-api", port = "3467")
+          class BooksClientPactTest {
+
+              @Pact(consumer = "shop")   // Example 1: a book that exists
+              V4Pact bookOneExists(PactDslWithProvider builder) {
+                  return builder
+                      .given("book 1 exists")
+                      .uponReceiving("a request for book 1")
+                          .method("GET").path("/books/1").headers(Map.of("Accept", "application/json"))
+                      .willRespondWith()
+                          .status(200)
+                          .matchHeader("Content-Type", "application/json.*", "application/json; charset=utf-8")
+                          .body(new PactDslJsonBody()
+                              .integerType("id", 1)
+                              .stringType("title", "Clean Code")
+                              .stringType("author", "Robert C. Martin")
+                              .booleanType("available", true))
+                      .toPact(V4Pact.class);
+              }
+
+              @Pact(consumer = "shop")   // Example 2: a missing book
+              V4Pact bookDoesNotExist(PactDslWithProvider builder) {
+                  return builder
+                      .given("book 999 does not exist")
+                      .uponReceiving("a request for a missing book")
+                          .method("GET").path("/books/999")
+                      .willRespondWith().status(404)
+                      .toPact(V4Pact.class);
+              }
+
+              @Pact(consumer = "shop")   // Example 3: a write with a request body
+              V4Pact addBook(PactDslWithProvider builder) {
+                  return builder
+                      .given("alice is logged in")
+                      .uponReceiving("a request to add a book")
+                          .method("POST").path("/books")
+                          .headerFromProviderState("Authorization", "Bearer ${token}", "Bearer example-token")
+                          .matchHeader("Content-Type", "application/json.*", "application/json")
+                          .body(new PactDslJsonBody()
+                              .stringType("title", "Release It!")
+                              .stringType("author", "Michael Nygard")
+                              .integerType("year", 2018))
+                      .willRespondWith()
+                          .status(201)
+                          .body(new PactDslJsonBody()
+                              .integerType("id", 4)
+                              .stringType("title", "Release It!")
+                              .stringType("author", "Michael Nygard")
+                              .booleanType("available", true))
+                      .toPact(V4Pact.class);
+              }
+
+              @Test
+              @PactTestFor(pactMethod = "bookOneExists")
+              void readsABook(MockServer mockServer) throws Exception {
+                  Book book = new BooksClient(mockServer.getUrl()).findBook(1).orElseThrow();
+                  assertEquals("Clean Code", book.title());
+              }
+
+              @Test
+              @PactTestFor(pactMethod = "bookDoesNotExist")
+              void treatsA404AsEmpty(MockServer mockServer) throws Exception {
+                  assertTrue(new BooksClient(mockServer.getUrl()).findBook(999).isEmpty());
+              }
+
+              @Test
+              @PactTestFor(pactMethod = "addBook")
+              void addsABook(MockServer mockServer) throws Exception {
+                  Book book = new BooksClient(mockServer.getUrl()).addBook("example-token", "Release It!", "Michael Nygard", 2018);
+                  assertEquals(4, book.id());
+              }
+          }
+
+      - type: code
+        language: json
+        caption: 'Part of target/pacts/shop-books-api.json (Example 4: what the file contains)'
+        code: |+
+          {
+            "consumer": { "name": "shop" },
+            "provider": { "name": "books-api" },
+            "interactions": [
+              {
+                "type": "Synchronous/HTTP",
+                "description": "a request for book 1",
+                "providerStates": [ { "name": "book 1 exists" } ],
+                "request": { "method": "GET", "path": "/books/1", "headers": { "Accept": [ "application/json" ] } },
+                "response": {
+                  "status": 200,
+                  "body": { "content": { "id": 1, "title": "Clean Code", "author": "Robert C. Martin", "available": true } },
+                  "matchingRules": { "body": { "$.id": { "combine": "AND", "matchers": [ { "match": "integer" } ] } } }
+                }
+              }
+            ],
+            "metadata": { "pactSpecification": { "version": "4.0" } }
+          }
+
+      - type: code
+        language: bash
+        caption: Run (Example 5)
+        code: |+
+          mvn test -Dtest=BooksClientPactTest
+          # writes target/pacts/shop-books-api.json when all consumer tests pass
+
+    common_mistakes:
+      blocks:
+      - type: list
+        items:
+        - '**Testing the provider''s business rules in consumer tests.** Contracts cover what the consumer needs, not all provider behaviour.'
+        - '**Exact values everywhere.** Use type matchers so provider data can differ (see Pact: Matchers).'
+        - '**Contract for fields the consumer never uses.** Every extra field restricts the provider for no reason.'
+        - '**Calling the mock directly instead of the real client code.** The point is to test the consumer''s code.'
+    exercises_beginner:
+      blocks:
+      - type: exercise
+        prompt: Add an interaction for `GET /books?author=Martin` returning a list with at least one book. Which matcher do you use for the list?
+        solution: |
+          ```java
+          .uponReceiving("books by an author").method("GET").path("/books").query("author=Martin")
+          .willRespondWith().status(200)
+          .body(new PactDslJsonBody()
+              .minArrayLike("items", 1)
+                  .integerType("id", 1).stringType("title", "Clean Code").stringType("author", "Robert C. Martin")
+              .closeObject().closeArray())
+          ```
+          `minArrayLike(name, 1)` says "at least one element, each shaped like this".
+    interview_questions:
+      blocks:
+      - type: qa
+        items:
+        - q: What is consumer-driven contract testing?
+          a: Consumers record the interactions they rely on as contracts; providers verify they satisfy every consumer's contract, so incompatible changes are caught before release.
+        - q: What does a Pact consumer test actually test?
+          a: That the consumer's client code sends the described requests and can handle the described responses; the pact file is a by-product.
+        - q: Does contract testing replace end-to-end tests?
+          a: It replaces many integration checks, but a few end-to-end tests are still useful for critical business flows.
+    topic_assessment:
+      blocks:
+      - type: qa
+        items:
+        - q: What does a consumer test produce?
+          a: A pact file (JSON).
+        - q: Who verifies the pact?
+          a: The provider, against its real API.
+        - q: Annotation that defines an interaction?
+          a: '`@Pact`.'

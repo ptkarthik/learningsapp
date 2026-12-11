@@ -1,0 +1,1007 @@
+slug: python-coding-function-decorator-and-closure-programs
+title: 'Python Coding Programs: Functions, Decorators and Closures'
+summary: Complete, runnable Python programs on *args and **kwargs, keyword-only and positional-only parameters, default-argument traps, lambda with map, filter and sorted, closures and nonlocal, counters, decorators for timing, logging, retry, caching and validation, decorators with arguments, class decorators, functools.wraps, partial, lru_cache, singledispatch and higher-order functions — each with full code, real output and explanation.
+baseDifficulty: intermediate
+estMinutes: 30
+technologies:
+- python
+techVersionNote: Python 3.11+. Written content-first; answers not yet audited.
+provenance:
+  authorKind: ai
+  model: claude-opus-5-5
+  promptVersion: iq-1
+prerequisites:
+- slug: python-interview-functions-decorators-generators
+  strength: recommended
+objectives:
+  beginner:
+  - Answer the fresher-level questions on this topic clearly, with a small example.
+  intermediate:
+  - Answer 2–5-year-experience questions, including output and coding questions.
+  advanced:
+  - 'Handle senior and scenario questions: trade-offs, internals and design.'
+references:
+- url: https://docs.python.org/3/tutorial/index.html
+  title: The Python Tutorial
+  publisher: Python Software Foundation
+  isOfficial: true
+- url: https://docs.python.org/3/library/index.html
+  title: The Python Standard Library
+  publisher: Python Software Foundation
+  isOfficial: true
+- url: https://docs.python.org/3/reference/index.html
+  title: The Python Language Reference
+  publisher: Python Software Foundation
+  isOfficial: true
+levels:
+  beginner:
+    simple_explanation:
+      blocks:
+      - type: heading
+        text: How to use this bank
+      - type: list
+        items:
+        - ★ marks the most-asked programs.
+        - A decorator is a function that takes a function and returns a replacement; @deco is just f = deco(f).
+        - Always use functools.wraps so the wrapped function keeps its name and docstring.
+        - Default argument values are evaluated once, at definition time — never use a mutable default.
+    interview_questions:
+      blocks:
+      - type: heading
+        text: Function basics
+      - type: qa
+        items:
+        - q: '★ Program: *args and **kwargs'
+          a: |
+            Collect extra positional arguments into a tuple and keyword arguments into a dict.
+            ```python
+            def report(title, *args, **kwargs):
+                print(title, args, kwargs)
+
+
+            def total(*nums):
+                return sum(nums)
+
+
+            if __name__ == "__main__":
+                report("run", 1, 2, env="qa", retries=3)
+                print(total(), total(1, 2, 3))
+                values = [4, 5]
+                opts = {"env": "prod"}
+                report("unpacked", *values, **opts)
+            ```
+            Output:
+            ```text
+            run (1, 2) {'env': 'qa', 'retries': 3}
+            0 6
+            unpacked (4, 5) {'env': 'prod'}
+            ```
+            `*` and `**` also unpack at the call site.
+        - q: '★ Program: Mutable default argument trap'
+          a: |
+            The default list is created once and shared between calls.
+            ```python
+            def add_bad(item, items=[]):
+                items.append(item)
+                return items
+
+
+            def add_good(item, items=None):
+                if items is None:
+                    items = []
+                items.append(item)
+                return items
+
+
+            if __name__ == "__main__":
+                print(add_bad(1), add_bad(2))
+                print(add_good(1), add_good(2))
+                print(add_bad.__defaults__)
+            ```
+            Output:
+            ```text
+            [1, 2] [1, 2]
+            [1] [2]
+            ([1, 2],)
+            ```
+            Use `None` as the sentinel and create the list inside the function.
+        - q: '★ Program: Keyword-only and positional-only parameters'
+          a: |
+            `/` ends positional-only parameters; `*` starts keyword-only ones.
+            ```python
+            def connect(host, /, port=443, *, timeout=10, secure=True):
+                return f"{host}:{port} timeout={timeout} secure={secure}"
+
+
+            if __name__ == "__main__":
+                print(connect("api.test"))
+                print(connect("api.test", 8443, timeout=5))
+                for call in ("connect(host='x')", "connect('x', 80, 5)"):
+                    try:
+                        eval(call)
+                    except TypeError as e:
+                        print("TypeError:", e)
+            ```
+            Output:
+            ```text
+            api.test:443 timeout=10 secure=True
+            api.test:8443 timeout=5 secure=True
+            TypeError: connect() got some positional-only arguments passed as keyword arguments: 'host'
+            TypeError: connect() takes from 1 to 2 positional arguments but 3 were given
+            ```
+            Keyword-only flags make call sites readable: `connect(h, secure=False)`.
+        - q: '★ Program: lambda with sorted, map and filter'
+          a: |
+            Small anonymous functions as arguments.
+            ```python
+            if __name__ == "__main__":
+                users = [("ann", 31), ("bob", 25), ("cid", 40)]
+                print(sorted(users, key=lambda u: u[1]))
+                print(list(map(lambda u: u[0].upper(), users)))
+                print(list(filter(lambda u: u[1] > 30, users)))
+                print([u[0].upper() for u in users if u[1] > 30])
+            ```
+            Output:
+            ```text
+            [('bob', 25), ('ann', 31), ('cid', 40)]
+            ['ANN', 'BOB', 'CID']
+            [('ann', 31), ('cid', 40)]
+            ['ANN', 'CID']
+            ```
+            A comprehension is often clearer than map/filter with a lambda.
+        - q: 'Program: Return multiple values from a function'
+          a: |
+            Python returns a tuple, which you unpack.
+            ```python
+            def stats(nums):
+                return min(nums), max(nums), sum(nums) / len(nums)
+
+
+            if __name__ == "__main__":
+                lo, hi, avg = stats([4, 8, 15, 16, 23, 42])
+                print(lo, hi, round(avg, 2))
+                result = stats([1, 2, 3])
+                print(type(result).__name__, result)
+            ```
+            Output:
+            ```text
+            4 42 18.0
+            tuple (1, 3, 2.0)
+            ```
+            For many values, return a dataclass or NamedTuple for readability.
+        - q: 'Program: Functions are first-class objects'
+          a: |
+            Store functions in dicts and pass them around — a dispatch table.
+            ```python
+            def add(a, b): return a + b
+            def sub(a, b): return a - b
+            def mul(a, b): return a * b
+
+
+            OPS = {"+": add, "-": sub, "*": mul}
+
+
+            def calc(expr: str) -> int:
+                a, op, b = expr.split()
+                return OPS[op](int(a), int(b))
+
+
+            if __name__ == "__main__":
+                for e in ["3 + 4", "10 - 7", "6 * 7"]:
+                    print(e, "=", calc(e))
+                print(add.__name__, callable(add))
+            ```
+            Output:
+            ```text
+            3 + 4 = 7
+            10 - 7 = 3
+            6 * 7 = 42
+            add True
+            ```
+            A dispatch dict replaces long if/elif chains.
+        - q: 'Program: Variable scope — local, global and LEGB'
+          a: |
+            Assignment inside a function creates a local unless declared global.
+            ```python
+            counter = 0
+
+
+            def bump_wrong():
+                try:
+                    counter += 1
+                except UnboundLocalError as e:
+                    print("UnboundLocalError:", e)
+
+
+            def bump_right():
+                global counter
+                counter += 1
+
+
+            if __name__ == "__main__":
+                bump_wrong()
+                bump_right()
+                bump_right()
+                print(counter)
+            ```
+            Output:
+            ```text
+            UnboundLocalError: cannot access local variable 'counter' where it is not associated with a value
+            2
+            ```
+            Name lookup order is Local, Enclosing, Global, Built-in (LEGB).
+      - type: heading
+        text: Closures
+      - type: qa
+        items:
+        - q: '★ Program: Closure counter with nonlocal'
+          a: |
+            The inner function remembers variables of the enclosing scope.
+            ```python
+            def make_counter():
+                count = 0
+
+                def inc():
+                    nonlocal count
+                    count += 1
+                    return count
+
+                return inc
+
+
+            if __name__ == "__main__":
+                c1, c2 = make_counter(), make_counter()
+                print(c1(), c1(), c1(), c2())
+                print(c1.__closure__[0].cell_contents)
+            ```
+            Output:
+            ```text
+            1 2 3 1
+            3
+            ```
+            Without `nonlocal`, `count += 1` would raise UnboundLocalError.
+        - q: '★ Program: Closure factory (make multiplier functions)'
+          a: |
+            Each returned function carries its own captured value.
+            ```python
+            def multiplier(n):
+                def mul(x):
+                    return x * n
+                return mul
+
+
+            if __name__ == "__main__":
+                double, triple = multiplier(2), multiplier(3)
+                print(double(5), triple(5))
+                print([f(10) for f in map(multiplier, [1, 2, 3])])
+            ```
+            Output:
+            ```text
+            10 15
+            [10, 20, 30]
+            ```
+            Closures are a lightweight alternative to a class with one method.
+        - q: '★ Program: Late binding closure trap in a loop'
+          a: |
+            Closures capture the variable, not its value at creation time.
+            ```python
+            if __name__ == "__main__":
+                funcs = [lambda: i for i in range(3)]
+                print([f() for f in funcs])
+                fixed = [lambda i=i: i for i in range(3)]
+                print([f() for f in fixed])
+            ```
+            Output:
+            ```text
+            [2, 2, 2]
+            [0, 1, 2]
+            ```
+            A default argument snapshots the value; `functools.partial` also works.
+  intermediate:
+    interview_questions:
+      blocks:
+      - type: heading
+        text: Decorators
+      - type: qa
+        items:
+        - q: '★ Program: A timing decorator with functools.wraps'
+          a: |
+            Wrap a function to measure how long it takes.
+            ```python
+            import functools
+            import time
+
+
+            def timed(func):
+                @functools.wraps(func)
+                def wrapper(*args, **kwargs):
+                    start = time.perf_counter()
+                    result = func(*args, **kwargs)
+                    elapsed = time.perf_counter() - start
+                    print(f"{func.__name__} took {'<' if elapsed < 0.5 else '>='} 0.5s")
+                    return result
+                return wrapper
+
+
+            @timed
+            def slow_add(a, b):
+                """Add after a short pause."""
+                time.sleep(0.05)
+                return a + b
+
+
+            if __name__ == "__main__":
+                print(slow_add(2, 3))
+                print(slow_add.__name__, "|", slow_add.__doc__)
+            ```
+            Output:
+            ```text
+            slow_add took < 0.5s
+            5
+            slow_add | Add after a short pause.
+            ```
+            Without `wraps`, `__name__` would be "wrapper", breaking logs and pytest reports.
+        - q: '★ Program: A logging decorator showing arguments and return value'
+          a: |
+            Log calls in a test framework without touching function bodies.
+            ```python
+            import functools
+
+
+            def logged(func):
+                @functools.wraps(func)
+                def wrapper(*args, **kwargs):
+                    parts = [repr(a) for a in args] + [f"{k}={v!r}" for k, v in kwargs.items()]
+                    print(f"-> {func.__name__}({', '.join(parts)})")
+                    result = func(*args, **kwargs)
+                    print(f"<- {func.__name__} returned {result!r}")
+                    return result
+                return wrapper
+
+
+            @logged
+            def login(user, password="***", remember=False):
+                return {"user": user, "ok": True}
+
+
+            if __name__ == "__main__":
+                login("ann", remember=True)
+            ```
+            Output:
+            ```text
+            -> login('ann', remember=True)
+            <- login returned {'user': 'ann', 'ok': True}
+            ```
+            `!r` uses repr(), which quotes strings.
+        - q: '★ Program: Retry decorator with arguments'
+          a: |
+            A decorator factory takes parameters and returns the actual decorator.
+            ```python
+            import functools
+
+
+            def retry(times=3, exceptions=(Exception,)):
+                def decorator(func):
+                    @functools.wraps(func)
+                    def wrapper(*args, **kwargs):
+                        for attempt in range(1, times + 1):
+                            try:
+                                return func(*args, **kwargs)
+                            except exceptions as e:
+                                print(f"attempt {attempt} failed: {e}")
+                                if attempt == times:
+                                    raise
+                    return wrapper
+                return decorator
+
+
+            calls = {"n": 0}
+
+
+            @retry(times=4, exceptions=(ConnectionError,))
+            def flaky_call():
+                calls["n"] += 1
+                if calls["n"] < 3:
+                    raise ConnectionError("server busy")
+                return "200 OK"
+
+
+            if __name__ == "__main__":
+                print(flaky_call())
+            ```
+            Output:
+            ```text
+            attempt 1 failed: server busy
+            attempt 2 failed: server busy
+            200 OK
+            ```
+            Three levels: factory(params) -> decorator(func) -> wrapper(*args). Only retry exceptions that are actually transient.
+        - q: '★ Program: Memoization decorator vs functools.lru_cache'
+          a: |
+            Cache results keyed by arguments.
+            ```python
+            import functools
+
+
+            def memo(func):
+                cache = {}
+
+                @functools.wraps(func)
+                def wrapper(*args):
+                    if args not in cache:
+                        cache[args] = func(*args)
+                    return cache[args]
+                wrapper.cache = cache
+                return wrapper
+
+
+            @memo
+            def fib(n):
+                return n if n < 2 else fib(n - 1) + fib(n - 2)
+
+
+            @functools.lru_cache(maxsize=None)
+            def fib2(n):
+                return n if n < 2 else fib2(n - 1) + fib2(n - 2)
+
+
+            if __name__ == "__main__":
+                print(fib(80), len(fib.cache))
+                print(fib2(80), fib2.cache_info())
+            ```
+            Output:
+            ```text
+            23416728348467685 81
+            23416728348467685 CacheInfo(hits=78, misses=81, maxsize=None, currsize=81)
+            ```
+            Memoisation turns exponential Fibonacci into O(n). Arguments must be hashable.
+        - q: 'Program: Stacking decorators — order of application'
+          a: |
+            Decorators apply bottom-up and run top-down.
+            ```python
+            import functools
+
+
+            def tag(name):
+                def deco(func):
+                    @functools.wraps(func)
+                    def wrapper(*a, **k):
+                        print(f"enter {name}")
+                        r = func(*a, **k)
+                        print(f"exit {name}")
+                        return r
+                    return wrapper
+                return deco
+
+
+            @tag("outer")
+            @tag("inner")
+            def work():
+                print("working")
+
+
+            if __name__ == "__main__":
+                work()
+            ```
+            Output:
+            ```text
+            enter outer
+            enter inner
+            working
+            exit inner
+            exit outer
+            ```
+            `@outer @inner def f` means `f = outer(inner(f))`.
+        - q: 'Program: Decorator that validates argument types'
+          a: |
+            Check annotated types at call time with inspect.signature.
+            ```python
+            import functools
+            import inspect
+
+
+            def typechecked(func):
+                sig = inspect.signature(func)
+
+                @functools.wraps(func)
+                def wrapper(*args, **kwargs):
+                    bound = sig.bind(*args, **kwargs)
+                    for name, value in bound.arguments.items():
+                        expected = func.__annotations__.get(name)
+                        if expected and not isinstance(value, expected):
+                            raise TypeError(f"{name} must be {expected.__name__}, got {type(value).__name__}")
+                    return func(*args, **kwargs)
+                return wrapper
+
+
+            @typechecked
+            def set_timeout(seconds: int, label: str = "default"):
+                return f"{label}: {seconds}s"
+
+
+            if __name__ == "__main__":
+                print(set_timeout(30))
+                try:
+                    set_timeout("30")
+                except TypeError as e:
+                    print("TypeError:", e)
+            ```
+            Output:
+            ```text
+            default: 30s
+            TypeError: seconds must be int, got str
+            ```
+            `sig.bind` maps positional and keyword arguments to parameter names.
+        - q: 'Program: Count how many times a function is called'
+          a: |
+            Store state as an attribute on the wrapper.
+            ```python
+            import functools
+
+
+            def count_calls(func):
+                @functools.wraps(func)
+                def wrapper(*args, **kwargs):
+                    wrapper.calls += 1
+                    return func(*args, **kwargs)
+                wrapper.calls = 0
+                return wrapper
+
+
+            @count_calls
+            def ping():
+                return "pong"
+
+
+            if __name__ == "__main__":
+                for _ in range(5):
+                    ping()
+                print(ping.calls)
+            ```
+            Output:
+            ```text
+            5
+            ```
+            Functions are objects, so they can hold attributes.
+        - q: 'Program: Class-based decorator with __call__'
+          a: |
+            A class whose instances are callable can act as a decorator and keep state.
+            ```python
+            import functools
+
+
+            class RateLimit:
+                def __init__(self, max_calls):
+                    self.max_calls = max_calls
+
+                def __call__(self, func):
+                    calls = []
+
+                    @functools.wraps(func)
+                    def wrapper(*args, **kwargs):
+                        if len(calls) >= self.max_calls:
+                            return "429 Too Many Requests"
+                        calls.append(1)
+                        return func(*args, **kwargs)
+                    return wrapper
+
+
+            @RateLimit(max_calls=2)
+            def get_user():
+                return "200 OK"
+
+
+            if __name__ == "__main__":
+                print([get_user() for _ in range(4)])
+            ```
+            Output:
+            ```text
+            ['200 OK', '200 OK', '429 Too Many Requests', '429 Too Many Requests']
+            ```
+            A real limiter would also expire calls after a time window.
+        - q: 'Program: Decorating methods and preserving self'
+          a: |
+            The wrapper receives self as the first positional argument.
+            ```python
+            import functools
+
+
+            def require_login(method):
+                @functools.wraps(method)
+                def wrapper(self, *args, **kwargs):
+                    if not self.logged_in:
+                        raise PermissionError(f"{method.__name__} needs login")
+                    return method(self, *args, **kwargs)
+                return wrapper
+
+
+            class Session:
+                def __init__(self):
+                    self.logged_in = False
+
+                @require_login
+                def checkout(self, item):
+                    return f"bought {item}"
+
+
+            if __name__ == "__main__":
+                s = Session()
+                try:
+                    s.checkout("book")
+                except PermissionError as e:
+                    print("PermissionError:", e)
+                s.logged_in = True
+                print(s.checkout("book"))
+            ```
+            Output:
+            ```text
+            PermissionError: checkout needs login
+            bought book
+            ```
+            Using `*args` in the wrapper keeps it working for both functions and methods.
+      - type: heading
+        text: functools and higher-order functions
+      - type: qa
+        items:
+        - q: '★ Program: functools.partial to pre-fill arguments'
+          a: |
+            partial fixes some arguments and returns a new callable.
+            ```python
+            from functools import partial
+
+
+            def request(method, url, timeout=10, headers=None):
+                return f"{method} {url} t={timeout} h={headers}"
+
+
+            if __name__ == "__main__":
+                get = partial(request, "GET", timeout=5)
+                post_json = partial(request, "POST", headers={"Content-Type": "application/json"})
+                print(get("/users"))
+                print(post_json("/orders"))
+                print(int("ff", 16), partial(int, base=2)("1010"))
+            ```
+            Output:
+            ```text
+            GET /users t=5 h=None
+            POST /orders t=10 h={'Content-Type': 'application/json'}
+            255 10
+            ```
+            Useful for building API client helpers with shared defaults.
+        - q: 'Program: functools.reduce'
+          a: |
+            Fold a sequence into one value.
+            ```python
+            from functools import reduce
+            import operator
+
+            if __name__ == "__main__":
+                nums = [1, 2, 3, 4, 5]
+                print(reduce(operator.add, nums), reduce(operator.mul, nums))
+                print(reduce(lambda acc, x: acc if acc > x else x, nums))
+                nested = {"a": {"b": {"c": 42}}}
+                print(reduce(dict.get, ["a", "b", "c"], nested))
+            ```
+            Output:
+            ```text
+            15 120
+            5
+            42
+            ```
+            Prefer sum/max/math.prod when they fit — they are clearer.
+        - q: 'Program: Function composition'
+          a: |
+            Combine small functions into a pipeline.
+            ```python
+            from functools import reduce
+
+
+            def compose(*funcs):
+                return lambda x: reduce(lambda acc, f: f(acc), funcs, x)
+
+
+            if __name__ == "__main__":
+                clean = compose(str.strip, str.lower, lambda s: s.replace(" ", "_"))
+                print(clean("  Login Page Title "))
+            ```
+            Output:
+            ```text
+            login_page_title
+            ```
+            Functions apply left to right here, like a Unix pipe.
+        - q: 'Program: singledispatch for type-based overloading'
+          a: |
+            Register an implementation per argument type.
+            ```python
+            from functools import singledispatch
+
+
+            @singledispatch
+            def describe(value):
+                return f"object: {value!r}"
+
+
+            @describe.register
+            def _(value: int):
+                return f"int with {len(str(abs(value)))} digits"
+
+
+            @describe.register
+            def _(value: list):
+                return f"list of {len(value)} items"
+
+
+            if __name__ == "__main__":
+                print(describe(12345))
+                print(describe([1, 2]))
+                print(describe("hi"))
+            ```
+            Output:
+            ```text
+            int with 5 digits
+            list of 2 items
+            object: 'hi'
+            ```
+            Dispatch uses the type of the first argument; `singledispatchmethod` does the same for methods.
+  advanced:
+    interview_questions:
+      blocks:
+      - type: heading
+        text: Advanced function programs
+      - type: qa
+        items:
+        - q: '★ Program: Timeout-style decorator that measures and asserts duration'
+          a: |
+            Fail a step that takes longer than a budget (useful for performance checks in tests).
+            ```python
+            import functools
+            import time
+
+
+            def within(seconds):
+                def deco(func):
+                    @functools.wraps(func)
+                    def wrapper(*args, **kwargs):
+                        start = time.perf_counter()
+                        result = func(*args, **kwargs)
+                        elapsed = time.perf_counter() - start
+                        if elapsed > seconds:
+                            raise AssertionError(f"{func.__name__} took {elapsed:.2f}s > {seconds}s")
+                        return result
+                    return wrapper
+                return deco
+
+
+            @within(0.5)
+            def fast():
+                return "ok"
+
+
+            @within(0.01)
+            def slow():
+                time.sleep(0.05)
+
+
+            if __name__ == "__main__":
+                print(fast())
+                try:
+                    slow()
+                except AssertionError as e:
+                    print("AssertionError:", str(e).split(" took")[0], "exceeded budget")
+            ```
+            Output:
+            ```text
+            ok
+            AssertionError: slow exceeded budget
+            ```
+            This does not interrupt the slow call; a true timeout needs threads, signals or asyncio.wait_for.
+        - q: 'Program: Decorator that works with and without parentheses'
+          a: |
+            Detect whether the first argument is the function itself.
+            ```python
+            import functools
+
+
+            def debug(func=None, *, prefix="DEBUG"):
+                if func is None:
+                    return functools.partial(debug, prefix=prefix)
+
+                @functools.wraps(func)
+                def wrapper(*args, **kwargs):
+                    print(f"[{prefix}] {func.__name__}{args}")
+                    return func(*args, **kwargs)
+                return wrapper
+
+
+            @debug
+            def a(x):
+                return x
+
+
+            @debug(prefix="TRACE")
+            def b(x):
+                return x
+
+
+            if __name__ == "__main__":
+                a(1)
+                b(2)
+            ```
+            Output:
+            ```text
+            [DEBUG] a(1,)
+            [TRACE] b(2,)
+            ```
+            `@debug` passes the function; `@debug(prefix=...)` passes only keywords, so func is None.
+        - q: 'Program: Class decorator that registers classes (plugin registry)'
+          a: |
+            A decorator applied to a class can record it and return it unchanged.
+            ```python
+            REGISTRY = {}
+
+
+            def register(name):
+                def deco(cls):
+                    REGISTRY[name] = cls
+                    return cls
+                return deco
+
+
+            @register("chrome")
+            class ChromeDriver:
+                def start(self):
+                    return "chrome started"
+
+
+            @register("firefox")
+            class FirefoxDriver:
+                def start(self):
+                    return "firefox started"
+
+
+            def driver_for(name):
+                return REGISTRY[name]()
+
+
+            if __name__ == "__main__":
+                print(sorted(REGISTRY))
+                print(driver_for("firefox").start())
+            ```
+            Output:
+            ```text
+            ['chrome', 'firefox']
+            firefox started
+            ```
+            A registry is a simple factory: config picks the browser, the decorator wires it up.
+        - q: 'Program: Caching with expiry (TTL cache decorator)'
+          a: |
+            Store each result with a timestamp and recompute when it is too old.
+            ```python
+            import functools
+            import time
+
+
+            def ttl_cache(seconds):
+                def deco(func):
+                    cache = {}
+
+                    @functools.wraps(func)
+                    def wrapper(*args):
+                        now = time.monotonic()
+                        if args in cache and now - cache[args][1] < seconds:
+                            return cache[args][0]
+                        value = func(*args)
+                        cache[args] = (value, now)
+                        return value
+                    return wrapper
+                return deco
+
+
+            calls = []
+
+
+            @ttl_cache(0.1)
+            def get_token(user):
+                calls.append(user)
+                return f"token-{user}-{len(calls)}"
+
+
+            if __name__ == "__main__":
+                print(get_token("ann"), get_token("ann"))
+                time.sleep(0.15)
+                print(get_token("ann"), "calls:", len(calls))
+            ```
+            Output:
+            ```text
+            token-ann-1 token-ann-1
+            token-ann-2 calls: 2
+            ```
+            `time.monotonic` is safe against wall-clock changes. Useful for auth tokens in API test suites.
+        - q: 'Program: Inspect a function''s signature and defaults'
+          a: |
+            inspect reveals parameters, defaults and annotations.
+            ```python
+            import inspect
+
+
+            def create_user(name: str, age: int = 18, *, role: str = "qa", **extra) -> dict:
+                return {}
+
+
+            if __name__ == "__main__":
+                sig = inspect.signature(create_user)
+                for p in sig.parameters.values():
+                    default = "-" if p.default is p.empty else p.default
+                    print(f"{p.name:6} kind={p.kind.name:22} default={default}")
+                print("returns:", sig.return_annotation)
+            ```
+            Output:
+            ```text
+            name   kind=POSITIONAL_OR_KEYWORD  default=-
+            age    kind=POSITIONAL_OR_KEYWORD  default=18
+            role   kind=KEYWORD_ONLY           default=qa
+            extra  kind=VAR_KEYWORD            default=-
+            returns: <class 'dict'>
+            ```
+            pytest uses this same introspection to decide which fixtures to inject by parameter name.
+        - q: 'Program: Generic type hints with TypeVar'
+          a: |
+            Type hints document intent; Python doesn't enforce them at runtime.
+            ```python
+            from typing import Callable, TypeVar
+
+            T = TypeVar("T")
+
+
+            def first_match(items: list[T], pred: Callable[[T], bool]) -> T | None:
+                for x in items:
+                    if pred(x):
+                        return x
+                return None
+
+
+            def add(a: int, b: int) -> int:
+                return a + b
+
+
+            if __name__ == "__main__":
+                print(first_match([3, 8, 12], lambda n: n > 5))
+                print(first_match(["qa", "dev"], lambda s: s.startswith("x")))
+                print(add("no ", "error at runtime"))
+                print(add.__annotations__)
+            ```
+            Output:
+            ```text
+            8
+            None
+            no error at runtime
+            {'a': <class 'int'>, 'b': <class 'int'>, 'return': <class 'int'>}
+            ```
+            Use mypy or pyright in CI to actually check the hints.
+        - q: 'Program: Recursion with an accumulator vs a closure helper'
+          a: |
+            Inner helper functions keep state out of the public signature.
+            ```python
+            def flatten_keys(d):
+                out = []
+
+                def walk(node, prefix):
+                    for k, v in node.items():
+                        path = f"{prefix}.{k}" if prefix else k
+                        if isinstance(v, dict):
+                            walk(v, path)
+                        else:
+                            out.append(path)
+
+                walk(d, "")
+                return out
+
+
+            if __name__ == "__main__":
+                print(flatten_keys({"a": 1, "b": {"c": 2, "d": {"e": 3}}}))
+            ```
+            Output:
+            ```text
+            ['a', 'b.c', 'b.d.e']
+            ```
+            The closure appends to `out` without needing `nonlocal`, because it mutates rather than rebinds.

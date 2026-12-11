@@ -1,0 +1,187 @@
+slug: sql-cross-join
+title: 'SQL: CROSS JOIN — Every Combination'
+summary: 'Generate all combinations with CROSS JOIN: test matrices, boundary data per product, calendars with generate_series
+  — and how an accidental cross join explodes row counts.'
+baseDifficulty: intermediate
+estMinutes: 20
+technologies:
+- sql
+techVersionNote: PostgreSQL 18.7 (Docker image postgres:18) with psql. Every query and output shown was run on 2026-12-07
+  against the shop schema.
+provenance:
+  authorKind: ai
+  model: claude-opus-5-5
+  promptVersion: deep-devops-1
+prerequisites:
+- slug: sql-select-and-filtering
+  strength: recommended
+objectives:
+  beginner:
+  - Generate combinations with CROSS JOIN.
+  - Build inline lists with VALUES.
+  intermediate:
+  - Generate test data with generate_series.
+  - Recognise accidental Cartesian products.
+references:
+- url: https://www.postgresql.org/docs/18/queries-table-expressions.html#QUERIES-JOIN
+  title: Joined tables
+  publisher: PostgreSQL
+  isOfficial: true
+- url: https://www.postgresql.org/docs/18/functions-srf.html
+  title: Set returning functions (generate_series)
+  publisher: PostgreSQL
+  isOfficial: true
+- url: https://www.postgresql.org/docs/18/queries-values.html
+  title: VALUES lists
+  publisher: PostgreSQL
+  isOfficial: true
+levels:
+  beginner:
+    what_is:
+      blocks:
+      - type: paragraph
+        text: '`CROSS JOIN` pairs every row of one table with every row of another — the Cartesian product. 4 products × 3
+          quantities = 12 rows.'
+    why_exists:
+      blocks:
+      - type: paragraph
+        text: 'Testers often need all combinations: browsers × environments, products × boundary quantities, users × roles.'
+      - type: callout
+        tone: tip
+        text: Generating a test matrix or boundary-value data set directly in SQL.
+        title: When a tester uses this
+    analogy:
+      blocks:
+      - type: paragraph
+        text: 'A menu where every starter can go with every main course: the list of all possible meals.'
+    simple_explanation:
+      blocks:
+      - type: code
+        language: sql
+        caption: Shape
+        code: |
+          SELECT * FROM a CROSS JOIN b;   -- same as: FROM a, b (no WHERE)
+    practical_implementation:
+      blocks:
+      - type: callout
+        tone: note
+        text: Each worked example starts from a freshly loaded `shop-schema.sql` (from the SELECT and filtering lesson). Run
+          it again before an example if earlier statements changed data.
+      - type: heading
+        text: Worked example 1 — a test matrix
+      - type: code
+        language: sql
+        caption: Query
+        code: |
+          SELECT b.browser, e.env FROM (VALUES ('chrome'),('firefox')) b(browser) CROSS JOIN (VALUES ('qa'),('staging')) e(env);
+      - type: code
+        language: text
+        caption: Output
+        code: |2
+           browser |   env
+          ---------+---------
+           chrome  | qa
+           chrome  | staging
+           firefox | qa
+           firefox | staging
+          (4 rows)
+      - type: heading
+        text: Worked example 2 — boundary values per product
+      - type: code
+        language: sql
+        caption: Query
+        code: |
+          SELECT p.sku, q.qty
+          FROM products p CROSS JOIN (VALUES (0), (1), (999)) AS q(qty)
+          WHERE p.id <= 2 ORDER BY p.sku, q.qty;
+      - type: code
+        language: text
+        caption: Output
+        code: |2
+            sku  | qty
+          -------+-----
+           KB-01 |   0
+           KB-01 |   1
+           KB-01 | 999
+           MS-01 |   0
+           MS-01 |   1
+           MS-01 | 999
+          (6 rows)
+      - type: code
+        language: sql
+        caption: Worked example 3 — 100 000 rows of test data in one statement
+        code: |
+          CREATE TABLE events AS
+          SELECT g AS id, 'user' || (g % 5000) AS username, now() - g * interval '1 minute' AS at
+          FROM generate_series(1, 100000) g;
+      - type: paragraph
+        text: This exact statement created the data for the indexes lesson (`SELECT 100000`).
+    common_mistakes:
+      blocks:
+      - type: list
+        items:
+        - Forgetting a join condition with old comma syntax (`FROM a, b WHERE …` missing the key) — millions of rows.
+        - Cross joining large tables in a test environment and locking it up.
+    exercises_beginner:
+      blocks:
+      - type: exercise
+        prompt: Generate users × roles for 3 users and 2 roles.
+        solution: '`SELECT u, r FROM (VALUES (''alice''),(''bob''),(''carol'')) u(u) CROSS JOIN (VALUES (''user''),(''admin''))
+          r(r);` → 6 rows'
+      - type: exercise
+        prompt: How many rows does 1 000 × 1 000 produce?
+        solution: 1 000 000.
+    interview_questions:
+      blocks:
+      - type: qa
+        items:
+        - q: When is a cross join useful in testing?
+          a: Generating combinations for data-driven tests or seeding data; otherwise it usually signals a missing join condition.
+    topic_assessment:
+      blocks:
+      - type: qa
+        items:
+        - q: What is the row count of A CROSS JOIN B?
+          a: rows(A) × rows(B).
+        - q: How do you write an inline table?
+          a: '`(VALUES (…), (…)) AS name(col)`.'
+  intermediate:
+    internals:
+      blocks:
+      - type: paragraph
+        text: 'A cross join with a WHERE condition is logically an inner join; the planner treats them the same. `generate_series`
+          is a set-returning function usable in FROM, also for dates: `generate_series(DATE ''2026-12-01'', DATE ''2026-12-31'',
+          interval ''1 day'')`.'
+    practical_implementation:
+      blocks:
+      - type: code
+        language: sql
+        caption: 'Pairwise-ish reduction: exclude unsupported combinations'
+        code: |
+          SELECT b, e FROM (VALUES ('chrome'),('firefox'),('safari')) x(b)
+          CROSS JOIN (VALUES ('qa'),('staging')) y(e)
+          WHERE NOT (b = 'safari' AND e = 'qa');
+    scenarios:
+      blocks:
+      - type: qa
+        items:
+        - q: A query suddenly returns 40 000 rows instead of 200 after a refactor.
+          a: A join condition was lost, creating a Cartesian product; check every joined table has an ON.
+    common_mistakes:
+      blocks:
+      - type: list
+        items:
+        - Using cross joins to produce data that should come from a proper factory with realistic values.
+    exercises_intermediate:
+      blocks:
+      - type: exercise
+        prompt: Generate one row per day for December 2026 with the weekday.
+        solution: '`SELECT d::date, to_char(d, ''Dy'') FROM generate_series(DATE ''2026-12-01'', DATE ''2026-12-31'', interval
+          ''1 day'') d;`'
+    interview_questions:
+      blocks:
+      - type: qa
+        items:
+        - q: How can you spot an accidental Cartesian product?
+          a: Row counts that equal the product of table sizes, duplicated rows, and EXPLAIN showing a nested loop without
+            join condition.

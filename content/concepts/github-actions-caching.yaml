@@ -1,0 +1,194 @@
+slug: github-actions-caching
+title: 'GitHub Actions: Caching Dependencies and Browsers'
+summary: 'Speed up test pipelines with setup-* built-in caches and actions/cache: keys, restore-keys, what to cache (Maven,
+  npm, pip, Playwright browsers) and what not to cache.'
+baseDifficulty: intermediate
+estMinutes: 25
+technologies:
+- ci-cd
+techVersionNote: Examples not yet run end to end on GitHub; checked with actionlint. checkout v7, setup-python v7, setup-java
+  v6, cache v6, upload-artifact v7.
+provenance:
+  authorKind: ai
+  model: claude-opus-5-5
+  promptVersion: deep-devops-1
+prerequisites:
+- slug: github-actions-for-test-automation
+  strength: recommended
+objectives:
+  beginner:
+  - Enable built-in caching in setup-java, setup-node and setup-python.
+  - Write an actions/cache step with a good key.
+  intermediate:
+  - Cache Playwright browsers keyed on the Playwright version.
+  - Diagnose cache misses.
+references:
+- url: https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax
+  title: Workflow syntax for GitHub Actions
+  publisher: GitHub Docs
+  isOfficial: true
+- url: https://docs.github.com/en/actions/reference/workflows-and-actions/dependency-caching
+  title: Dependency caching reference
+  publisher: GitHub Docs
+  isOfficial: true
+- url: https://github.com/actions/cache
+  title: actions/cache
+  publisher: GitHub
+  isOfficial: true
+levels:
+  beginner:
+    what_is:
+      blocks:
+      - type: paragraph
+        text: A cache saves a folder at the end of a job under a key and restores it at the start of later jobs with the same
+          (or a matching prefix) key.
+    why_exists:
+      blocks:
+      - type: paragraph
+        text: Downloading Maven dependencies, node_modules or browsers on every run wastes minutes; a warm cache often halves
+          pipeline time.
+      - type: callout
+        tone: tip
+        text: '`~/.m2/repository`, `~/.npm`, pip''s cache and `~/.cache/ms-playwright` in UI test pipelines.'
+        title: When a tester uses this
+    analogy:
+      blocks:
+      - type: paragraph
+        text: Keeping your tools in a locker at the workshop instead of buying them again each morning; a new tool list (lock
+          file) means a new locker.
+    simple_explanation:
+      blocks:
+      - type: table
+        headers:
+        - Approach
+        - Example
+        rows:
+        - - Built-in
+          - '`setup-java` `cache: maven`, `setup-node` `cache: npm`, `setup-python` `cache: pip`'
+        - - actions/cache
+          - '`path`, `key`, `restore-keys`'
+        - - Key
+          - '`${{ runner.os }}-pw-${{ hashFiles(''package-lock.json'') }}`'
+        - - Hit
+          - '`steps.<id>.outputs.cache-hit == ''true''` on exact match'
+    practical_implementation:
+      blocks:
+      - type: heading
+        text: Worked example 1 — built-in caches
+      - type: code
+        language: yaml
+        caption: Steps
+        code: |2
+                - uses: actions/setup-java@v6
+                  with:
+                    distribution: temurin
+                    java-version: '21'
+                    cache: maven                  # key = hash of **/pom.xml
+                - uses: actions/setup-node@v7
+                  with:
+                    node-version: 24
+                    cache: npm                    # key = hash of package-lock.json
+                - uses: actions/setup-python@v7
+                  with:
+                    python-version: '3.13'
+                    cache: pip                    # key = hash of requirements*.txt
+      - type: heading
+        text: Worked example 2 — Playwright browsers
+      - type: code
+        language: yaml
+        caption: .github/workflows/e2e.yml
+        code: |
+          name: e2e
+          on: [pull_request]
+          jobs:
+            e2e:
+              runs-on: ubuntu-latest
+              steps:
+                - uses: actions/checkout@v7
+                - uses: actions/setup-node@v7
+                  with:
+                    node-version: 24
+                    cache: npm
+                - run: npm ci
+                - id: pw
+                  run: echo "version=$(npx playwright --version | cut -d' ' -f2)" >> "$GITHUB_OUTPUT"
+                - id: browsers
+                  uses: actions/cache@v6
+                  with:
+                    path: ~/.cache/ms-playwright
+                    key: ${{ runner.os }}-playwright-${{ steps.pw.outputs.version }}
+                - if: steps.browsers.outputs.cache-hit != 'true'
+                  run: npx playwright install --with-deps chromium
+                - if: steps.browsers.outputs.cache-hit == 'true'
+                  run: npx playwright install-deps chromium   # OS libraries are not in the cache
+                - run: npx playwright test --project=chromium
+    common_mistakes:
+      blocks:
+      - type: list
+        items:
+        - Caching `node_modules` instead of the npm cache and then running `npm ci` (which deletes node_modules anyway).
+        - Keys without a lock-file hash — the cache never refreshes.
+        - Caching test results or reports — those are artifacts, not caches.
+        - Expecting caches from a PR branch to be visible on main (caches are scoped to branch, with fallback to the base
+          branch).
+    exercises_beginner:
+      blocks:
+      - type: exercise
+        prompt: Turn on Maven caching for a Java test job.
+        solution: '`actions/setup-java@v6` with `cache: maven`.'
+      - type: exercise
+        prompt: Why include `runner.os` in a key?
+        solution: Caches are not portable between OS (paths, binaries).
+    interview_questions:
+      blocks:
+      - type: qa
+        items:
+        - q: Cache vs artifact?
+          a: 'Cache: reusable inputs (dependencies) to speed later runs, may be evicted. Artifact: outputs of this run (reports,
+            screenshots) to download or pass between jobs.'
+    topic_assessment:
+      blocks:
+      - type: qa
+        items:
+        - q: What are restore-keys for?
+          a: Prefix fallbacks when no exact key exists; the closest older cache is restored and a new one saved.
+        - q: When is `cache-hit` true?
+          a: Only on an exact key match.
+  intermediate:
+    internals:
+      blocks:
+      - type: paragraph
+        text: Caches are immutable per key; a job saves only if the key did not exist. Repositories have a cache quota (10
+          GB by default); least-recently-used caches are evicted and unused caches are removed after 7 days. A workflow can
+          read caches from its own branch and from the base/default branch.
+    practical_implementation:
+      blocks:
+      - type: code
+        language: bash
+        caption: Inspect and clear caches with gh
+        code: |
+          gh cache list --limit 20
+          gh cache delete --all      # after a corrupted cache
+    scenarios:
+      blocks:
+      - type: qa
+        items:
+        - q: After a dependency upgrade tests behave oddly only in CI.
+          a: A broad restore-key restored an old cache; check the step log for the restored key, delete caches with `gh cache
+            delete`.
+    common_mistakes:
+      blocks:
+      - type: list
+        items:
+        - Saving caches from every matrix cell with the same key (wasted uploads, race on save).
+    exercises_intermediate:
+      blocks:
+      - type: exercise
+        prompt: Write a pip cache key that changes when either requirements.txt or requirements-dev.txt changes.
+        solution: '`${{ runner.os }}-pip-${{ hashFiles(''requirements*.txt'') }}`.'
+    interview_questions:
+      blocks:
+      - type: qa
+        items:
+        - q: How did you speed up a slow pipeline?
+          a: Measured step times, cached dependencies and browsers, sharded tests, and moved slow suites to nightly.

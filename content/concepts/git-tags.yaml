@@ -1,0 +1,188 @@
+slug: git-tags
+title: 'Git: Tags and Release Versions'
+summary: Annotated and lightweight tags, pushing and deleting tags, git describe, checking out a tag to reproduce a bug, and
+  using tags to drive release test pipelines.
+baseDifficulty: beginner
+estMinutes: 20
+technologies:
+- git
+techVersionNote: Git 2.45.2. Every command was run in a scratch repository on 2026-12-07; commit hashes will differ on your
+  machine.
+provenance:
+  authorKind: ai
+  model: claude-opus-5-5
+  promptVersion: deep-devops-1
+prerequisites:
+- slug: git-basics
+  strength: recommended
+objectives:
+  beginner:
+  - Create annotated tags and push them.
+  - List and check out tags.
+  intermediate:
+  - Use git describe and tag ranges for release notes and regression scope.
+  - Trigger CI from tags.
+references:
+- url: https://git-scm.com/docs/git-tag
+  title: git-tag
+  publisher: git-scm.com
+  isOfficial: true
+- url: https://git-scm.com/docs/git-describe
+  title: git-describe
+  publisher: git-scm.com
+  isOfficial: true
+- url: https://semver.org/
+  title: Semantic Versioning
+  publisher: semver.org
+  isOfficial: true
+levels:
+  beginner:
+    what_is:
+      blocks:
+      - type: paragraph
+        text: A tag is a fixed name for one commit, usually a release (`v1.4.0`). Unlike a branch it does not move. **Annotated**
+          tags store who, when and a message; **lightweight** tags are just a name.
+    why_exists:
+      blocks:
+      - type: paragraph
+        text: 'Testers need to know exactly what was released: to reproduce a production bug, compare two releases, or scope
+          regression testing to the commits between them.'
+      - type: callout
+        tone: tip
+        text: Checking out `v1.4.2` to reproduce a customer bug; listing commits between the last two tags to plan regression;
+          CI running the full suite on every `v*` tag.
+        title: When a tester uses this
+    analogy:
+      blocks:
+      - type: paragraph
+        text: A permanent label on a jar on the shelf, versus a branch which is the "latest" sticker that keeps moving to
+          newer jars.
+    simple_explanation:
+      blocks:
+      - type: table
+        headers:
+        - Command
+        - Use
+        rows:
+        - - '`git tag -a v1.0.0 -m "Release 1.0.0"`'
+          - Annotated tag on HEAD
+        - - '`git tag v1.0.0-rc1 <commit>`'
+          - Lightweight tag on a commit
+        - - '`git tag -l ''v1.*''`'
+          - List matching tags
+        - - '`git show v1.0.0`'
+          - Tag details and commit
+        - - '`git push origin v1.0.0`'
+          - Push one tag (`--tags` pushes all)
+        - - '`git describe --tags`'
+          - Nearest tag + commits since
+        - - '`git switch --detach v1.0.0`'
+          - Check out a release
+        - - '`git tag -d v1.0.0 && git push origin :refs/tags/v1.0.0`'
+          - Delete locally and remotely
+        - - '`git log --oneline v1.0.0..v1.1.0`'
+          - What changed between releases
+    practical_implementation:
+      blocks:
+      - type: heading
+        text: Worked example — tag a release and push it
+      - type: code
+        language: bash
+        caption: Annotated tag, describe, push
+        code: |
+          git tag -a v1.0.0 -m "Release 1.0.0"
+          git tag -l 'v*'; git describe --tags
+          git push -q origin main v1.0.0 && git ls-remote --tags origin | cut -c42-
+      - type: code
+        language: text
+        caption: Output
+        code: |
+          v1.0.0
+          v1.0.0
+          refs/tags/v1.0.0
+          refs/tags/v1.0.0^{}
+      - type: paragraph
+        text: '`^{}` is the commit the annotated tag object points to. After more commits, `git describe --tags` prints something
+          like `v1.0.0-3-g9c5c188`: three commits after v1.0.0.'
+      - type: heading
+        text: Regression scope for a release
+      - type: code
+        language: bash
+        caption: Files and commits changed since the last release
+        code: |
+          git log --oneline v1.0.0..HEAD
+          git diff --stat v1.0.0..HEAD -- src/
+    common_mistakes:
+      blocks:
+      - type: list
+        items:
+        - Forgetting to push tags — `git push` alone does not send them.
+        - Moving a published tag; others keep the old one. Create a new version instead.
+        - Using lightweight tags for releases; you lose author, date and message.
+    exercises_beginner:
+      blocks:
+      - type: exercise
+        prompt: Reproduce a bug reported on v2.3.1.
+        solution: '`git fetch --tags && git switch -c repro/v2.3.1 v2.3.1`, run the app and tests.'
+      - type: exercise
+        prompt: List every commit between v2.3.0 and v2.4.0 that touched `checkout/`.
+        solution: '`git log --oneline v2.3.0..v2.4.0 -- checkout/`.'
+    interview_questions:
+      blocks:
+      - type: qa
+        items:
+        - q: Annotated vs lightweight tag?
+          a: Annotated is a full object with tagger, date and message (and can be signed); lightweight is just a ref.
+    topic_assessment:
+      blocks:
+      - type: qa
+        items:
+        - q: Does `git push` push tags?
+          a: Not by default; push them by name or with `--tags` / `--follow-tags`.
+        - q: What does `v1.0.0-3-gabc123` mean?
+          a: 3 commits after tag v1.0.0, at commit abc123.
+  intermediate:
+    internals:
+      blocks:
+      - type: paragraph
+        text: A lightweight tag is a ref in `refs/tags/`. An annotated tag is a tag object (tagger, date, message, optional
+          GPG/SSH signature) and the ref points to that object. `git push --follow-tags` pushes annotated tags reachable from
+          pushed commits.
+    practical_implementation:
+      blocks:
+      - type: code
+        language: yaml
+        caption: 'GitHub Actions: full regression on release tags (not run here)'
+        code: |
+          on:
+            push:
+              tags: ['v*.*.*']
+          jobs:
+            regression:
+              runs-on: ubuntu-latest
+              steps:
+                - uses: actions/checkout@v7
+                - run: ./run-regression.sh "${GITHUB_REF_NAME}"
+    scenarios:
+      blocks:
+      - type: qa
+        items:
+        - q: Production runs v3.2.0, staging runs main. A bug appears only in production.
+          a: 'Diff the two: `git log --oneline v3.2.0..main` — the fix may already be on main and missing from the release.'
+    common_mistakes:
+      blocks:
+      - type: list
+        items:
+        - Tagging before CI passes on that commit.
+    exercises_intermediate:
+      blocks:
+      - type: exercise
+        prompt: Sign a tag and verify it.
+        solution: '`git tag -s v1.1.0 -m ...` (needs a GPG or SSH signing key configured); `git tag -v v1.1.0`.'
+    interview_questions:
+      blocks:
+      - type: qa
+        items:
+        - q: How would you scope regression testing for a release?
+          a: 'Diff the release tag against the previous one: changed modules and commits drive which suites and exploratory
+            areas to prioritise.'

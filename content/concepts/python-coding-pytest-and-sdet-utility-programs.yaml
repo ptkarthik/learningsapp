@@ -1,0 +1,1410 @@
+slug: python-coding-pytest-and-sdet-utility-programs
+title: 'Python Coding Programs: pytest and SDET Utility Programs'
+summary: Complete, runnable Python programs for the automation-framework tasks SDET interviews ask you to code — pytest tests, fixtures, parametrize, markers and conftest run from code, mocking with unittest.mock, polling waits, retry, soft assertions, unique test data, comparing web tables and API responses, verifying sort and pagination, parsing URLs and query strings, Basic Auth headers, a tiny local HTTP server plus urllib client, JSON schema-style checks, response-time percentiles, flaky-test detection, log parsing and parallel execution — each with full code and real output.
+baseDifficulty: intermediate
+estMinutes: 39
+technologies:
+- python
+techVersionNote: Python 3.11+. Written content-first; answers not yet audited.
+provenance:
+  authorKind: ai
+  model: claude-opus-5-5
+  promptVersion: iq-1
+prerequisites:
+- slug: python-interview-pytest-and-automation
+  strength: recommended
+objectives:
+  beginner:
+  - Answer the fresher-level questions on this topic clearly, with a small example.
+  intermediate:
+  - Answer 2–5-year-experience questions, including output and coding questions.
+  advanced:
+  - 'Handle senior and scenario questions: trade-offs, internals and design.'
+references:
+- url: https://docs.pytest.org/en/stable/
+  title: pytest documentation
+  publisher: pytest-dev
+  isOfficial: true
+- url: https://docs.python.org/3/library/index.html
+  title: The Python Standard Library
+  publisher: Python Software Foundation
+  isOfficial: true
+levels:
+  beginner:
+    simple_explanation:
+      blocks:
+      - type: heading
+        text: How to use this bank
+      - type: list
+        items:
+        - ★ marks the most-asked programs.
+        - 'Interviewers want to see you build framework pieces yourself: waits, retries, soft asserts, data builders and comparisons.'
+        - Keep utilities generic (callables, timeouts, predicates) so they work for both UI and API tests.
+        - 'Name the library equivalent when you finish: WebDriverWait, tenacity, pytest-check, Faker, jsonschema, pytest-xdist.'
+    interview_questions:
+      blocks:
+      - type: heading
+        text: pytest basics (run from code)
+      - type: qa
+        items:
+        - q: '★ Program: A pytest test file with plain asserts, run from Python'
+          a: |
+            Write a test module to a temp folder and run pytest on it.
+            ```python
+            import pathlib
+            import tempfile
+
+            import pytest
+
+            TESTS = '''
+            def add(a, b):
+                return a + b
+
+            def test_add():
+                assert add(2, 3) == 5
+
+            def test_add_strings():
+                assert add("py", "test") == "pytest"
+
+            def test_fails():
+                assert add(2, 2) == 5
+            '''
+
+            if __name__ == "__main__":
+                d = pathlib.Path(tempfile.mkdtemp())
+                (d / "test_math.py").write_text(TESTS)
+                code = pytest.main([str(d), "-q", "-p", "no:cacheprovider", "--no-header", "-rN", "--tb=line"])
+                print("exit code:", int(code))
+            ```
+            Output:
+            ```text
+            ..F                                                                      [100%]
+            ================================== FAILURES ===================================
+            E   assert 4 == 5
+                 +  where 4 = add(2, 2)
+            C:\Users\Karthik\AppData\Local\Temp\tmplnbz85mw\test_math.py:12: assert 4 == 5
+            1 failed, 2 passed in 2.42s
+            exit code: 1
+            ```
+            pytest rewrites plain `assert` to show both sides on failure. Exit code 1 means some tests failed.
+        - q: '★ Program: Fixtures with setup and teardown (yield)'
+          a: |
+            Code before yield is setup; code after it is teardown.
+            ```python
+            import pathlib
+            import tempfile
+
+            import pytest
+
+            TESTS = '''
+            import pytest
+
+            @pytest.fixture
+            def driver():
+                print("\\n[setup] start browser")
+                d = {"url": "about:blank"}
+                yield d
+                print("[teardown] quit browser")
+
+            def test_open(driver):
+                driver["url"] = "/login"
+                assert driver["url"] == "/login"
+            '''
+
+            if __name__ == "__main__":
+                d = pathlib.Path(tempfile.mkdtemp())
+                (d / "test_fx.py").write_text(TESTS)
+                pytest.main([str(d), "-q", "-s", "-p", "no:cacheprovider", "--no-header"])
+            ```
+            Output:
+            ```text
+
+            [setup] start browser
+            .[teardown] quit browser
+
+            1 passed in 2.44s
+            ```
+            `-s` shows print output. Teardown runs even if the test fails.
+        - q: '★ Program: Parametrized tests'
+          a: |
+            One test function, many data rows.
+            ```python
+            import pathlib
+            import tempfile
+
+            import pytest
+
+            TESTS = '''
+            import pytest
+
+            def is_valid_username(u):
+                return u.isalnum() and 3 <= len(u) <= 12
+
+            @pytest.mark.parametrize("username, expected", [
+                ("ann", True),
+                ("ab", False),
+                ("user_1", False),
+                ("averyveryverylongname", False),
+            ], ids=["ok", "too-short", "underscore", "too-long"])
+            def test_username(username, expected):
+                assert is_valid_username(username) == expected
+            '''
+
+            if __name__ == "__main__":
+                d = pathlib.Path(tempfile.mkdtemp())
+                (d / "test_param.py").write_text(TESTS)
+                pytest.main([str(d), "-v", "-p", "no:cacheprovider", "--no-header", "-q"])
+            ```
+            Output:
+            ```text
+            ============================= test session starts =============================
+            collected 4 items
+
+            ..\tmpmplrpoc1\test_param.py ....                                        [100%]
+
+            ============================== 4 passed in 2.40s ==============================
+            ```
+            `ids` give readable test names in reports.
+        - q: '★ Program: Fixture scopes and conftest.py'
+          a: |
+            A session-scoped fixture in conftest is created once for all tests.
+            ```python
+            import pathlib
+            import tempfile
+
+            import pytest
+
+            CONFTEST = '''
+            import pytest
+
+            @pytest.fixture(scope="session")
+            def api_client():
+                print("\\ncreate client once")
+                return {"base": "https://api.test", "calls": 0}
+
+            @pytest.fixture
+            def user(api_client):
+                api_client["calls"] += 1
+                return {"id": api_client["calls"]}
+            '''
+
+            TESTS = '''
+            def test_one(user, api_client):
+                assert user["id"] == 1
+
+            def test_two(user, api_client):
+                assert user["id"] == 2
+                assert api_client["calls"] == 2
+            '''
+
+            if __name__ == "__main__":
+                d = pathlib.Path(tempfile.mkdtemp())
+                (d / "conftest.py").write_text(CONFTEST)
+                (d / "test_scope.py").write_text(TESTS)
+                pytest.main([str(d), "-q", "-s", "-p", "no:cacheprovider", "--no-header"])
+            ```
+            Output:
+            ```text
+
+            create client once
+            ..
+            2 passed in 2.42s
+            ```
+            conftest fixtures are shared automatically with every test in the folder — no imports needed.
+        - q: 'Program: Markers, skip and xfail'
+          a: |
+            Select or skip tests by marker.
+            ```python
+            import pathlib
+            import sys
+            import tempfile
+
+            import pytest
+
+            TESTS = '''
+            import sys
+            import pytest
+
+            @pytest.mark.smoke
+            def test_login():
+                assert True
+
+            def test_report():
+                assert True
+
+            @pytest.mark.skipif(sys.platform == "nonexistent-os", reason="not on this OS")
+            def test_platform():
+                assert True
+
+            @pytest.mark.xfail(reason="known bug BUG-123")
+            def test_known_bug():
+                assert 1 == 2
+            '''
+
+            INI = "[pytest]\nmarkers =\n    smoke: quick checks\n"
+
+            if __name__ == "__main__":
+                d = pathlib.Path(tempfile.mkdtemp())
+                (d / "test_marks.py").write_text(TESTS)
+                (d / "pytest.ini").write_text(INI)
+                print("-- all --")
+                pytest.main([str(d), "-q", "-p", "no:cacheprovider", "--no-header", "-rN"])
+                print("-- smoke only --")
+                pytest.main([str(d), "-q", "-m", "smoke", "-p", "no:cacheprovider", "--no-header", "-rN"])
+            ```
+            Output:
+            ```text
+            -- all --
+            ...x                                                                     [100%]
+            3 passed, 1 xfailed in 0.29s
+            -- smoke only --
+            .                                                                        [100%]
+            1 passed, 3 deselected in 0.01s
+            ```
+            Register markers in pytest.ini to avoid "unknown marker" warnings.
+        - q: '★ Program: pytest.raises and approx'
+          a: |
+            Assert an exception is raised and compare floats safely.
+            ```python
+            import pathlib
+            import tempfile
+
+            import pytest
+
+            TESTS = '''
+            import pytest
+
+            def withdraw(balance, amount):
+                if amount > balance:
+                    raise ValueError("insufficient funds")
+                return balance - amount
+
+            def test_raises():
+                with pytest.raises(ValueError, match="insufficient"):
+                    withdraw(10, 50)
+
+            def test_approx():
+                assert 0.1 + 0.2 == pytest.approx(0.3)
+                assert [0.1 + 0.2, 1.0] == pytest.approx([0.3, 1.0])
+            '''
+
+            if __name__ == "__main__":
+                d = pathlib.Path(tempfile.mkdtemp())
+                (d / "test_raise.py").write_text(TESTS)
+                pytest.main([str(d), "-q", "-p", "no:cacheprovider", "--no-header"])
+            ```
+            Output:
+            ```text
+            ..                                                                       [100%]
+            2 passed in 2.46s
+            ```
+            `match` is a regex searched in the exception message.
+        - q: '★ Program: Mocking an API call with unittest.mock'
+          a: |
+            Replace a network call with a Mock that returns canned data.
+            ```python
+            from unittest.mock import Mock, patch
+
+
+            class UserService:
+                def __init__(self, http):
+                    self.http = http
+
+                def display_name(self, uid):
+                    data = self.http.get(f"/users/{uid}")
+                    return f"{data['first']} {data['last']}".strip()
+
+
+            def fetch_status(url):
+                raise RuntimeError("real network call - should be patched")
+
+
+            def health():
+                return "UP" if fetch_status("/health") == 200 else "DOWN"
+
+
+            if __name__ == "__main__":
+                http = Mock()
+                http.get.return_value = {"first": "Ann", "last": "Lee"}
+                print(UserService(http).display_name(7))
+                http.get.assert_called_once_with("/users/7")
+                with patch(f"{__name__}.fetch_status", return_value=503):
+                    print(health())
+                http.get.side_effect = TimeoutError("api slow")
+                try:
+                    UserService(http).display_name(8)
+                except TimeoutError as e:
+                    print("TimeoutError:", e, "| calls:", http.get.call_count)
+            ```
+            Output:
+            ```text
+            Ann Lee
+            DOWN
+            TimeoutError: api slow | calls: 2
+            ```
+            `return_value` fakes a result, `side_effect` raises or sequences results, `patch` swaps a name where it is looked up.
+        - q: 'Program: monkeypatch and tmp_path fixtures'
+          a: |
+            Built-in fixtures for env vars and temporary files.
+            ```python
+            import pathlib
+            import tempfile
+
+            import pytest
+
+            TESTS = '''
+            import os
+
+            def load_env():
+                return os.environ.get("APP_ENV", "dev")
+
+            def test_env(monkeypatch):
+                monkeypatch.setenv("APP_ENV", "qa")
+                assert load_env() == "qa"
+
+            def test_file(tmp_path):
+                f = tmp_path / "data.txt"
+                f.write_text("hello")
+                assert f.read_text() == "hello"
+            '''
+
+            if __name__ == "__main__":
+                d = pathlib.Path(tempfile.mkdtemp())
+                (d / "test_builtin.py").write_text(TESTS)
+                pytest.main([str(d), "-q", "-p", "no:cacheprovider", "--no-header"])
+            ```
+            Output:
+            ```text
+            ..                                                                       [100%]
+            2 passed in 2.55s
+            ```
+            monkeypatch undoes every change after the test; tmp_path is unique per test.
+      - type: heading
+        text: Test data utilities
+      - type: qa
+        items:
+        - q: '★ Program: Generate unique test emails and usernames'
+          a: |
+            A timestamp plus a counter keeps data unique across runs and threads.
+            ```python
+            import itertools
+            import threading
+            import uuid
+            from datetime import datetime
+
+            _seq = itertools.count(1)
+            _lock = threading.Lock()
+
+
+            def unique_email(prefix="user", now=datetime(2026, 12, 8, 10, 15)):
+                with _lock:
+                    n = next(_seq)
+                return f"{prefix}+{now:%Y%m%d%H%M}_{n}@test.example"
+
+
+            if __name__ == "__main__":
+                print(unique_email("signup"))
+                print(unique_email("signup"))
+                u = str(uuid.uuid4())
+                print(len(u), u.count("-"))
+            ```
+            Output:
+            ```text
+            signup+202612081015_1@test.example
+            signup+202612081015_2@test.example
+            36 4
+            ```
+            In real tests pass `datetime.now()`; the fixed date here keeps the output reproducible.
+        - q: '★ Program: Random but reproducible test data with a seed'
+          a: |
+            Log the seed so a failing run can be replayed.
+            ```python
+            import random
+            import string
+
+
+            def random_user(rng):
+                name = "".join(rng.choices(string.ascii_lowercase, k=6))
+                return {"name": name.title(), "age": rng.randint(18, 65), "country": rng.choice(["IN", "US", "UK"])}
+
+
+            if __name__ == "__main__":
+                seed = 2026
+                a = [random_user(random.Random(seed)) for _ in range(1)]
+                b = [random_user(random.Random(seed)) for _ in range(1)]
+                print(a == b)
+                rng = random.Random(seed)
+                for _ in range(3):
+                    u = random_user(rng)
+                    print(18 <= u["age"] <= 65, u["country"] in {"IN", "US", "UK"}, len(u["name"]))
+            ```
+            Output:
+            ```text
+            True
+            True True 6
+            True True 6
+            True True 6
+            ```
+            Same seed, same data — essential for debugging data-dependent failures.
+        - q: 'Program: Read test data from CSV for parametrization'
+          a: |
+            Turn CSV rows into parameter tuples.
+            ```python
+            import csv
+            import io
+
+            CSV = """username,password,expected
+            ann,Pass@123,200
+            ann,wrong,401
+            ,Pass@123,400
+            """
+
+
+            def load_cases(text):
+                return [(r["username"], r["password"], int(r["expected"])) for r in csv.DictReader(io.StringIO(text))]
+
+
+            def fake_login(user, pw):
+                if not user:
+                    return 400
+                return 200 if pw == "Pass@123" else 401
+
+
+            if __name__ == "__main__":
+                for user, pw, expected in load_cases(CSV):
+                    actual = fake_login(user, pw)
+                    print(f"{user or '<blank>':8} {actual} {'PASS' if actual == expected else 'FAIL'}")
+            ```
+            Output:
+            ```text
+            ann      200 PASS
+            ann      401 PASS
+            <blank>  400 PASS
+            ```
+            In pytest: `@pytest.mark.parametrize("user,pw,expected", load_cases(...))`.
+  intermediate:
+    interview_questions:
+      blocks:
+      - type: heading
+        text: Waits, retries and assertions
+      - type: qa
+        items:
+        - q: '★ Program: Generic polling wait (like WebDriverWait)'
+          a: |
+            Poll a condition until it returns truthy or the timeout expires.
+            ```python
+            import time
+
+
+            class WaitTimeout(Exception):
+                pass
+
+
+            def wait_until(condition, timeout=2.0, poll=0.05, message="condition"):
+                end = time.monotonic() + timeout
+                last_error = None
+                while time.monotonic() < end:
+                    try:
+                        result = condition()
+                        if result:
+                            return result
+                    except Exception as e:
+                        last_error = e
+                    time.sleep(poll)
+                raise WaitTimeout(f"{message} not met in {timeout}s (last error: {last_error!r})")
+
+
+            if __name__ == "__main__":
+                start = time.monotonic()
+                ready_at = start + 0.2
+                print(wait_until(lambda: time.monotonic() > ready_at and "element visible", timeout=1))
+                try:
+                    wait_until(lambda: {}["status"], timeout=0.2, message="status key")
+                except WaitTimeout as e:
+                    print("WaitTimeout:", e)
+            ```
+            Output:
+            ```text
+            element visible
+            WaitTimeout: status key not met in 0.2s (last error: KeyError('status'))
+            ```
+            Use `time.monotonic` for timeouts and remember the last error for a useful message.
+        - q: '★ Program: Retry a flaky step with backoff'
+          a: |
+            Retry only on chosen exceptions, with a growing delay.
+            ```python
+            import functools
+            import time
+
+
+            def retry(times=3, delay=0.01, backoff=2, on=(Exception,)):
+                def deco(fn):
+                    @functools.wraps(fn)
+                    def wrapper(*a, **k):
+                        wait = delay
+                        for attempt in range(1, times + 1):
+                            try:
+                                return fn(*a, **k)
+                            except on as e:
+                                if attempt == times:
+                                    raise
+                                print(f"attempt {attempt}: {type(e).__name__}: {e} -> retry in {wait:.2f}s")
+                                time.sleep(wait)
+                                wait *= backoff
+                    return wrapper
+                return deco
+
+
+            responses = iter([ConnectionError("reset"), TimeoutError("slow"), 200])
+
+
+            @retry(times=4, on=(ConnectionError, TimeoutError))
+            def call_api():
+                r = next(responses)
+                if isinstance(r, Exception):
+                    raise r
+                return r
+
+
+            if __name__ == "__main__":
+                print("status:", call_api())
+            ```
+            Output:
+            ```text
+            attempt 1: ConnectionError: reset -> retry in 0.01s
+            attempt 2: TimeoutError: slow -> retry in 0.02s
+            status: 200
+            ```
+            Never retry assertion failures — that hides real bugs. The tenacity library offers the same features.
+        - q: '★ Program: Soft assertions (collect failures, report at the end)'
+          a: |
+            Check everything, then fail once with all messages.
+            ```python
+            class SoftAssert:
+                def __init__(self):
+                    self.errors = []
+
+                def equal(self, actual, expected, msg=""):
+                    if actual != expected:
+                        self.errors.append(f"{msg}: expected {expected!r}, got {actual!r}")
+
+                def true(self, cond, msg=""):
+                    if not cond:
+                        self.errors.append(f"{msg}: expected truthy")
+
+                def assert_all(self):
+                    if self.errors:
+                        raise AssertionError(f"{len(self.errors)} soft assertion(s) failed:\n" + "\n".join(self.errors))
+
+
+            if __name__ == "__main__":
+                page = {"title": "Cart", "count": 3, "total": "$29.97", "checkout_enabled": False}
+                sa = SoftAssert()
+                sa.equal(page["title"], "Cart", "title")
+                sa.equal(page["count"], 2, "item count")
+                sa.equal(page["total"], "$19.98", "total")
+                sa.true(page["checkout_enabled"], "checkout button")
+                try:
+                    sa.assert_all()
+                except AssertionError as e:
+                    print(e)
+            ```
+            Output:
+            ```text
+            3 soft assertion(s) failed:
+            item count: expected 2, got 3
+            total: expected '$19.98', got '$29.97'
+            checkout button: expected truthy
+            ```
+            pytest-check and AssertJ's SoftAssertions follow the same pattern.
+        - q: '★ Program: Compare two web tables and report differences'
+          a: |
+            Index rows by key, then report missing, extra and changed cells.
+            ```python
+            def compare_tables(expected, actual, key="id"):
+                exp = {r[key]: r for r in expected}
+                act = {r[key]: r for r in actual}
+                report = []
+                for k in sorted(exp.keys() - act.keys()):
+                    report.append(f"missing row {k}")
+                for k in sorted(act.keys() - exp.keys()):
+                    report.append(f"extra row {k}")
+                for k in sorted(exp.keys() & act.keys()):
+                    for col in exp[k]:
+                        if exp[k][col] != act[k].get(col):
+                            report.append(f"row {k} {col}: {exp[k][col]!r} != {act[k].get(col)!r}")
+                return report
+
+
+            if __name__ == "__main__":
+                expected = [{"id": "1", "name": "Ann", "status": "Active"}, {"id": "2", "name": "Bob", "status": "Locked"},
+                            {"id": "3", "name": "Cid", "status": "Active"}]
+                actual = [{"id": "1", "name": "Ann", "status": "Active"}, {"id": "2", "name": "Bob", "status": "Active"},
+                          {"id": "4", "name": "Dee", "status": "Active"}]
+                print("\n".join(compare_tables(expected, actual)) or "tables match")
+            ```
+            Output:
+            ```text
+            missing row 3
+            extra row 4
+            row 2 status: 'Locked' != 'Active'
+            ```
+            O(rows × columns). Keying by id makes the check independent of row order.
+        - q: '★ Program: Verify a UI list is sorted (numbers, text, dates, prices)'
+          a: |
+            Convert displayed text to comparable values first.
+            ```python
+            from datetime import datetime
+
+
+            def is_sorted(values, key=lambda x: x, reverse=False):
+                keys = [key(v) for v in values]
+                return keys == sorted(keys, reverse=reverse)
+
+
+            if __name__ == "__main__":
+                prices = ["$9.99", "$19.50", "$105.00"]
+                print(is_sorted(prices, key=lambda p: float(p.strip("$").replace(",", ""))))
+                print(is_sorted(prices), "<- wrong: compared as text")
+                names = ["alice", "Bob", "charlie"]
+                print(is_sorted(names, key=str.casefold))
+                dates = ["08 Dec 2026", "01 Dec 2026", "15 Nov 2026"]
+                print(is_sorted(dates, key=lambda d: datetime.strptime(d, "%d %b %Y"), reverse=True))
+            ```
+            Output:
+            ```text
+            True
+            False <- wrong: compared as text
+            True
+            True
+            ```
+            Sorting "$105.00" as text puts it before "$19.50" — always parse first.
+        - q: '★ Program: Verify pagination (no duplicates, no gaps, correct page sizes)'
+          a: |
+            Collect all pages and check counts and uniqueness.
+            ```python
+            ALL = list(range(1, 24))
+
+
+            def get_page(page, size=5):
+                start = (page - 1) * size
+                return {"items": ALL[start:start + size], "total": len(ALL)}
+
+
+            def check_pagination(size=5):
+                first = get_page(1, size)
+                pages = -(-first["total"] // size)
+                seen = []
+                problems = []
+                for p in range(1, pages + 1):
+                    items = get_page(p, size)["items"]
+                    expected_len = size if p < pages else first["total"] - size * (pages - 1)
+                    if len(items) != expected_len:
+                        problems.append(f"page {p} has {len(items)} items, expected {expected_len}")
+                    seen += items
+                if len(seen) != len(set(seen)):
+                    problems.append("duplicates across pages")
+                if len(seen) != first["total"]:
+                    problems.append(f"saw {len(seen)} of {first['total']}")
+                return pages, problems
+
+
+            if __name__ == "__main__":
+                print(check_pagination(5))
+                print(check_pagination(10))
+            ```
+            Output:
+            ```text
+            (5, [])
+            (3, [])
+            ```
+            `-(-a // b)` is ceiling division without importing math.
+        - q: '★ Program: Parse a URL and its query string'
+          a: |
+            urllib.parse splits URLs and decodes query parameters.
+            ```python
+            from urllib.parse import urlparse, parse_qs, urlencode, urlunparse, quote
+
+            if __name__ == "__main__":
+                url = "https://shop.test:8443/search/results?q=blue+shoes&page=2&sort=price&tag=new&tag=sale#top"
+                u = urlparse(url)
+                print(u.scheme, u.hostname, u.port, u.path, u.fragment)
+                q = parse_qs(u.query)
+                print(q)
+                q["page"] = ["3"]
+                print(urlunparse(u._replace(query=urlencode(q, doseq=True))))
+                print(quote("a b/c&d"), quote("a b/c&d", safe=""))
+            ```
+            Output:
+            ```text
+            https shop.test 8443 /search/results top
+            {'q': ['blue shoes'], 'page': ['2'], 'sort': ['price'], 'tag': ['new', 'sale']}
+            https://shop.test:8443/search/results?q=blue+shoes&page=3&sort=price&tag=new&tag=sale#top
+            a%20b/c%26d a%20b%2Fc%26d
+            ```
+            parse_qs returns lists because a key may repeat (`tag=new&tag=sale`).
+        - q: 'Program: Build a Basic Auth header and a bearer token header'
+          a: |
+            Base64-encode "user:password".
+            ```python
+            import base64
+
+
+            def basic_auth(user, password):
+                token = base64.b64encode(f"{user}:{password}".encode()).decode()
+                return {"Authorization": f"Basic {token}"}
+
+
+            if __name__ == "__main__":
+                h = basic_auth("qa_user", "s3cret!")
+                print(h)
+                raw = base64.b64decode(h["Authorization"].split()[1]).decode()
+                print(raw.split(":", 1))
+                print({"Authorization": "Bearer " + "eyJhbGciOi.fake.token"})
+            ```
+            Output:
+            ```text
+            {'Authorization': 'Basic cWFfdXNlcjpzM2NyZXQh'}
+            ['qa_user', 's3cret!']
+            {'Authorization': 'Bearer eyJhbGciOi.fake.token'}
+            ```
+            Base64 is encoding, not encryption — Basic Auth must go over HTTPS.
+        - q: '★ Program: Tiny local HTTP server and a urllib client test'
+          a: |
+            Start a server on port 3460 in a thread, call it, check status and JSON.
+            ```python
+            import json
+            import threading
+            from http.server import BaseHTTPRequestHandler, HTTPServer
+            from urllib.error import HTTPError
+            from urllib.request import Request, urlopen
+
+
+            class Handler(BaseHTTPRequestHandler):
+                def do_GET(self):
+                    if self.path == "/users/1":
+                        body, status = {"id": 1, "name": "Ann"}, 200
+                    else:
+                        body, status = {"error": "not found"}, 404
+                    data = json.dumps(body).encode()
+                    self.send_response(status)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Content-Length", str(len(data)))
+                    self.end_headers()
+                    self.wfile.write(data)
+
+                def log_message(self, *args):
+                    pass
+
+
+            if __name__ == "__main__":
+                server = HTTPServer(("127.0.0.1", 3460), Handler)
+                threading.Thread(target=server.serve_forever, daemon=True).start()
+                try:
+                    with urlopen(Request("http://127.0.0.1:3460/users/1"), timeout=5) as r:
+                        body = json.loads(r.read())
+                        print(r.status, r.headers["Content-Type"], body)
+                        assert body["name"] == "Ann"
+                    try:
+                        urlopen("http://127.0.0.1:3460/users/99", timeout=5)
+                    except HTTPError as e:
+                        print(e.code, json.loads(e.read()))
+                finally:
+                    server.shutdown()
+                    server.server_close()
+            ```
+            Output:
+            ```text
+            200 application/json {'id': 1, 'name': 'Ann'}
+            404 {'error': 'not found'}
+            ```
+            urllib raises HTTPError for 4xx/5xx; with requests you'd check `r.status_code` instead.
+        - q: 'Program: Validate a JSON response against a simple schema'
+          a: |
+            Check required keys and types recursively.
+            ```python
+            def validate(data, schema, path="$"):
+                errors = []
+                if isinstance(schema, dict):
+                    if not isinstance(data, dict):
+                        return [f"{path}: expected object"]
+                    for key, sub in schema.items():
+                        optional = key.endswith("?")
+                        name = key.rstrip("?")
+                        if name not in data:
+                            if not optional:
+                                errors.append(f"{path}.{name}: missing")
+                            continue
+                        errors += validate(data[name], sub, f"{path}.{name}")
+                elif isinstance(schema, list):
+                    if not isinstance(data, list):
+                        return [f"{path}: expected array"]
+                    for i, item in enumerate(data):
+                        errors += validate(item, schema[0], f"{path}[{i}]")
+                elif not isinstance(data, schema):
+                    errors.append(f"{path}: expected {schema.__name__}, got {type(data).__name__}")
+                return errors
+
+
+            if __name__ == "__main__":
+                schema = {"id": int, "email": str, "roles": [str], "address?": {"city": str}}
+                good = {"id": 1, "email": "a@x.test", "roles": ["qa"]}
+                bad = {"id": "1", "roles": ["qa", 5], "address": {}}
+                print(validate(good, schema))
+                for e in validate(bad, schema):
+                    print(e)
+            ```
+            Output:
+            ```text
+            []
+            $.id: expected int, got str
+            $.email: missing
+            $.roles[1]: expected str, got int
+            $.address.city: missing
+            ```
+            The jsonschema library does this with a standard schema format.
+        - q: '★ Program: Response-time statistics (average, p90, p95, max)'
+          a: |
+            Percentiles describe latency better than the average.
+            ```python
+            import math
+            import statistics
+
+
+            def percentile(values, p):
+                s = sorted(values)
+                k = max(0, math.ceil(p / 100 * len(s)) - 1)
+                return s[k]
+
+
+            if __name__ == "__main__":
+                ms = [120, 135, 98, 410, 150, 142, 160, 2300, 130, 125, 118, 175, 140, 133, 128, 610, 145, 138, 122, 131]
+                print("avg:", round(statistics.mean(ms), 1), "median:", statistics.median(ms))
+                print("p90:", percentile(ms, 90), "p95:", percentile(ms, 95), "max:", max(ms))
+                print("SLA p95 < 800ms:", percentile(ms, 95) < 800)
+            ```
+            Output:
+            ```text
+            avg: 280.5 median: 136.5
+            p90: 410 p95: 610 max: 2300
+            SLA p95 < 800ms: True
+            ```
+            One slow outlier (2300 ms) inflates the average; percentiles show the typical and tail experience.
+        - q: 'Program: Detect flaky tests from run history'
+          a: |
+            A test that both passes and fails on the same code is flaky.
+            ```python
+            from collections import defaultdict
+
+            HISTORY = [
+                ("abc1", "test_login", "PASS"), ("abc1", "test_search", "FAIL"), ("abc1", "test_cart", "PASS"),
+                ("abc1", "test_login", "PASS"), ("abc1", "test_search", "PASS"), ("abc1", "test_cart", "PASS"),
+                ("def2", "test_login", "FAIL"), ("def2", "test_cart", "FAIL"), ("def2", "test_cart", "FAIL"),
+            ]
+
+            if __name__ == "__main__":
+                outcomes = defaultdict(set)
+                for commit, test, status in HISTORY:
+                    outcomes[(commit, test)].add(status)
+                flaky = sorted({t for (c, t), s in outcomes.items() if len(s) > 1})
+                print("flaky:", flaky)
+                stats = defaultdict(lambda: [0, 0])
+                for _, test, status in HISTORY:
+                    stats[test][status == "PASS"] += 1
+                for t, (fails, passes) in sorted(stats.items()):
+                    print(f"{t:12} pass rate {passes / (passes + fails):.0%}")
+            ```
+            Output:
+            ```text
+            flaky: ['test_search']
+            test_cart    pass rate 50%
+            test_login   pass rate 67%
+            test_search  pass rate 50%
+            ```
+            test_cart failing consistently on def2 is a real regression, not flakiness.
+  advanced:
+    interview_questions:
+      blocks:
+      - type: heading
+        text: Framework building blocks
+      - type: qa
+        items:
+        - q: '★ Program: Run test functions in parallel with ThreadPoolExecutor'
+          a: |
+            Run independent checks concurrently and collect results.
+            ```python
+            import time
+            from concurrent.futures import ThreadPoolExecutor, as_completed
+
+
+            def check(name, seconds, ok=True):
+                time.sleep(seconds)
+                if not ok:
+                    raise AssertionError(f"{name} failed")
+                return name
+
+
+            if __name__ == "__main__":
+                jobs = [("login", 0.2), ("search", 0.2), ("cart", 0.2, False), ("pay", 0.2)]
+                start = time.perf_counter()
+                results = {}
+                with ThreadPoolExecutor(max_workers=4) as pool:
+                    futures = {pool.submit(check, *j): j[0] for j in jobs}
+                    for f in as_completed(futures):
+                        name = futures[f]
+                        try:
+                            f.result()
+                            results[name] = "PASS"
+                        except AssertionError as e:
+                            results[name] = f"FAIL ({e})"
+                print(dict(sorted(results.items())))
+                print("parallel faster than serial:", time.perf_counter() - start < 0.7)
+            ```
+            Output:
+            ```text
+            {'cart': 'FAIL (cart failed)', 'login': 'PASS', 'pay': 'PASS', 'search': 'PASS'}
+            parallel faster than serial: True
+            ```
+            Threads suit I/O-bound tests (browsers, HTTP). pytest-xdist runs tests in separate processes.
+        - q: 'Program: Simple test runner with setup, teardown and a summary'
+          a: "A mini framework: discover test_ functions, run them, report.\n```python\nimport time\nimport traceback\n\n\ndef setup():\n    return {\"db\": [\"seed-user\"]}\n\n\ndef teardown(ctx):\n    ctx[\"db\"].clear()\n\n\ndef test_user_exists(ctx):\n    assert \"seed-user\" in ctx[\"db\"]\n\n\ndef test_add_user(ctx):\n    ctx[\"db\"].append(\"new\")\n    assert len(ctx[\"db\"]) == 3, f\"expected 3 users, got {len(ctx['db'])}\"\n\n\ndef test_crash(ctx):\n    return ctx[\"missing\"]\n\n\ndef run(namespace):\n    results = []\n    for name, fn in sorted(namespace.items()):\n        if name.startswith(\"test_\") and callable(fn):\n            ctx = setup()\n            start = time.perf_counter()\n            try:\n                fn(ctx)\n                status, detail = \"PASS\", \"\"\n            except AssertionError as e:\n                status, detail = \"FAIL\", str(e)\n            except Exception as e:\n                status, detail = \"ERROR\", traceback.format_exception_only(type(e), e)[-1].strip()\n            finally:\n                teardown(ctx)\n            results.append((name, status, detail, time.perf_counter() - start))\n    return results\n\n\nif __name__ == \"__main__\":\n    res = run(dict(globals()))\n    for name, status, detail, _ in res:\n        print(f\"{status:5} {name} {detail}\")\n    print({s: sum(1 for r in res if r[1] == s) for s in (\"PASS\", \"FAIL\", \"ERROR\")})\n```\nOutput:\n```text\nFAIL  test_add_user expected 3 users, got 2\nERROR test_crash KeyError: 'missing'\nPASS  test_user_exists \n{'PASS': 1, 'FAIL': 1, 'ERROR': 1}\n```\npytest separates FAIL (assertion) from ERROR (unexpected exception) the same way.\n"
+        - q: 'Program: Read a config per environment with overrides'
+          a: |
+            Merge defaults, environment file and CLI-style overrides.
+            ```python
+            import json
+
+            FILES = {
+                "defaults": '{"timeout": 30, "browser": "chrome", "headless": true, "base_url": null}',
+                "qa": '{"base_url": "https://qa.example.test", "timeout": 45}',
+                "prod": '{"base_url": "https://example.test", "headless": true}',
+            }
+
+
+            def load_config(env, overrides=None):
+                cfg = json.loads(FILES["defaults"])
+                cfg.update(json.loads(FILES[env]))
+                cfg.update(overrides or {})
+                missing = [k for k, v in cfg.items() if v is None]
+                if missing:
+                    raise ValueError(f"missing config: {missing}")
+                return cfg
+
+
+            if __name__ == "__main__":
+                print(load_config("qa"))
+                print(load_config("prod", {"browser": "firefox"}))
+            ```
+            Output:
+            ```text
+            {'timeout': 45, 'browser': 'chrome', 'headless': True, 'base_url': 'https://qa.example.test'}
+            {'timeout': 30, 'browser': 'firefox', 'headless': True, 'base_url': 'https://example.test'}
+            ```
+            In pytest, pick the environment with a custom option (`pytest_addoption`) and expose the config as a session fixture.
+        - q: 'Program: Parse a JUnit XML report and summarise results'
+          a: "CI tools produce JUnit XML; parse it with ElementTree.\n```python\nimport xml.etree.ElementTree as ET\n\nREPORT = \"\"\"<testsuite name=\"api\" tests=\"4\" failures=\"1\" errors=\"1\" skipped=\"1\" time=\"3.2\">\n  <testcase classname=\"test_users\" name=\"test_get_user\" time=\"0.4\"/>\n  <testcase classname=\"test_users\" name=\"test_create_user\" time=\"1.1\"><failure message=\"expected 201 got 500\"/></testcase>\n  <testcase classname=\"test_orders\" name=\"test_list\" time=\"0.9\"><error message=\"ConnectionError\"/></testcase>\n  <testcase classname=\"test_orders\" name=\"test_refund\" time=\"0.0\"><skipped message=\"BUG-42\"/></testcase>\n</testsuite>\"\"\"\n\nif __name__ == \"__main__\":\n    suite = ET.fromstring(REPORT)\n    print(suite.get(\"name\"), {k: suite.get(k) for k in (\"tests\", \"failures\", \"errors\", \"skipped\")})\n    for tc in suite.iter(\"testcase\"):\n        child = next(iter(tc), None)\n        status = child.tag.upper() if child is not None else \"PASS\"\n        msg = child.get(\"message\") if child is not None else \"\"\n        print(f\"{status:7} {tc.get('classname')}.{tc.get('name')} {msg}\")\n```\nOutput:\n```text\napi {'tests': '4', 'failures': '1', 'errors': '1', 'skipped': '1'}\nPASS    test_users.test_get_user \nFAILURE test_users.test_create_user expected 201 got 500\nERROR   test_orders.test_list ConnectionError\nSKIPPED test_orders.test_refund BUG-42\n```\npytest writes this format with `--junitxml=report.xml`.\n"
+        - q: 'Program: Mask sensitive data in logs and reports'
+          a: |
+            Redact passwords, tokens and card numbers before writing logs.
+            ```python
+            import re
+
+            RULES = [
+                (re.compile(r'("?(?:password|token|secret)"?\s*[:=]\s*"?)[^",\s}]+', re.I), r"\1***"),
+                (re.compile(r"\b(\d{4})\d{8}(\d{4})\b"), r"\1********\2"),
+                (re.compile(r"(Authorization:\s*\w+\s+)\S+", re.I), r"\1***"),
+            ]
+
+
+            def mask(text):
+                for pattern, repl in RULES:
+                    text = pattern.sub(repl, text)
+                return text
+
+
+            if __name__ == "__main__":
+                log = 'POST /login {"user": "ann", "password": "hunter2"} Authorization: Bearer abc.def.ghi card=4111111111111111 token=xyz'
+                print(mask(log))
+            ```
+            Output:
+            ```text
+            POST /login {"user": "ann", "password": "***"} Authorization: Bearer *** card=4111********1111 token=***
+            ```
+            Masking at the logging layer protects every report and CI artifact at once.
+        - q: 'Program: Compare two API responses field by field with a path report'
+          a: |
+            Recursively diff nested dicts and lists.
+            ```python
+            def diff(a, b, path="$"):
+                out = []
+                if type(a) != type(b):
+                    return [f"{path}: type {type(a).__name__} != {type(b).__name__}"]
+                if isinstance(a, dict):
+                    for k in sorted(a.keys() | b.keys()):
+                        if k not in b:
+                            out.append(f"{path}.{k}: missing in actual")
+                        elif k not in a:
+                            out.append(f"{path}.{k}: unexpected in actual")
+                        else:
+                            out += diff(a[k], b[k], f"{path}.{k}")
+                elif isinstance(a, list):
+                    if len(a) != len(b):
+                        out.append(f"{path}: length {len(a)} != {len(b)}")
+                    for i, (x, y) in enumerate(zip(a, b)):
+                        out += diff(x, y, f"{path}[{i}]")
+                elif a != b:
+                    out.append(f"{path}: {a!r} != {b!r}")
+                return out
+
+
+            if __name__ == "__main__":
+                expected = {"id": 1, "items": [{"sku": "A1", "qty": 2}, {"sku": "B2", "qty": 1}], "total": 30.0}
+                actual = {"id": 1, "items": [{"sku": "A1", "qty": 3}], "total": "30.0", "coupon": None}
+                print("\n".join(diff(expected, actual)))
+            ```
+            Output:
+            ```text
+            $.coupon: unexpected in actual
+            $.items: length 2 != 1
+            $.items[0].qty: 2 != 3
+            $.total: type float != str
+            ```
+            Paths like `$.items[0].qty` point straight at the problem in a failure message.
+        - q: 'Program: Thread-local driver storage for parallel tests'
+          a: |
+            Each thread gets its own "driver" object.
+            ```python
+            import threading
+
+            _local = threading.local()
+            created = []
+            lock = threading.Lock()
+
+
+            def get_driver():
+                if not hasattr(_local, "driver"):
+                    _local.driver = f"driver-{threading.current_thread().name}"
+                    with lock:
+                        created.append(_local.driver)
+                return _local.driver
+
+
+            def test(name, out):
+                d1, d2 = get_driver(), get_driver()
+                out[name] = d1 == d2
+
+
+            if __name__ == "__main__":
+                results = {}
+                threads = [threading.Thread(target=test, args=(f"t{i}", results), name=f"w{i}") for i in range(3)]
+                for t in threads:
+                    t.start()
+                for t in threads:
+                    t.join()
+                print(results)
+                print(sorted(created))
+            ```
+            Output:
+            ```text
+            {'t0': True, 't1': True, 't2': True}
+            ['driver-w0', 'driver-w1', 'driver-w2']
+            ```
+            A global singleton driver breaks under parallel execution; threading.local gives one per worker.
+        - q: 'Program: Wait for a file to appear (download check)'
+          a: |
+            Poll the filesystem until the expected download exists and is complete.
+            ```python
+            import tempfile
+            import threading
+            import time
+            from pathlib import Path
+
+
+            def wait_for_file(folder, pattern, timeout=2.0):
+                end = time.monotonic() + timeout
+                while time.monotonic() < end:
+                    matches = [p for p in Path(folder).glob(pattern) if not p.name.endswith(".crdownload")]
+                    if matches and matches[0].stat().st_size > 0:
+                        return matches[0]
+                    time.sleep(0.05)
+                raise TimeoutError(f"{pattern} not found in {timeout}s")
+
+
+            if __name__ == "__main__":
+                d = tempfile.mkdtemp()
+
+                def fake_download():
+                    tmp = Path(d) / "report.pdf.crdownload"
+                    tmp.write_bytes(b"%PDF")
+                    time.sleep(0.2)
+                    tmp.rename(Path(d) / "report.pdf")
+
+                threading.Thread(target=fake_download).start()
+                f = wait_for_file(d, "report*.pdf*")
+                print(f.name, f.stat().st_size)
+            ```
+            Output:
+            ```text
+            report.pdf 4
+            ```
+            Ignoring the `.crdownload` partial file avoids reading an incomplete download.
+      - type: heading
+        text: More SDET utilities
+      - type: qa
+        items:
+        - q: 'Program: Element-locator helper that builds XPath/CSS strings safely'
+          a: |
+            Escape quotes in text used inside XPath.
+            ```python
+            def xpath_literal(text):
+                if "'" not in text:
+                    return f"'{text}'"
+                if '"' not in text:
+                    return f'"{text}"'
+                parts = text.split("'")
+                return "concat(" + ", \"'\", ".join(f"'{p}'" for p in parts) + ")"
+
+
+            def by_text(tag, text):
+                return f"//{tag}[normalize-space()={xpath_literal(text)}]"
+
+
+            def by_data_test(value):
+                return f'[data-test="{value}"]'
+
+
+            if __name__ == "__main__":
+                print(by_text("button", "Sign in"))
+                print(by_text("label", "Don't remember"))
+                print(by_text("td", 'He said "it\'s ok"'))
+                print(by_data_test("checkout-btn"))
+            ```
+            Output:
+            ```text
+            //button[normalize-space()='Sign in']
+            //label[normalize-space()="Don't remember"]
+            //td[normalize-space()=concat('He said "it', "'", 's ok"')]
+            [data-test="checkout-btn"]
+            ```
+            XPath 1.0 has no escape character, so mixed quotes need `concat()`.
+        - q: 'Program: Normalise UI text before comparing'
+          a: |
+            Collapse whitespace, unify quotes and case.
+            ```python
+            import unicodedata
+
+
+            def normalise(text):
+                text = unicodedata.normalize("NFKC", text)
+                text = text.replace("\u2019", "'").replace("\u201c", '"').replace("\u201d", '"')
+                return " ".join(text.split()).casefold()
+
+
+            if __name__ == "__main__":
+                ui = "  Welcome\u00a0back,\n  ANN\u2019s   account "
+                expected = "welcome back, ann's account"
+                print(repr(ui.strip()) , "==", repr(expected), ui.strip() == expected)
+                print(normalise(ui) == expected)
+            ```
+            Output:
+            ```text
+            'Welcome\xa0back,\n  ANN’s   account' == "welcome back, ann's account" False
+            True
+            ```
+            NFKC turns the non-breaking space into a normal space; `casefold` is a stronger lower().
+        - q: '★ Program: Assert an API response status, headers and body in one helper'
+          a: |
+            A reusable check with a clear failure message.
+            ```python
+            def check_response(resp, status=200, content_type="application/json", required=()):
+                problems = []
+                if resp["status"] != status:
+                    problems.append(f"status {resp['status']} != {status}")
+                ct = resp["headers"].get("Content-Type", "")
+                if not ct.startswith(content_type):
+                    problems.append(f"content-type {ct!r}")
+                missing = [k for k in required if k not in resp["body"]]
+                if missing:
+                    problems.append(f"missing fields {missing}")
+                assert not problems, "; ".join(problems)
+
+
+            if __name__ == "__main__":
+                ok = {"status": 201, "headers": {"Content-Type": "application/json; charset=utf-8"}, "body": {"id": 5, "name": "x"}}
+                check_response(ok, 201, required=("id", "name"))
+                print("ok response passed")
+                bad = {"status": 500, "headers": {"Content-Type": "text/html"}, "body": {}}
+                try:
+                    check_response(bad, 201, required=("id",))
+                except AssertionError as e:
+                    print("AssertionError:", e)
+            ```
+            Output:
+            ```text
+            ok response passed
+            AssertionError: status 500 != 201; content-type 'text/html'; missing fields ['id']
+            ```
+            Collecting all problems before asserting gives one complete failure message.
+        - q: 'Program: Generate boundary values for a numeric field'
+          a: |
+            Min, max, just inside and just outside — boundary value analysis in code.
+            ```python
+            def boundaries(lo, hi):
+                valid = sorted({lo, lo + 1, (lo + hi) // 2, hi - 1, hi})
+                invalid = [lo - 1, hi + 1]
+                return valid, invalid
+
+
+            def validate_age(age):
+                return 18 <= age <= 60
+
+
+            if __name__ == "__main__":
+                valid, invalid = boundaries(18, 60)
+                print("valid:", valid, [validate_age(v) for v in valid])
+                print("invalid:", invalid, [validate_age(v) for v in invalid])
+            ```
+            Output:
+            ```text
+            valid: [18, 19, 39, 59, 60] [True, True, True, True, True]
+            invalid: [17, 61] [False, False]
+            ```
+            Bugs cluster at the edges: `<` vs `<=` is the classic one.
+        - q: 'Program: Pairwise (all-pairs) combinations to reduce a test matrix'
+          a: |
+            Greedy selection covering every pair of parameter values.
+            ```python
+            from itertools import combinations, product
+
+
+            def all_pairs(params):
+                names = list(params)
+                needed = {((a, va), (b, vb)) for a, b in combinations(names, 2) for va in params[a] for vb in params[b]}
+                rows = []
+                for combo in product(*params.values()):
+                    row = dict(zip(names, combo))
+                    pairs = {((a, row[a]), (b, row[b])) for a, b in combinations(names, 2)}
+                    if pairs & needed:
+                        rows.append(row)
+                        needed -= pairs
+                    if not needed:
+                        break
+                return rows
+
+
+            if __name__ == "__main__":
+                params = {"browser": ["chrome", "firefox", "edge"], "os": ["win", "mac"], "lang": ["en", "fr"]}
+                rows = all_pairs(params)
+                print("full matrix:", 3 * 2 * 2, "pairwise rows:", len(rows))
+                for r in rows:
+                    print(r)
+            ```
+            Output:
+            ```text
+            full matrix: 12 pairwise rows: 10
+            {'browser': 'chrome', 'os': 'win', 'lang': 'en'}
+            {'browser': 'chrome', 'os': 'win', 'lang': 'fr'}
+            {'browser': 'chrome', 'os': 'mac', 'lang': 'en'}
+            {'browser': 'chrome', 'os': 'mac', 'lang': 'fr'}
+            {'browser': 'firefox', 'os': 'win', 'lang': 'en'}
+            {'browser': 'firefox', 'os': 'win', 'lang': 'fr'}
+            {'browser': 'firefox', 'os': 'mac', 'lang': 'en'}
+            {'browser': 'edge', 'os': 'win', 'lang': 'en'}
+            {'browser': 'edge', 'os': 'win', 'lang': 'fr'}
+            {'browser': 'edge', 'os': 'mac', 'lang': 'en'}
+            ```
+            A simple greedy pass; tools like allpairspy produce smaller sets.
+        - q: 'Program: Rate-limit check — count requests per second window'
+          a: |
+            Group timestamps into windows and flag bursts above the limit.
+            ```python
+            from collections import Counter
+
+            if __name__ == "__main__":
+                timestamps = [0.10, 0.20, 0.35, 0.90, 1.05, 1.10, 1.20, 1.30, 1.40, 1.45, 2.50]
+                per_second = Counter(int(t) for t in timestamps)
+                limit = 5
+                print(dict(per_second))
+                print("violations:", {s: n for s, n in per_second.items() if n > limit})
+            ```
+            Output:
+            ```text
+            {0: 4, 1: 6, 2: 1}
+            violations: {1: 6}
+            ```
+            Fixed windows are simple; a sliding window (deque) catches bursts across window edges.
+        - q: 'Program: Screenshot-on-failure decorator (simulated)'
+          a: |
+            Wrap a test so failures save an artifact before re-raising.
+            ```python
+            import functools
+            import tempfile
+            from pathlib import Path
+
+            ARTIFACTS = Path(tempfile.mkdtemp())
+
+
+            def screenshot_on_failure(fn):
+                @functools.wraps(fn)
+                def wrapper(*a, **k):
+                    try:
+                        return fn(*a, **k)
+                    except AssertionError:
+                        path = ARTIFACTS / f"{fn.__name__}.png"
+                        path.write_bytes(b"fake-png")
+                        print("saved", path.name)
+                        raise
+                return wrapper
+
+
+            @screenshot_on_failure
+            def test_title():
+                assert "Home" == "Login", "wrong page title"
+
+
+            if __name__ == "__main__":
+                try:
+                    test_title()
+                except AssertionError as e:
+                    print("failed:", e)
+                print(sorted(p.name for p in ARTIFACTS.iterdir()))
+            ```
+            Output:
+            ```text
+            saved test_title.png
+            failed: wrong page title
+            ['test_title.png']
+            ```
+            In pytest the same idea lives in a `pytest_runtest_makereport` hook.
+        - q: 'Program: Read a .env file into a dict'
+          a: |
+            Parse KEY=VALUE lines, skipping comments and stripping quotes.
+            ```python
+            ENV_TEXT = """
+            # test settings
+            BASE_URL=https://qa.example.test
+            API_KEY="dummy-key-for-tests"
+            TIMEOUT = 30
+            EMPTY=
+            """
+
+
+            def parse_env(text):
+                out = {}
+                for line in text.splitlines():
+                    line = line.strip()
+                    if not line or line.startswith("#") or "=" not in line:
+                        continue
+                    key, value = line.split("=", 1)
+                    out[key.strip()] = value.strip().strip('"').strip("'")
+                return out
+
+
+            if __name__ == "__main__":
+                print(parse_env(ENV_TEXT))
+            ```
+            Output:
+            ```text
+            {'BASE_URL': 'https://qa.example.test', 'API_KEY': 'dummy-key-for-tests', 'TIMEOUT': '30', 'EMPTY': ''}
+            ```
+            python-dotenv does this plus variable expansion; never commit real secrets in .env files.

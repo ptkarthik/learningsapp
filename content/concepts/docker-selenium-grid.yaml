@@ -1,0 +1,344 @@
+slug: docker-selenium-grid
+title: Selenium Grid in Docker
+summary: 'Run Selenium browsers in containers: a standalone Chrome with live noVNC viewing, and a Hub + Chrome + Firefox node
+  Grid in compose with the app and a pytest suite — shm size, waiting for the Grid, and the addresses browsers need.'
+baseDifficulty: intermediate
+estMinutes: 40
+technologies:
+- selenium
+- docker
+- python
+techVersionNote: 'Selenium Grid images 4.54.0-20261124, selenium 4.54.0, pytest 9.2.0, Python 3.13; Docker Engine 29.10.1,
+  Compose v5.8.1. Run on 2026-12-07: 2 passed + 1 passed.'
+provenance:
+  authorKind: ai
+  model: claude-opus-5-5
+  promptVersion: deep-devops-1
+prerequisites:
+- slug: selenium-introduction
+  strength: recommended
+- slug: docker-compose
+  strength: recommended
+objectives:
+  beginner:
+  - Run tests against a standalone Selenium container.
+  - Watch the browser live with noVNC.
+  intermediate:
+  - Run a Hub/Node Grid with compose and cross-browser tests.
+  - Diagnose Grid sessions and capacity.
+references:
+- url: https://github.com/SeleniumHQ/docker-selenium
+  title: docker-selenium
+  publisher: SeleniumHQ
+  isOfficial: true
+- url: https://www.selenium.dev/documentation/grid/
+  title: Selenium Grid
+  publisher: selenium.dev
+  isOfficial: true
+- url: https://www.selenium.dev/documentation/webdriver/drivers/remote_webdriver/
+  title: Remote WebDriver
+  publisher: selenium.dev
+  isOfficial: true
+levels:
+  beginner:
+    what_is:
+      blocks:
+      - type: paragraph
+        text: The official `selenium/*` images package browsers, drivers and Grid components. `standalone-chrome` is a one-browser
+          Grid in one container. A full Grid has a **hub** and **node** containers (one per browser type) that register with
+          it. Tests connect with `webdriver.Remote`.
+    why_exists:
+      blocks:
+      - type: paragraph
+        text: No local browser/driver version mismatches; the same browsers in CI and on laptops; parallel cross-browser runs.
+      - type: callout
+        tone: tip
+        text: Running the UI suite in CI, reproducing a CI-only failure locally with the same browser version, cross-browser
+          runs on Chrome and Firefox.
+        title: When a tester uses this
+    analogy:
+      blocks:
+      - type: paragraph
+        text: 'A browser rental desk: you call the desk (hub), it hands your request to a free browser (node), and you get
+          the result back.'
+    simple_explanation:
+      blocks:
+      - type: table
+        headers:
+        - Port
+        - What
+        rows:
+        - - '4444'
+          - WebDriver endpoint and Grid UI
+        - - '7900'
+          - 'noVNC: watch the browser in your web browser'
+        - - '5900'
+          - VNC for a VNC client
+      - type: table
+        headers:
+        - Address
+        - Used by
+        rows:
+        - - '`http://localhost:3484/wd/hub` (published)'
+          - Tests on your machine
+        - - '`http://selenium-hub:4444/wd/hub`'
+          - Tests in a container on the compose network
+        - - '`http://web:3480`'
+          - The browser inside a node, opening the app
+    practical_implementation:
+      blocks:
+      - type: heading
+        text: Worked example 1 — standalone Chrome, tests on your machine
+      - type: code
+        language: text
+        caption: se-tests/requirements.txt
+        code: |
+          selenium==4.54.0
+          pytest==9.2.0
+      - type: code
+        language: python
+        caption: se-tests/conftest.py
+        code: |
+          import os
+
+          import pytest
+          from selenium import webdriver
+
+          GRID_URL = os.environ.get("SELENIUM_URL", "http://localhost:3484/wd/hub")
+          BROWSERS = os.environ.get("BROWSERS", "chrome").split(",")
+
+
+          def make_options(name):
+              options = webdriver.ChromeOptions() if name == "chrome" else webdriver.FirefoxOptions()
+              options.add_argument("--headless=new" if name == "chrome" else "-headless")
+              return options
+
+
+          @pytest.fixture(params=BROWSERS)
+          def driver(request):
+              drv = webdriver.Remote(command_executor=GRID_URL, options=make_options(request.param))
+              drv.implicitly_wait(0)
+              yield drv
+              drv.quit()  # always quit: an unclosed session keeps a Grid slot busy until it times out
+      - type: code
+        language: python
+        caption: se-tests/test_login.py
+        code: |
+          import os
+
+          from selenium.webdriver.common.by import By
+          from selenium.webdriver.support import expected_conditions as EC
+          from selenium.webdriver.support.ui import WebDriverWait
+
+          BASE_URL = os.environ.get("BASE_URL", "http://localhost:3486")
+
+
+          def test_valid_login_shows_welcome(driver):
+              driver.get(f"{BASE_URL}/login")
+              driver.find_element(By.ID, "username").send_keys("alice")
+              driver.find_element(By.ID, "password").send_keys("alice-pass")
+              driver.find_element(By.CSS_SELECTOR, "[data-testid=login-button]").click()
+              flash = WebDriverWait(driver, 10).until(EC.visibility_of_element_located((By.ID, "flash")))
+              assert flash.text == "Welcome, alice!"
+              print(driver.capabilities["browserName"], driver.capabilities["browserVersion"])
+      - type: code
+        language: bash
+        caption: standalone.sh
+        code: |
+          # One browser in one container; tests run on your machine
+          docker run -d --name se-chrome -p 3487:4444 -p 3485:7900 --shm-size=2g \
+            -e SE_VNC_NO_PASSWORD=true selenium/standalone-chrome:4.54.0-20261124
+          until curl -s http://localhost:3487/status | grep -q '"ready": *true'; do sleep 1; done
+          # watch the browser live: http://localhost:3485 (noVNC)
+          SELENIUM_URL=http://localhost:3487 BASE_URL=http://host.docker.internal:3486 pytest -q se-tests
+          docker rm -f se-chrome
+      - type: code
+        language: text
+        caption: Output
+        code: |
+          27dbe7bd6cea...
+          .                                                                        [100%]
+          1 passed in 5.73s
+          se-chrome
+      - type: paragraph
+        text: The web app runs on the host on port 3486, so the URL given to the browser is `host.docker.internal:3486`. Open
+          http://localhost:3485 during the run to watch Chrome.
+      - type: heading
+        text: Worked example 2 — Hub, Chrome and Firefox nodes, app and tests in compose
+      - type: code
+        language: dockerfile
+        caption: web/Dockerfile
+        code: |
+          FROM node:24-alpine
+          WORKDIR /app
+          COPY practice-web.mjs .
+          ENV PORT=3480
+          USER node
+          EXPOSE 3480
+          HEALTHCHECK --interval=2s --timeout=2s --retries=15 \
+            CMD wget -q -O /dev/null http://localhost:3480/login || exit 1
+          CMD ["node", "practice-web.mjs"]
+      - type: code
+        language: dockerfile
+        caption: se-tests/Dockerfile
+        code: |
+          FROM python:3.13-slim
+          WORKDIR /suite
+          COPY requirements.txt .
+          RUN pip install --no-cache-dir -r requirements.txt
+          COPY . .
+          CMD ["pytest", "-q", "--junitxml=/results/selenium-junit.xml"]
+      - type: code
+        language: yaml
+        caption: compose.yaml
+        code: |
+          name: browsers
+
+          services:
+            web:
+              build: ./web
+              ports: ["3486:3480"]
+
+            selenium-hub:
+              image: selenium/hub:4.54.0-20261124
+              ports: ["3484:4444"]                      # Grid UI and WebDriver endpoint
+
+            chrome:
+              image: selenium/node-chrome:4.54.0-20261124
+              shm_size: 2gb                             # Chrome crashes with the default 64 MB /dev/shm
+              environment:
+                SE_EVENT_BUS_HOST: selenium-hub
+                SE_NODE_MAX_SESSIONS: 2
+              depends_on: [selenium-hub]
+
+            firefox:
+              image: selenium/node-firefox:4.54.0-20261124
+              shm_size: 2gb
+              environment:
+                SE_EVENT_BUS_HOST: selenium-hub
+              depends_on: [selenium-hub]
+
+            se-tests:
+              build: ./se-tests
+              profiles: [tests]
+              environment:
+                SELENIUM_URL: http://selenium-hub:4444/wd/hub
+                BASE_URL: http://web:3480               # the browser runs in the node container, so it uses the service name
+                BROWSERS: chrome,firefox
+              volumes: ["./results:/results"]
+              depends_on:
+                web: { condition: service_healthy }
+                chrome: { condition: service_started }
+                firefox: { condition: service_started }
+
+            pw-tests:
+              image: mcr.microsoft.com/playwright:v1.65.2-noble   # browsers + OS libraries already installed
+              profiles: [tests]
+              working_dir: /work
+              ipc: host                                 # recommended for Chromium
+              init: true
+              environment:
+                BASE_URL: http://web:3480
+                CI: "true"
+              volumes:
+                - ./pw-tests:/work
+                - /work/node_modules                    # keep Linux node_modules inside the container
+              command: sh -c "npm install --no-audit --no-fund && npx playwright test"
+              depends_on:
+                web: { condition: service_healthy }
+      - type: code
+        language: bash
+        caption: Run it
+        code: |
+          export MSYS_NO_PATHCONV=1      # Git Bash only
+          docker compose up -d --build --wait web selenium-hub chrome firefox
+          bash wait-for-grid.sh
+          docker compose --profile tests run --rm --build se-tests
+          docker compose --profile tests down
+      - type: code
+        language: text
+        caption: Output
+        code: |
+          ready True ['chrome', 'firefox']
+          ..                                                                       [100%]
+          2 passed in 16.13s
+      - type: paragraph
+        text: The parametrised fixture ran the login test once on Chrome and once on Firefox; the JUnit file is in `./results/selenium-junit.xml`.
+    common_mistakes:
+      blocks:
+      - type: list
+        items:
+        - 'Default 64 MB `/dev/shm`: Chrome tabs crash ("session deleted because of page crash"); set `shm_size: 2gb`.'
+        - Passing `localhost:3486` as the app URL — that is the node container, not your app.
+        - 'Not calling `driver.quit()`: the session holds a Grid slot until the session timeout.'
+        - 'Starting tests before nodes have registered: poll `/status` for `ready: true`.'
+    exercises_beginner:
+      blocks:
+      - type: exercise
+        prompt: Run the suite only on Firefox.
+        solution: '`BROWSERS=firefox` in the se-tests environment.'
+      - type: exercise
+        prompt: Watch the Firefox node live.
+        solution: 'Publish the node''s 7900 port (e.g. `3485:7900`) with `SE_VNC_NO_PASSWORD: "true"` and open http://localhost:3485.'
+    interview_questions:
+      blocks:
+      - type: qa
+        items:
+        - q: How do you run Selenium tests in Docker?
+          a: Official selenium images (standalone or hub+nodes), RemoteWebDriver pointed at the Grid, enough shm, wait for
+            Grid ready, app reachable from the browser container.
+    topic_assessment:
+      blocks:
+      - type: qa
+        items:
+        - q: Which env var tells a node where the hub is?
+          a: '`SE_EVENT_BUS_HOST`.'
+        - q: What is port 7900 for?
+          a: noVNC live view of the browser.
+  intermediate:
+    internals:
+      blocks:
+      - type: paragraph
+        text: 'Grid 4 components: router, distributor, session map, session queue and event bus; the hub image runs them together.
+          Nodes announce their slots (stereotypes like `browserName: chrome`) on the event bus; the distributor matches each
+          new session request to a free slot, otherwise it waits in the queue (`SE_SESSION_REQUEST_TIMEOUT`). `SE_NODE_MAX_SESSIONS`
+          sets slots per node; keep it at or below CPU cores.'
+    practical_implementation:
+      blocks:
+      - type: code
+        language: bash
+        caption: Grid status and queue
+        code: |
+          curl -s http://localhost:3484/status | python -m json.tool | head -40
+          curl -s http://localhost:3484/se/grid/newsessionqueue/queue
+      - type: steps
+        items:
+        - title: Scale nodes
+          text: '`docker compose up -d --scale chrome=3`.'
+        - title: Record video
+          text: Add the `selenium/video` sidecar or set `SE_RECORD_VIDEO` in dynamic grid setups.
+        - title: Pin versions
+          text: Image tag includes Grid and browser date; upgrade deliberately.
+    scenarios:
+      blocks:
+      - type: qa
+        items:
+        - q: Tests hang for 5 minutes then fail with "could not start a new session".
+          a: No free slot matches the capabilities (wrong browserName/version or node not registered); check `/status` and
+            the hub logs.
+    common_mistakes:
+      blocks:
+      - type: list
+        items:
+        - Running 8 parallel sessions on a 2-CPU CI agent and blaming Selenium for timeouts.
+    exercises_intermediate:
+      blocks:
+      - type: exercise
+        prompt: Run Chrome with 4 parallel slots and pytest-xdist with 4 workers.
+        solution: '`SE_NODE_MAX_SESSIONS: 4` and `SE_NODE_OVERRIDE_MAX_SESSIONS: "true"` on the node; `pytest -n 4`.'
+    interview_questions:
+      blocks:
+      - type: qa
+        items:
+        - q: Standalone vs Hub/Node?
+          a: 'Standalone: simplest, one browser type in one container. Hub/Node: several browser types and scaling.'

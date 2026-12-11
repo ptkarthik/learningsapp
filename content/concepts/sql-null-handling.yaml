@@ -1,0 +1,236 @@
+slug: sql-null-handling
+title: 'SQL: NULL Handling — COALESCE, NULLIF, IS DISTINCT FROM and Traps'
+summary: 'Three-valued logic and the NULL traps that make test queries silently wrong: = NULL, NOT IN with NULLs, COUNT(col)
+  vs COUNT(*), NULLs in UNIQUE and sorting, and the functions that fix them.'
+baseDifficulty: beginner
+estMinutes: 25
+technologies:
+- sql
+techVersionNote: PostgreSQL 18.7 (Docker image postgres:18) with psql. Every query and output shown was run on 2026-12-07
+  against the shop schema.
+provenance:
+  authorKind: ai
+  model: claude-opus-5-5
+  promptVersion: deep-devops-1
+prerequisites:
+- slug: sql-select-and-filtering
+  strength: recommended
+objectives:
+  beginner:
+  - Test for NULL correctly.
+  - Replace NULLs with COALESCE.
+  intermediate:
+  - Avoid the NOT IN trap.
+  - Compare nullable columns with IS DISTINCT FROM.
+references:
+- url: https://www.postgresql.org/docs/18/functions-comparison.html
+  title: Comparison operators (IS DISTINCT FROM)
+  publisher: PostgreSQL
+  isOfficial: true
+- url: https://www.postgresql.org/docs/18/functions-conditional.html
+  title: COALESCE and NULLIF
+  publisher: PostgreSQL
+  isOfficial: true
+- url: https://www.postgresql.org/docs/18/functions-subquery.html
+  title: Subquery expressions (NOT IN)
+  publisher: PostgreSQL
+  isOfficial: true
+levels:
+  beginner:
+    what_is:
+      blocks:
+      - type: paragraph
+        text: NULL means unknown or missing. Any comparison with NULL gives NULL (unknown), not true or false — and WHERE
+          keeps only rows where the condition is true.
+    why_exists:
+      blocks:
+      - type: paragraph
+        text: Validation queries that ignore NULL report "0 problems" while problems exist. Many real bugs are NULLs where
+          a value was required, or empty strings where NULL was expected.
+      - type: callout
+        tone: tip
+        text: Checking mandatory fields after an import, comparing source and target columns that may be NULL, reconciling
+          optional fields like coupon codes.
+        title: When a tester uses this
+    analogy:
+      blocks:
+      - type: paragraph
+        text: 'An unanswered survey question: you cannot say the answer equals "yes" or does not equal "yes" — you only know
+          it is unanswered.'
+    simple_explanation:
+      blocks:
+      - type: table
+        headers:
+        - Expression
+        - Result when coupon is NULL
+        rows:
+        - - '`coupon = ''X''`'
+          - 'NULL'
+        - - '`coupon <> ''X''`'
+          - 'NULL'
+        - - '`coupon = NULL`'
+          - NULL (always)
+        - - '`coupon IS NULL`'
+          - 'true'
+        - - '`coupon IS DISTINCT FROM ''X''`'
+          - 'true'
+        - - '`COALESCE(coupon, ''none'')`'
+          - '''none'''
+        - - '`NULLIF(x, '''')`'
+          - NULL when x is ''
+    practical_implementation:
+      blocks:
+      - type: callout
+        tone: note
+        text: Each worked example starts from a freshly loaded `shop-schema.sql` (from the SELECT and filtering lesson). Run
+          it again before an example if earlier statements changed data.
+      - type: heading
+        text: Worked example 1 — the operators side by side
+      - type: code
+        language: sql
+        caption: Query
+        code: |
+          SELECT id, coupon,
+                 coupon = NULL                       AS equals_null,     -- always NULL, never true
+                 coupon IS NULL                      AS is_null,
+                 coupon IS DISTINCT FROM 'WELCOME10' AS differs,
+                 COALESCE(coupon, 'none')            AS shown,
+                 NULLIF(coupon, 'WELCOME10')         AS null_if_welcome
+          FROM orders WHERE id IN (101, 102);
+          SELECT count(*) AS all_rows, count(coupon) AS with_coupon FROM orders;
+      - type: code
+        language: text
+        caption: Output
+        code: |2
+           id  |  coupon   | equals_null | is_null | differs |   shown   | null_if_welcome
+          -----+-----------+-------------+---------+---------+-----------+-----------------
+           101 | WELCOME10 |             | f       | f       | WELCOME10 |
+           102 |           |             | t       | t       | none      |
+          (2 rows)
+
+           all_rows | with_coupon
+          ----------+-------------
+                  6 |           2
+          (1 row)
+      - type: heading
+        text: Worked example 2 — the NOT IN trap
+      - type: code
+        language: sql
+        caption: Query
+        code: |
+          SELECT count(*) AS not_in_rows FROM customers WHERE id NOT IN (SELECT customer_id FROM orders);
+      - type: code
+        language: text
+        caption: Output
+        code: |2
+           not_in_rows
+          -------------
+                     0
+          (1 row)
+      - type: paragraph
+        text: 'Dara has no orders, yet the query returns 0 rows: `orders.customer_id` contains a NULL (guest order 106), so
+          `id NOT IN (…, NULL)` is never true. Use `NOT EXISTS` (anti-join lesson).'
+      - type: heading
+        text: Worked example 3 — sorting, aggregates and UNIQUE
+      - type: code
+        language: sql
+        caption: Query
+        code: |
+          SELECT id, coupon FROM orders ORDER BY coupon NULLS FIRST, id LIMIT 3;
+          SELECT count(*) AS rows, count(customer_id) AS with_customer, sum(customer_id) AS sum_ids FROM orders;
+          CREATE TEMP TABLE u (code text UNIQUE);
+          INSERT INTO u VALUES (NULL), (NULL);
+          SELECT count(*) AS null_codes FROM u;
+      - type: code
+        language: text
+        caption: Output
+        code: |2
+           id  | coupon
+          -----+--------
+           102 |
+           103 |
+           105 |
+          (3 rows)
+
+           rows | with_customer | sum_ids
+          ------+---------------+---------
+              6 |             5 |      10
+          (1 row)
+
+          CREATE TABLE
+          INSERT 0 2
+           null_codes
+          ------------
+                    2
+          (1 row)
+      - type: paragraph
+        text: '`count(customer_id)` skips the NULL (5 of 6), `sum` ignores it, and a UNIQUE column accepts two NULLs because
+          NULL is not equal to NULL (use `UNIQUE NULLS NOT DISTINCT` in PostgreSQL 15+ to forbid that).'
+    common_mistakes:
+      blocks:
+      - type: list
+        items:
+        - '`WHERE col <> ''X''` expecting NULL rows to be included.'
+        - '`NOT IN (subquery)` where the subquery can return NULL.'
+        - Treating `''` and NULL as the same in assertions.
+        - '`avg(col)` silently ignoring NULL rows when the requirement says missing = 0.'
+    exercises_beginner:
+      blocks:
+      - type: exercise
+        prompt: Count orders without a coupon.
+        solution: '`SELECT count(*) FROM orders WHERE coupon IS NULL;` (or `count(*) - count(coupon)`).'
+      - type: exercise
+        prompt: Show customer_id but print 'guest' for NULL.
+        solution: '`SELECT id, COALESCE(customer_id::text, ''guest'') FROM orders;`'
+    interview_questions:
+      blocks:
+      - type: qa
+        items:
+        - q: Why does `NOT IN` sometimes return no rows?
+          a: If the list contains NULL, `x NOT IN (…, NULL)` is unknown for every x; use NOT EXISTS.
+    topic_assessment:
+      blocks:
+      - type: qa
+        items:
+        - q: What does `count(col)` count?
+          a: Non-NULL values of col.
+        - q: How do you compare two nullable columns for equality treating NULL = NULL?
+          a: '`a IS NOT DISTINCT FROM b`.'
+  intermediate:
+    internals:
+      blocks:
+      - type: paragraph
+        text: 'SQL uses three-valued logic: TRUE, FALSE, UNKNOWN. `AND`: FALSE wins; `OR`: TRUE wins; `NOT UNKNOWN` is UNKNOWN.
+          CHECK constraints pass on UNKNOWN (a NULL passes `CHECK (price > 0)` unless the column is NOT NULL), while WHERE
+          filters UNKNOWN out. Postgres sorts NULLs last in ascending order by default (`NULLS FIRST` to change).'
+    practical_implementation:
+      blocks:
+      - type: code
+        language: sql
+        caption: 'Data check: mandatory fields per column (pattern)'
+        code: |
+          SELECT count(*) FILTER (WHERE name IS NULL OR name = '') AS missing_name,
+                 count(*) FILTER (WHERE phone IS NULL)               AS missing_phone
+          FROM customers;
+    scenarios:
+      blocks:
+      - type: qa
+        items:
+        - q: A migration compares old and new `discount` columns with `old.discount <> new.discount` and finds 0 differences.
+          a: Rows where one side is NULL are skipped. Use `IS DISTINCT FROM`.
+    common_mistakes:
+      blocks:
+      - type: list
+        items:
+        - Relying on CHECK constraints to reject NULLs.
+    exercises_intermediate:
+      blocks:
+      - type: exercise
+        prompt: Convert empty-string coupons to NULL in a query.
+        solution: '`NULLIF(coupon, '''')`.'
+    interview_questions:
+      blocks:
+      - type: qa
+        items:
+        - q: Does a CHECK constraint reject NULL?
+          a: No — a NULL makes the check UNKNOWN, which passes. Add NOT NULL.

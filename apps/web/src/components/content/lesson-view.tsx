@@ -206,8 +206,8 @@ export function LessonView({
 
             {compare && <CompareView lesson={lesson} languages={implLanguages} primary={language} />}
 
-            <div className="grid gap-8 lg:grid-cols-[14rem_1fr]">
-              <aside className="hidden lg:block">
+            <div className="grid gap-8 xl:grid-cols-[13rem_minmax(0,1fr)]">
+              <aside className="hidden xl:block">
                 <nav aria-label="On this page" className="sticky top-32 space-y-1 text-sm">
                   <p className="mb-2 text-xs font-semibold tracking-wide text-fg-subtle uppercase">
                     On this page

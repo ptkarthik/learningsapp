@@ -1,0 +1,194 @@
+slug: jenkins-test-reports
+title: 'Jenkins: Test Reports — JUnit, HTML Publisher and Allure'
+summary: 'Publish test results so people use them: the junit step (trends, flaky history, health scale), HTML Publisher for
+  Playwright/Extent reports, Allure reports, archiving screenshots and traces, and keeping report storage under control.'
+baseDifficulty: intermediate
+estMinutes: 30
+technologies:
+- ci-cd
+- allure
+techVersionNote: Examples not yet run. Written for Jenkins 2.580.3 LTS with declarative Pipeline, JUnit, Credentials Binding,
+  Timestamper, HTML Publisher and Allure plugins.
+provenance:
+  authorKind: ai
+  model: claude-opus-5-5
+  promptVersion: deep-devops-1
+prerequisites:
+- slug: jenkins-pipelines-for-testers
+  strength: recommended
+- slug: jenkins-post-and-notifications
+  strength: recommended
+objectives:
+  beginner:
+  - Publish JUnit XML and read the test trend.
+  - Publish an HTML report.
+  intermediate:
+  - Generate an Allure report in Jenkins.
+  - Keep evidence without filling the disk.
+references:
+- url: https://plugins.jenkins.io/junit/
+  title: JUnit plugin
+  publisher: Jenkins
+  isOfficial: true
+- url: https://plugins.jenkins.io/htmlpublisher/
+  title: HTML Publisher plugin
+  publisher: Jenkins
+  isOfficial: true
+- url: https://allurereport.org/docs/integrations-jenkins/
+  title: Allure Jenkins integration
+  publisher: Allure Report
+  isOfficial: true
+levels:
+  beginner:
+    what_is:
+      blocks:
+      - type: paragraph
+        text: 'Jenkins understands **JUnit XML** natively (via the JUnit plugin): it counts pass/fail/skip, shows each failure
+          with its stack trace, draws a trend and marks the build unstable. HTML and Allure reports are published as browsable
+          pages attached to the build.'
+    why_exists:
+      blocks:
+      - type: paragraph
+        text: A console log is not a report. Developers and managers need to see which tests failed, since when, and the evidence.
+      - type: callout
+        tone: tip
+        text: JUnit for every suite (the common format), Playwright/Extent HTML for UI details, Allure for a rich report with
+          steps, attachments and history.
+        title: When a tester uses this
+    analogy:
+      blocks:
+      - type: paragraph
+        text: JUnit results are the scoreboard; HTML and Allure reports are the match replay.
+    simple_explanation:
+      blocks:
+      - type: table
+        headers:
+        - Report
+        - Step
+        rows:
+        - - JUnit XML
+          - '`junit testResults: ''**/surefire-reports/*.xml'', allowEmptyResults: true`'
+        - - HTML (Playwright, Extent)
+          - '`publishHTML(target: [reportDir: ''playwright-report'', reportFiles: ''index.html'', reportName: ''Playwright''])`'
+        - - Allure
+          - '`allure results: [[path: ''allure-results'']]`'
+        - - Raw evidence
+          - '`archiveArtifacts artifacts: ''test-results/**'', allowEmptyArchive: true`'
+    practical_implementation:
+      blocks:
+      - type: heading
+        text: Worked example — all three reports
+      - type: code
+        language: groovy
+        caption: Jenkinsfile
+        code: |
+          pipeline {
+              agent { label 'linux && docker' }
+              stages {
+                  stage('API tests (Java)') {
+                      steps { sh 'mvn -B verify -Papi -Dmaven.test.failure.ignore=true' }
+                  }
+                  stage('UI tests (Playwright)') {
+                      agent { docker { image 'mcr.microsoft.com/playwright:v1.65.2-noble'; args '--ipc=host'; reuseNode true } }
+                      steps {
+                          // reporters: html + junit + allure-playwright, configured in playwright.config.ts
+                          sh 'npm ci && npx playwright test || true'
+                      }
+                  }
+              }
+              post {
+                  always {
+                      junit testResults: 'target/failsafe-reports/*.xml, test-results/junit.xml',
+                            allowEmptyResults: true,
+                            healthScaleFactor: 2.0            // weather icon reacts to failure rate
+                      publishHTML(target: [
+                          reportDir: 'playwright-report', reportFiles: 'index.html', reportName: 'Playwright report',
+                          keepAll: true, alwaysLinkToLastBuild: true, allowMissing: true
+                      ])
+                      allure results: [[path: 'target/allure-results'], [path: 'allure-results']],
+                             includeProperties: false
+                      archiveArtifacts artifacts: 'test-results/**/trace.zip', allowEmptyArchive: true, fingerprint: false
+                  }
+              }
+          }
+      - type: callout
+        tone: warning
+        text: Jenkins serves published HTML with a strict Content Security Policy, so reports that rely on JavaScript (Playwright,
+          Allure single file) may render blank. Admins can relax `hudson.model.DirectoryBrowserSupport.CSP` for trusted reports
+          — a security trade-off to agree with whoever runs Jenkins. The Allure plugin serves its report in a way that works
+          with the default policy.
+      - type: paragraph
+        text: '`|| true` on the Playwright step keeps the step green so the JUnit step decides the result (UNSTABLE for failing
+          tests). Use it only together with `junit`, otherwise failures are hidden.'
+    common_mistakes:
+      blocks:
+      - type: list
+        items:
+        - Not publishing JUnit, so Jenkins shows green for a run where tests failed but the script exited 0.
+        - Same test names in two suites, merging into one confusing entry — use distinct class/suite names.
+        - '`keepAll: true` on huge HTML reports for every build without build discarding — disk fills up.'
+        - Old XML files from a previous run in the workspace being re-published — clean or use fresh workspaces.
+    exercises_beginner:
+      blocks:
+      - type: exercise
+        prompt: Publish Surefire and Failsafe results together.
+        solution: '`junit ''**/target/surefire-reports/*.xml, **/target/failsafe-reports/*.xml''`.'
+      - type: exercise
+        prompt: Make the HTML report link point to the latest build.
+        solution: '`alwaysLinkToLastBuild: true` in publishHTML.'
+    interview_questions:
+      blocks:
+      - type: qa
+        items:
+        - q: Why is JUnit XML the common format?
+          a: Every framework can emit it (JUnit, TestNG, pytest, Playwright, k6 via handleSummary) and every CI system reads
+            it.
+    topic_assessment:
+      blocks:
+      - type: qa
+        items:
+        - q: What result does junit set when tests fail?
+          a: UNSTABLE.
+        - q: Which plugin publishes arbitrary HTML reports?
+          a: HTML Publisher.
+  intermediate:
+    internals:
+      blocks:
+      - type: paragraph
+        text: The JUnit plugin parses XML into build actions stored with each build; trends and "age" (how many builds a test
+          has been failing) come from comparing builds. Allure's Jenkins plugin runs the Allure commandline (configured under
+          Tools) to generate the report from results directories and copies history from the previous report for trend graphs.
+    practical_implementation:
+      blocks:
+      - type: steps
+        items:
+        - title: One JUnit per suite
+          text: Named files so the test tree in Jenkins stays readable.
+        - title: Evidence on failure only
+          text: 'Playwright `trace: ''retain-on-failure''`, screenshots on failure.'
+        - title: Retention
+          text: '`buildDiscarder(logRotator(numToKeepStr: ''30'', artifactNumToKeepStr: ''5''))`.'
+    scenarios:
+      blocks:
+      - type: qa
+        items:
+        - q: Managers want a weekly pass-rate trend across jobs.
+          a: Jenkins shows per-job trends; for cross-job dashboards export JUnit/Allure results to a test-management tool
+            or a metrics store.
+    common_mistakes:
+      blocks:
+      - type: list
+        items:
+        - Archiving every video of every passing UI test.
+    exercises_intermediate:
+      blocks:
+      - type: exercise
+        prompt: Show the failing test count in the build description.
+        solution: '`script { def r = junit ''...''; currentBuild.description = "${r.failCount} failed / ${r.totalCount}" }`.'
+    interview_questions:
+      blocks:
+      - type: qa
+        items:
+        - q: How do you make test reports useful to developers?
+          a: Failures with clear names, messages and stack traces in JUnit; links to traces/screenshots; history showing since
+            when a test fails.

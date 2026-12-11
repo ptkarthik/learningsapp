@@ -1,0 +1,799 @@
+slug: sql-coding-cte-and-recursive-cte-programs
+title: 'SQL Coding Programs: CTEs and Recursive CTEs'
+summary: Complete, runnable SQL programs with WITH clauses — simple and chained CTEs, CTEs reused several times, CTEs in DML, and recursive CTEs for number and date series, org charts, paths, category trees, bill of materials, string splitting, Fibonacci and graph walks with cycle protection — each with its own setup, the real result table and MySQL/PostgreSQL notes.
+baseDifficulty: intermediate
+estMinutes: 33
+technologies:
+- sql
+techVersionNote: Queries run on SQLite 3.45; notes cover MySQL 8 and PostgreSQL 16+. Written content-first; answers not yet audited.
+provenance:
+  authorKind: ai
+  model: claude-opus-5-5
+  promptVersion: iq-1
+prerequisites:
+- slug: sql-advanced-for-testers
+  strength: recommended
+objectives:
+  beginner:
+  - Answer the fresher-level questions on this topic clearly, with a small example.
+  intermediate:
+  - Answer 2–5-year-experience questions, including output and coding questions.
+  advanced:
+  - 'Handle senior and scenario questions: trade-offs, internals and design.'
+references:
+- url: https://www.sqlite.org/lang.html
+  title: SQL As Understood By SQLite
+  publisher: SQLite
+  isOfficial: true
+- url: https://www.postgresql.org/docs/current/sql.html
+  title: The SQL Language (PostgreSQL documentation)
+  publisher: PostgreSQL Global Development Group
+  isOfficial: true
+- url: https://dev.mysql.com/doc/refman/8.4/en/sql-statements.html
+  title: 'MySQL 8.4 Reference Manual: SQL Statements'
+  publisher: Oracle
+  isOfficial: true
+levels:
+  beginner:
+    simple_explanation:
+      blocks:
+      - type: heading
+        text: How to use this bank
+      - type: list
+        items:
+        - ★ marks the most-asked queries.
+        - A CTE is a named subquery that lives for one statement — it makes long queries readable.
+        - A recursive CTE = anchor member UNION ALL recursive member that references the CTE itself; always give it a stop condition.
+        - MySQL 8+ and PostgreSQL need the RECURSIVE keyword; SQLite accepts it and treats it as optional.
+    interview_questions:
+      blocks:
+      - type: heading
+        text: Simple CTEs
+      - type: qa
+        items:
+        - q: '★ Query: Basic CTE replacing a derived table'
+          a: |
+            WITH names a subquery so the main query reads top-down.
+            ```sql
+            CREATE TABLE employees (id INTEGER PRIMARY KEY, name TEXT, dept TEXT, salary INTEGER);
+            INSERT INTO employees VALUES (1,'Asha','QA',60000),(2,'Meera','QA',50000),(3,'Ravi','Dev',90000),(4,'Lina','Dev',80000),(5,'Om','Ops',40000);
+            WITH dept_avg AS (
+              SELECT dept, AVG(salary) AS avg_sal FROM employees GROUP BY dept
+            )
+            SELECT dept, avg_sal FROM dept_avg WHERE avg_sal > 50000 ORDER BY avg_sal DESC;
+            ```
+            Output:
+            ```text
+            dept | avg_sal
+            -----+--------
+            Dev  | 85000.0
+            QA   | 55000.0
+            (2 rows)
+            ```
+            CTEs need MySQL 8.0+; PostgreSQL has had them since 8.4.
+        - q: '★ Query: CTE joined back to the base table'
+          a: |
+            Compare each employee with their department average.
+            ```sql
+            CREATE TABLE employees (id INTEGER PRIMARY KEY, name TEXT, dept TEXT, salary INTEGER);
+            INSERT INTO employees VALUES (1,'Asha','QA',60000),(2,'Meera','QA',50000),(3,'Ravi','Dev',90000),(4,'Lina','Dev',80000);
+            WITH dept_avg AS (SELECT dept, AVG(salary) AS avg_sal FROM employees GROUP BY dept)
+            SELECT e.name, e.dept, e.salary, d.avg_sal, e.salary - d.avg_sal AS diff
+            FROM employees e JOIN dept_avg d ON d.dept = e.dept ORDER BY e.id;
+            ```
+            Output:
+            ```text
+            name  | dept | salary | avg_sal | diff
+            ------+------+--------+---------+--------
+            Asha  | QA   | 60000  | 55000.0 | 5000.0
+            Meera | QA   | 50000  | 55000.0 | -5000.0
+            Ravi  | Dev  | 90000  | 85000.0 | 5000.0
+            Lina  | Dev  | 80000  | 85000.0 | -5000.0
+            (4 rows)
+            ```
+            Same in MySQL 8 and PostgreSQL.
+        - q: '★ Query: Multiple (chained) CTEs'
+          a: |
+            Later CTEs can read earlier ones; separate them with commas.
+            ```sql
+            CREATE TABLE orders (id INTEGER PRIMARY KEY, customer TEXT, amount INTEGER);
+            INSERT INTO orders VALUES (1,'ann',100),(2,'ann',300),(3,'bob',50),(4,'cid',600),(5,'bob',40);
+            WITH totals AS (
+              SELECT customer, SUM(amount) AS total FROM orders GROUP BY customer
+            ), ranked AS (
+              SELECT customer, total, RANK() OVER (ORDER BY total DESC) AS rnk FROM totals
+            )
+            SELECT customer, total, rnk FROM ranked WHERE rnk <= 2 ORDER BY rnk;
+            ```
+            Output:
+            ```text
+            customer | total | rnk
+            ---------+-------+----
+            cid      | 600   | 1
+            ann      | 400   | 2
+            (2 rows)
+            ```
+            Only one WITH keyword, even for many CTEs.
+        - q: 'Query: CTE referenced twice'
+          a: |
+            The same CTE can be used more than once in the main query.
+            ```sql
+            CREATE TABLE sales (region TEXT, amount INTEGER);
+            INSERT INTO sales VALUES ('N',100),('S',300),('E',50),('N',150);
+            WITH region_totals AS (SELECT region, SUM(amount) AS total FROM sales GROUP BY region)
+            SELECT r.region, r.total FROM region_totals r
+            WHERE r.total = (SELECT MAX(total) FROM region_totals) OR r.total = (SELECT MIN(total) FROM region_totals)
+            ORDER BY r.total;
+            ```
+            Output:
+            ```text
+            region | total
+            -------+------
+            E      | 50
+            S      | 300
+            (2 rows)
+            ```
+            PostgreSQL 12+ inlines CTEs used once and materializes those used several times unless told otherwise (`AS MATERIALIZED` / `NOT MATERIALIZED`).
+        - q: 'Query: CTE with column names in the header'
+          a: |
+            You can name the CTE's columns in parentheses.
+            ```sql
+            WITH nums(n, sq) AS (SELECT 3, 9 UNION ALL SELECT 4, 16)
+            SELECT n, sq FROM nums;
+            ```
+            Output:
+            ```text
+            n | sq
+            --+---
+            3 | 9
+            4 | 16
+            (2 rows)
+            ```
+            Same in MySQL 8 / PostgreSQL.
+        - q: 'Query: CTE as an inline test-data table'
+          a: |
+            A VALUES list inside a CTE is handy for quick checks without creating tables.
+            ```sql
+            WITH expected(code, label) AS (VALUES (200,'OK'),(201,'Created'),(404,'Not Found'))
+            SELECT code, label FROM expected WHERE code >= 400;
+            ```
+            Output:
+            ```text
+            code | label
+            -----+----------
+            404  | Not Found
+            (1 row)
+            ```
+            PostgreSQL supports `VALUES` in a CTE directly; MySQL 8.0.19+ needs `VALUES ROW(200,'OK'), ROW(201,'Created')`.
+      - type: heading
+        text: CTEs for reporting
+      - type: qa
+        items:
+        - q: 'Query: Month-over-month change using two CTEs'
+          a: |
+            Aggregate per month, then compare with the previous month.
+            ```sql
+            CREATE TABLE orders (id INTEGER PRIMARY KEY, order_date TEXT, amount INTEGER);
+            INSERT INTO orders VALUES (1,'2026-01-05',100),(2,'2026-01-20',50),(3,'2026-02-11',200),(4,'2026-03-02',120),(5,'2026-03-29',30);
+            WITH monthly AS (
+              SELECT strftime('%Y-%m', order_date) AS month, SUM(amount) AS revenue FROM orders GROUP BY month
+            ), with_prev AS (
+              SELECT month, revenue, LAG(revenue) OVER (ORDER BY month) AS prev FROM monthly
+            )
+            SELECT month, revenue, prev, revenue - prev AS change FROM with_prev ORDER BY month;
+            ```
+            Output:
+            ```text
+            month   | revenue | prev | change
+            --------+---------+------+-------
+            2026-01 | 150     | NULL | NULL
+            2026-02 | 200     | 150  | 50
+            2026-03 | 150     | 200  | -50
+            (3 rows)
+            ```
+            MySQL: `DATE_FORMAT(order_date,'%Y-%m')`; PostgreSQL: `to_char(order_date,'YYYY-MM')`.
+        - q: 'Query: Funnel conversion with CTEs'
+          a: |
+            Count users at each step and compute conversion.
+            ```sql
+            CREATE TABLE events (user_id INTEGER, step TEXT);
+            INSERT INTO events VALUES (1,'visit'),(2,'visit'),(3,'visit'),(4,'visit'),(1,'cart'),(2,'cart'),(3,'cart'),(1,'pay'),(3,'pay');
+            WITH counts AS (
+              SELECT step, COUNT(DISTINCT user_id) AS users FROM events GROUP BY step
+            )
+            SELECT step, users, ROUND(100.0 * users / (SELECT users FROM counts WHERE step='visit'), 1) AS pct_of_visits
+            FROM counts ORDER BY users DESC;
+            ```
+            Output:
+            ```text
+            step  | users | pct_of_visits
+            ------+-------+--------------
+            visit | 4     | 100.0
+            cart  | 3     | 75.0
+            pay   | 2     | 50.0
+            (3 rows)
+            ```
+            Same everywhere.
+  intermediate:
+    interview_questions:
+      blocks:
+      - type: heading
+        text: Recursive CTEs — series
+      - type: qa
+        items:
+        - q: '★ Query: Generate numbers 1 to 10'
+          a: |
+            The anchor starts at 1; the recursive part adds 1 until the stop condition.
+            ```sql
+            WITH RECURSIVE nums(n) AS (
+              SELECT 1
+              UNION ALL
+              SELECT n + 1 FROM nums WHERE n < 10
+            )
+            SELECT GROUP_CONCAT(n, ',') AS numbers FROM nums;
+            ```
+            Output:
+            ```text
+            numbers
+            --------------------
+            1,2,3,4,5,6,7,8,9,10
+            (1 row)
+            ```
+            PostgreSQL also has `generate_series(1,10)`. MySQL limits recursion to 1000 levels by default (`cte_max_recursion_depth`).
+        - q: '★ Query: Generate a date range (calendar table)'
+          a: |
+            Add one day per step.
+            ```sql
+            WITH RECURSIVE days(d) AS (
+              SELECT '2026-02-26'
+              UNION ALL
+              SELECT date(d, '+1 day') FROM days WHERE d < '2026-03-02'
+            )
+            SELECT d FROM days;
+            ```
+            Output:
+            ```text
+            d
+            ----------
+            2026-02-26
+            2026-02-27
+            2026-02-28
+            2026-03-01
+            2026-03-02
+            (5 rows)
+            ```
+            MySQL: `d + INTERVAL 1 DAY`; PostgreSQL: `generate_series('2026-02-26'::date, '2026-03-02', '1 day')`. Note 2026 is not a leap year, so Feb has 28 days.
+        - q: '★ Query: Fill missing dates with zero sales'
+          a: |
+            Generate the calendar, then LEFT JOIN the facts.
+            ```sql
+            CREATE TABLE sales (day TEXT, amount INTEGER);
+            INSERT INTO sales VALUES ('2026-03-01',100),('2026-03-03',40),('2026-03-03',10),('2026-03-05',70);
+            WITH RECURSIVE days(d) AS (
+              SELECT '2026-03-01' UNION ALL SELECT date(d, '+1 day') FROM days WHERE d < '2026-03-05'
+            )
+            SELECT d AS day, COALESCE(SUM(s.amount), 0) AS total
+            FROM days LEFT JOIN sales s ON s.day = d GROUP BY d ORDER BY d;
+            ```
+            Output:
+            ```text
+            day        | total
+            -----------+------
+            2026-03-01 | 100
+            2026-03-02 | 0
+            2026-03-03 | 50
+            2026-03-04 | 0
+            2026-03-05 | 70
+            (5 rows)
+            ```
+            A favourite for dashboards and data-quality checks.
+        - q: 'Query: Factorial with a recursive CTE'
+          a: |
+            Carry the running product along with the counter.
+            ```sql
+            WITH RECURSIVE f(n, fact) AS (
+              SELECT 1, 1
+              UNION ALL
+              SELECT n + 1, fact * (n + 1) FROM f WHERE n < 10
+            )
+            SELECT n, fact FROM f WHERE n IN (1, 5, 10);
+            ```
+            Output:
+            ```text
+            n  | fact
+            ---+--------
+            1  | 1
+            5  | 120
+            10 | 3628800
+            (3 rows)
+            ```
+            PostgreSQL integer overflows past 12! — use BIGINT or NUMERIC.
+        - q: '★ Query: Fibonacci series'
+          a: |
+            Carry the last two values in each row.
+            ```sql
+            WITH RECURSIVE fib(i, a, b) AS (
+              SELECT 1, 0, 1
+              UNION ALL
+              SELECT i + 1, b, a + b FROM fib WHERE i < 12
+            )
+            SELECT GROUP_CONCAT(a, ' ') AS fibonacci FROM fib;
+            ```
+            Output:
+            ```text
+            fibonacci
+            ----------------------------
+            0 1 1 2 3 5 8 13 21 34 55 89
+            (1 row)
+            ```
+            Same logic in MySQL 8 and PostgreSQL.
+        - q: 'Query: Powers of 2'
+          a: |
+            Doubling in each step.
+            ```sql
+            WITH RECURSIVE p(k, v) AS (SELECT 0, 1 UNION ALL SELECT k + 1, v * 2 FROM p WHERE k < 10)
+            SELECT k, v FROM p WHERE k % 2 = 0;
+            ```
+            Output:
+            ```text
+            k  | v
+            ---+-----
+            0  | 1
+            2  | 4
+            4  | 16
+            6  | 64
+            8  | 256
+            10 | 1024
+            (6 rows)
+            ```
+            Same everywhere.
+        - q: 'Query: Month starts for a year'
+          a: |
+            Step by one month with date modifiers.
+            ```sql
+            WITH RECURSIVE m(month_start) AS (
+              SELECT '2026-01-01' UNION ALL SELECT date(month_start, '+1 month') FROM m WHERE month_start < '2026-06-01'
+            )
+            SELECT month_start, date(month_start, '+1 month', '-1 day') AS month_end FROM m;
+            ```
+            Output:
+            ```text
+            month_start | month_end
+            ------------+-----------
+            2026-01-01  | 2026-01-31
+            2026-02-01  | 2026-02-28
+            2026-03-01  | 2026-03-31
+            2026-04-01  | 2026-04-30
+            2026-05-01  | 2026-05-31
+            2026-06-01  | 2026-06-30
+            (6 rows)
+            ```
+            MySQL: `LAST_DAY(month_start)`; PostgreSQL: `(month_start + INTERVAL '1 month - 1 day')::date`.
+      - type: heading
+        text: Recursive CTEs — hierarchies
+      - type: qa
+        items:
+        - q: '★ Query: Org chart — all reports under a manager'
+          a: |
+            Start from the manager, then repeatedly add employees whose manager is already in the set.
+            ```sql
+            CREATE TABLE employees (id INTEGER PRIMARY KEY, name TEXT, manager_id INTEGER);
+            INSERT INTO employees VALUES (1,'CEO',NULL),(2,'VP Eng',1),(3,'VP Sales',1),(4,'QA Lead',2),(5,'Dev Lead',2),(6,'Tester',4),(7,'Rep',3);
+            WITH RECURSIVE reports(id, name, lvl) AS (
+              SELECT id, name, 0 FROM employees WHERE name = 'VP Eng'
+              UNION ALL
+              SELECT e.id, e.name, r.lvl + 1 FROM employees e JOIN reports r ON e.manager_id = r.id
+            )
+            SELECT name, lvl FROM reports ORDER BY lvl, id;
+            ```
+            Output:
+            ```text
+            name     | lvl
+            ---------+----
+            VP Eng   | 0
+            QA Lead  | 1
+            Dev Lead | 1
+            Tester   | 2
+            (4 rows)
+            ```
+            Same in MySQL 8 and PostgreSQL. Oracle also has `CONNECT BY`.
+        - q: '★ Query: Org chart with the full path and depth'
+          a: |
+            Build the path string as you recurse.
+            ```sql
+            CREATE TABLE employees (id INTEGER PRIMARY KEY, name TEXT, manager_id INTEGER);
+            INSERT INTO employees VALUES (1,'CEO',NULL),(2,'VP Eng',1),(3,'VP Sales',1),(4,'QA Lead',2),(5,'Tester',4);
+            WITH RECURSIVE tree(id, name, depth, path) AS (
+              SELECT id, name, 1, name FROM employees WHERE manager_id IS NULL
+              UNION ALL
+              SELECT e.id, e.name, t.depth + 1, t.path || ' > ' || e.name FROM employees e JOIN tree t ON e.manager_id = t.id
+            )
+            SELECT depth, path FROM tree ORDER BY path;
+            ```
+            Output:
+            ```text
+            depth | path
+            ------+--------------------------------
+            1     | CEO
+            2     | CEO > VP Eng
+            3     | CEO > VP Eng > QA Lead
+            4     | CEO > VP Eng > QA Lead > Tester
+            2     | CEO > VP Sales
+            (5 rows)
+            ```
+            MySQL: use `CONCAT(t.path, ' > ', e.name)` and cast the anchor to a wide type (`CAST(name AS CHAR(500))`), or the path is cut to the anchor's length.
+        - q: '★ Query: All managers above an employee (walk up the chain)'
+          a: |
+            Start at the employee and follow manager_id upwards.
+            ```sql
+            CREATE TABLE employees (id INTEGER PRIMARY KEY, name TEXT, manager_id INTEGER);
+            INSERT INTO employees VALUES (1,'CEO',NULL),(2,'VP Eng',1),(3,'QA Lead',2),(4,'Tester',3);
+            WITH RECURSIVE chain(id, name, manager_id, hops) AS (
+              SELECT id, name, manager_id, 0 FROM employees WHERE name = 'Tester'
+              UNION ALL
+              SELECT e.id, e.name, e.manager_id, c.hops + 1 FROM employees e JOIN chain c ON e.id = c.manager_id
+            )
+            SELECT hops, name FROM chain ORDER BY hops;
+            ```
+            Output:
+            ```text
+            hops | name
+            -----+--------
+            0    | Tester
+            1    | QA Lead
+            2    | VP Eng
+            3    | CEO
+            (4 rows)
+            ```
+            Same everywhere.
+        - q: 'Query: Indented tree view'
+          a: |
+            Use the depth to indent names for display.
+            ```sql
+            CREATE TABLE categories (id INTEGER PRIMARY KEY, name TEXT, parent_id INTEGER);
+            INSERT INTO categories VALUES (1,'Electronics',NULL),(2,'Phones',1),(3,'Laptops',1),(4,'Android',2),(5,'iOS',2),(6,'Books',NULL);
+            WITH RECURSIVE t(id, name, depth, sort_key) AS (
+              SELECT id, name, 0, printf('%03d', id) FROM categories WHERE parent_id IS NULL
+              UNION ALL
+              SELECT c.id, c.name, t.depth + 1, t.sort_key || '.' || printf('%03d', c.id) FROM categories c JOIN t ON c.parent_id = t.id
+            )
+            SELECT substr('            ', 1, depth * 2) || name AS tree FROM t ORDER BY sort_key;
+            ```
+            Output:
+            ```text
+            tree
+            -----------
+            Electronics
+              Phones
+                Android
+                iOS
+              Laptops
+            Books
+            (6 rows)
+            ```
+            MySQL: `LPAD('', depth*2, ' ')` and `LPAD(id, 3, '0')`; PostgreSQL: `repeat(' ', depth*2)` and `lpad(id::text, 3, '0')`.
+        - q: 'Query: Count all descendants per node'
+          a: |
+            Recurse from every node, then group by the starting node.
+            ```sql
+            CREATE TABLE categories (id INTEGER PRIMARY KEY, name TEXT, parent_id INTEGER);
+            INSERT INTO categories VALUES (1,'Electronics',NULL),(2,'Phones',1),(3,'Laptops',1),(4,'Android',2),(5,'iOS',2),(6,'Books',NULL);
+            WITH RECURSIVE sub(root_id, id) AS (
+              SELECT id, id FROM categories
+              UNION ALL
+              SELECT s.root_id, c.id FROM categories c JOIN sub s ON c.parent_id = s.id
+            )
+            SELECT c.name, COUNT(*) - 1 AS descendants FROM sub JOIN categories c ON c.id = sub.root_id GROUP BY c.id, c.name ORDER BY c.id;
+            ```
+            Output:
+            ```text
+            name        | descendants
+            ------------+------------
+            Electronics | 4
+            Phones      | 2
+            Laptops     | 0
+            Android     | 0
+            iOS         | 0
+            Books       | 0
+            (6 rows)
+            ```
+            `- 1` removes the node itself (the anchor row).
+        - q: 'Query: Bill of materials — total quantity of each part'
+          a: |
+            Multiply quantities down the tree.
+            ```sql
+            CREATE TABLE bom (parent TEXT, child TEXT, qty INTEGER);
+            INSERT INTO bom VALUES ('bike','wheel',2),('bike','frame',1),('wheel','spoke',32),('wheel','tyre',1),('frame','bolt',4);
+            WITH RECURSIVE parts(part, qty) AS (
+              SELECT child, qty FROM bom WHERE parent = 'bike'
+              UNION ALL
+              SELECT b.child, p.qty * b.qty FROM bom b JOIN parts p ON b.parent = p.part
+            )
+            SELECT part, SUM(qty) AS total_qty FROM parts GROUP BY part ORDER BY part;
+            ```
+            Output:
+            ```text
+            part  | total_qty
+            ------+----------
+            bolt  | 4
+            frame | 1
+            spoke | 64
+            tyre  | 2
+            wheel | 2
+            (5 rows)
+            ```
+            Same in MySQL 8 and PostgreSQL.
+  advanced:
+    interview_questions:
+      blocks:
+      - type: heading
+        text: Recursive CTEs — strings and graphs
+      - type: qa
+        items:
+        - q: '★ Query: Split a comma-separated string into rows'
+          a: |
+            Peel off one token per recursion step.
+            ```sql
+            WITH RECURSIVE split(token, rest) AS (
+              SELECT '', 'chrome,firefox,webkit,edge' || ','
+              UNION ALL
+              SELECT substr(rest, 1, instr(rest, ',') - 1), substr(rest, instr(rest, ',') + 1) FROM split WHERE rest <> ''
+            )
+            SELECT token FROM split WHERE token <> '';
+            ```
+            Output:
+            ```text
+            token
+            -------
+            chrome
+            firefox
+            webkit
+            edge
+            (4 rows)
+            ```
+            PostgreSQL: `regexp_split_to_table(s, ',')` or `unnest(string_to_array(s, ','))`. MySQL: `JSON_TABLE` or this recursive pattern with `SUBSTRING_INDEX`. SQL Server: `STRING_SPLIT`.
+        - q: 'Query: Split a column of tags for every row'
+          a: |
+            Same idea, carrying the row id.
+            ```sql
+            CREATE TABLE posts (id INTEGER, tags TEXT);
+            INSERT INTO posts VALUES (1,'sql,qa'),(2,'docker'),(3,'api,ci,qa');
+            WITH RECURSIVE s(id, tag, rest) AS (
+              SELECT id, NULL, tags || ',' FROM posts
+              UNION ALL
+              SELECT id, substr(rest, 1, instr(rest, ',') - 1), substr(rest, instr(rest, ',') + 1) FROM s WHERE rest <> ''
+            )
+            SELECT tag, COUNT(*) AS posts FROM s WHERE tag IS NOT NULL GROUP BY tag ORDER BY posts DESC, tag;
+            ```
+            Output:
+            ```text
+            tag    | posts
+            -------+------
+            qa     | 2
+            api    | 1
+            ci     | 1
+            docker | 1
+            sql    | 1
+            (5 rows)
+            ```
+            The real fix is a normalised post_tags table; this is how you query legacy data.
+        - q: 'Query: Reverse a string with a recursive CTE'
+          a: |
+            Take characters from the end one at a time.
+            ```sql
+            WITH RECURSIVE r(i, out) AS (
+              SELECT length('Selenium'), ''
+              UNION ALL
+              SELECT i - 1, out || substr('Selenium', i, 1) FROM r WHERE i > 0
+            )
+            SELECT out AS reversed FROM r WHERE i = 0;
+            ```
+            Output:
+            ```text
+            reversed
+            --------
+            muineleS
+            (1 row)
+            ```
+            MySQL and PostgreSQL have a built-in `REVERSE()`.
+        - q: 'Query: Count characters in a string'
+          a: |
+            Walk through each character and group.
+            ```sql
+            WITH RECURSIVE c(i, ch) AS (
+              SELECT 1, substr('banana', 1, 1)
+              UNION ALL
+              SELECT i + 1, substr('banana', i + 1, 1) FROM c WHERE i < length('banana')
+            )
+            SELECT ch, COUNT(*) AS freq FROM c GROUP BY ch ORDER BY freq DESC, ch;
+            ```
+            Output:
+            ```text
+            ch | freq
+            ---+-----
+            a  | 3
+            n  | 2
+            b  | 1
+            (3 rows)
+            ```
+            Same pattern in MySQL (SUBSTRING) and PostgreSQL; PostgreSQL can also use `regexp_split_to_table('banana','')`.
+        - q: '★ Query: Shortest path in a graph (fewest hops)'
+          a: |
+            BFS-style recursion with the visited path to stop cycles.
+            ```sql
+            CREATE TABLE routes (src TEXT, dst TEXT);
+            INSERT INTO routes VALUES ('A','B'),('B','C'),('C','D'),('A','C'),('B','D'),('D','A');
+            WITH RECURSIVE walk(node, path, hops) AS (
+              SELECT 'A', 'A', 0
+              UNION ALL
+              SELECT r.dst, w.path || '>' || r.dst, w.hops + 1
+              FROM routes r JOIN walk w ON r.src = w.node
+              WHERE instr(w.path, r.dst) = 0 AND w.hops < 5
+            )
+            SELECT path, hops FROM walk WHERE node = 'D' ORDER BY hops, path LIMIT 1;
+            ```
+            Output:
+            ```text
+            path  | hops
+            ------+-----
+            A>B>D | 2
+            (1 row)
+            ```
+            The `instr(path, dst) = 0` check prevents infinite loops on the D→A edge. PostgreSQL 14+ has a `CYCLE` clause; MySQL uses `LOCATE`/`FIND_IN_SET`.
+        - q: 'Query: All reachable nodes with UNION (automatic cycle stop)'
+          a: |
+            UNION (not UNION ALL) discards rows already produced, so cycles end.
+            ```sql
+            CREATE TABLE links (src TEXT, dst TEXT);
+            INSERT INTO links VALUES ('home','login'),('login','dashboard'),('dashboard','settings'),('settings','home'),('help','home');
+            WITH RECURSIVE reach(page) AS (
+              SELECT 'home'
+              UNION
+              SELECT l.dst FROM links l JOIN reach r ON l.src = r.page
+            )
+            SELECT page FROM reach ORDER BY page;
+            ```
+            Output:
+            ```text
+            page
+            ---------
+            dashboard
+            home
+            login
+            settings
+            (4 rows)
+            ```
+            'help' is not reachable from home. Works the same in PostgreSQL and MySQL 8.
+        - q: 'Query: Recursion depth guard'
+          a: |
+            Stop runaway recursion with a level limit (and see how many rows it made).
+            ```sql
+            CREATE TABLE edges (a INTEGER, b INTEGER);
+            INSERT INTO edges VALUES (1,2),(2,1);
+            WITH RECURSIVE w(node, lvl) AS (
+              SELECT 1, 0 UNION ALL SELECT e.b, w.lvl + 1 FROM edges e JOIN w ON e.a = w.node WHERE w.lvl < 6
+            )
+            SELECT COUNT(*) AS rows_made, MAX(lvl) AS max_level FROM w;
+            ```
+            Output:
+            ```text
+            rows_made | max_level
+            ----------+----------
+            7         | 6
+            (1 row)
+            ```
+            MySQL aborts at `cte_max_recursion_depth` (1000); PostgreSQL loops forever without a guard.
+        - q: 'Query: Running balance with a recursive CTE'
+          a: |
+            Process transactions in order, carrying the balance.
+            ```sql
+            CREATE TABLE txns (seq INTEGER PRIMARY KEY, amount INTEGER);
+            INSERT INTO txns VALUES (1,100),(2,-30),(3,-50),(4,200),(5,-80);
+            WITH RECURSIVE bal(seq, amount, balance) AS (
+              SELECT seq, amount, amount FROM txns WHERE seq = 1
+              UNION ALL
+              SELECT t.seq, t.amount, b.balance + t.amount FROM txns t JOIN bal b ON t.seq = b.seq + 1
+            )
+            SELECT seq, amount, balance FROM bal;
+            ```
+            Output:
+            ```text
+            seq | amount | balance
+            ----+--------+--------
+            1   | 100    | 100
+            2   | -30    | 70
+            3   | -50    | 20
+            4   | 200    | 220
+            5   | -80    | 140
+            (5 rows)
+            ```
+            `SUM(amount) OVER (ORDER BY seq)` is simpler — but recursion is needed when the rule depends on the previous result (e.g. "balance cannot go below 0").
+        - q: 'Query: Balance that floors at zero (needs recursion)'
+          a: |
+            Each step depends on the previous result, which window functions cannot express.
+            ```sql
+            CREATE TABLE txns (seq INTEGER PRIMARY KEY, amount INTEGER);
+            INSERT INTO txns VALUES (1,50),(2,-80),(3,30),(4,-10);
+            WITH RECURSIVE bal(seq, balance) AS (
+              SELECT seq, MAX(amount, 0) FROM txns WHERE seq = 1
+              UNION ALL
+              SELECT t.seq, MAX(b.balance + t.amount, 0) FROM txns t JOIN bal b ON t.seq = b.seq + 1
+            )
+            SELECT seq, balance FROM bal;
+            ```
+            Output:
+            ```text
+            seq | balance
+            ----+--------
+            1   | 50
+            2   | 0
+            3   | 30
+            4   | 20
+            (4 rows)
+            ```
+            SQLite's two-argument MAX is a scalar function; MySQL/PostgreSQL use `GREATEST(b.balance + t.amount, 0)`.
+      - type: heading
+        text: CTEs with DML
+      - type: qa
+        items:
+        - q: 'Query: DELETE using a CTE'
+          a: |
+            Use a CTE to pick rows, then delete by key.
+            ```sql
+            CREATE TABLE logs (id INTEGER PRIMARY KEY, level TEXT, created TEXT);
+            INSERT INTO logs VALUES (1,'DEBUG','2026-01-01'),(2,'ERROR','2026-01-02'),(3,'DEBUG','2026-03-01'),(4,'INFO','2025-12-30');
+            WITH old AS (SELECT id FROM logs WHERE created < '2026-02-01' AND level <> 'ERROR')
+            DELETE FROM logs WHERE id IN (SELECT id FROM old);
+            SELECT * FROM logs ORDER BY id;
+            ```
+            Output:
+            ```text
+            id | level | created
+            ---+-------+-----------
+            2  | ERROR | 2026-01-02
+            3  | DEBUG | 2026-03-01
+            (2 rows)
+            ```
+            PostgreSQL also allows data-modifying CTEs (`WITH d AS (DELETE … RETURNING *) INSERT INTO archive SELECT * FROM d`). MySQL 8 allows WITH before UPDATE/DELETE.
+        - q: 'Query: INSERT rows generated by a recursive CTE'
+          a: |
+            Seed a table with test data.
+            ```sql
+            CREATE TABLE test_users (id INTEGER PRIMARY KEY, email TEXT);
+            WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 5)
+            INSERT INTO test_users SELECT i, 'user' || i || '@test.local' FROM n;
+            SELECT id, email FROM test_users;
+            ```
+            Output:
+            ```text
+            id | email
+            ---+-----------------
+            1  | user1@test.local
+            2  | user2@test.local
+            3  | user3@test.local
+            4  | user4@test.local
+            5  | user5@test.local
+            (5 rows)
+            ```
+            In SQLite, MySQL and PostgreSQL the syntax is `INSERT INTO t WITH … SELECT …` or `WITH … INSERT INTO t SELECT …`; PostgreSQL usually uses generate_series instead.
+        - q: 'Query: UPDATE using a CTE-computed value'
+          a: |
+            Normalise each department's salaries to a percentage of its top earner.
+            ```sql
+            CREATE TABLE employees (id INTEGER PRIMARY KEY, dept TEXT, salary INTEGER, pct_of_top REAL);
+            INSERT INTO employees (id, dept, salary) VALUES (1,'QA',60000),(2,'QA',45000),(3,'Dev',90000),(4,'Dev',72000);
+            WITH tops AS (SELECT dept, MAX(salary) AS top FROM employees GROUP BY dept)
+            UPDATE employees SET pct_of_top = ROUND(100.0 * salary / (SELECT top FROM tops WHERE tops.dept = employees.dept), 1);
+            SELECT id, dept, salary, pct_of_top FROM employees ORDER BY id;
+            ```
+            Output:
+            ```text
+            id | dept | salary | pct_of_top
+            ---+------+--------+-----------
+            1  | QA   | 60000  | 100.0
+            2  | QA   | 45000  | 75.0
+            3  | Dev  | 90000  | 100.0
+            4  | Dev  | 72000  | 80.0
+            (4 rows)
+            ```
+            PostgreSQL: `WITH tops AS (…) UPDATE employees e SET … FROM tops t WHERE t.dept = e.dept`.

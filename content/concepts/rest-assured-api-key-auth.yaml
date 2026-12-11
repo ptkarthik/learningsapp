@@ -1,0 +1,155 @@
+slug: rest-assured-api-key-auth
+title: 'REST Assured: API Key Authentication'
+summary: How API keys are sent (header, query, cookie), why headers are preferred, how to test missing, wrong, revoked and leaked keys, and how to keep keys out of code and logs.
+baseDifficulty: intermediate
+estMinutes: 30
+technologies:
+- api-testing
+- java
+techVersionNote: REST Assured 7.0.0 (json-path-gpath, xml-path-gpath), Jackson 2.23.0, JUnit 6.1.3, Java 17+. Written for the API labs; not yet run (audit pending).
+provenance:
+  authorKind: ai
+  model: claude-opus-5-5
+  promptVersion: deep-api-2
+prerequisites:
+- slug: api-practice-labs-setup
+  strength: required
+- slug: rest-assured-api-testing
+  strength: recommended
+objectives:
+  beginner:
+  - Send API keys in a header and in a query.
+  - Test missing and unknown keys.
+  - Keep keys out of source and logs.
+references:
+- url: https://github.com/rest-assured/rest-assured/wiki/Usage
+  title: REST Assured — Usage guide
+  publisher: REST Assured
+  isOfficial: true
+- url: https://owasp.org/API-Security/editions/2023/en/0x11-t10/
+  title: OWASP API Security Top 10 (2023)
+  publisher: OWASP
+  isOfficial: true
+levels:
+  beginner:
+    what_is:
+      blocks:
+      - type: paragraph
+        text: An **API key** is a long random string that identifies a calling application (not a person). It is usually sent in a header such as `X-API-Key`, sometimes in the query string (`?api_key=...`). Keys are simple, which is why they are popular for partner and server-to-server APIs — and why leaked keys are a common incident.
+    why_exists:
+      blocks:
+      - type: heading
+        text: When a tester uses this
+      - type: list
+        items:
+        - Partner, reporting and public data APIs.
+        - Server-to-server calls inside a company.
+        - Testing key rotation, revocation and per-key limits.
+    simple_explanation:
+      blocks:
+      - type: table
+        caption: Where keys go
+        headers:
+        - Placement
+        - Example
+        - Risk
+        rows:
+        - - Header
+          - '`X-API-Key: ...`'
+          - Lowest — not in URLs or logs by default
+        - - Query
+          - '`?api_key=...`'
+          - Appears in server logs, proxies, browser history
+        - - Cookie
+          - '`Cookie: key=...`'
+          - Rare; browser-only use
+    practical_implementation:
+      blocks:
+      - type: paragraph
+        text: 'Start the auth lab first (`node auth-lab.mjs`, port 3463) — see *API Practice Labs: Setup*.'
+      - type: code
+        language: java
+        caption: src/test/java/com/example/api/ApiKeyTest.java
+        code: |
+          package com.example.api;
+
+          import static io.restassured.RestAssured.*;
+          import static org.hamcrest.Matchers.*;
+          import static org.junit.jupiter.api.Assertions.*;
+
+          import org.junit.jupiter.api.Test;
+
+          class ApiKeyTest extends AuthLabTest {
+
+              // Example 1: read the key from configuration, never hard-code real keys
+              static final String KEY = System.getProperty("api.key", "lab-key-reader");
+
+              @Test // Example 2: key in a header
+              void headerKey() {
+                  given().header("X-API-Key", KEY)
+                      .when().get("/reports")
+                      .then().statusCode(200).body("owner", equalTo("reporting-bot")).body("reports", hasItem("daily-sales"));
+              }
+
+              @Test // Example 3: key in the query (works in the lab; a finding in real APIs)
+              void queryKey() {
+                  given().queryParam("api_key", KEY).when().get("/reports").then().statusCode(200);
+              }
+
+              @Test // Example 4: missing key
+              void missingKey() {
+                  get("/reports").then().statusCode(401).body("error", equalTo("API key required"));
+              }
+
+              @Test // Example 5: unknown key
+              void unknownKey() {
+                  given().header("X-API-Key", "lab-key-unknown").get("/reports")
+                      .then().statusCode(401).body("error", equalTo("Unknown API key"));
+              }
+
+              @Test // Example 6: the key must not be echoed back
+              void keyNotEchoed() {
+                  given().header("X-API-Key", KEY).get("/reports").then().body(not(containsString(KEY)));
+              }
+          }
+    common_mistakes:
+      blocks:
+      - type: list
+        items:
+        - '**Committing keys to Git.** Use environment variables or a secrets store; scan repositories.'
+        - '**Keys in query strings** end up in logs.'
+        - '**Not testing revocation.** A revoked key must stop working immediately.'
+        - '**One key for all environments.** Test and production keys must differ.'
+    exercises_beginner:
+      blocks:
+      - type: exercise
+        prompt: Pass the key from the command line and make the test skip (not fail) when it is missing.
+        solution: |
+          ```java
+          @Test
+          void withConfiguredKey() {
+              String key = System.getenv("REPORTS_API_KEY");
+              org.junit.jupiter.api.Assumptions.assumeTrue(key != null, "REPORTS_API_KEY not set");
+              given().header("X-API-Key", key).get("/reports").then().statusCode(200);
+          }
+          ```
+    interview_questions:
+      blocks:
+      - type: qa
+        items:
+        - q: API key versus bearer token?
+          a: A key identifies an application and is usually long-lived; a bearer token is often short-lived, issued after authentication, and may identify a user with scopes.
+        - q: Why avoid API keys in query strings?
+          a: URLs are logged by servers and proxies and stored in browser history, leaking the key.
+        - q: What would you test for API keys?
+          a: Missing, unknown, revoked, wrong environment, key for another tenant, rate limits per key, and that keys never appear in responses or logs.
+    topic_assessment:
+      blocks:
+      - type: qa
+        items:
+        - q: Common header name for API keys?
+          a: '`X-API-Key`.'
+        - q: Does an API key identify a person?
+          a: Usually no — an application.
+        - q: Status for an unknown key?
+          a: '401.'

@@ -1,0 +1,340 @@
+slug: playwright-annotations-and-tags
+title: Annotations and Tags in Playwright Test
+summary: 'Mark tests with tags and annotations: tag syntax, filtering with --grep and --grep-invert, linking issues, skip,
+  fixme, fail and slow with conditions and reasons, run-time annotations and tags inherited by groups.'
+baseDifficulty: intermediate
+estMinutes: 30
+technologies:
+- playwright
+- typescript
+techVersionNote: '@playwright/test 1.65.2 with bundled Chromium, Node.js 24, Windows 11; practice web (port 3450) and practice
+  widgets (port 3453) started by webServer. Examples run.'
+provenance:
+  authorKind: ai
+  model: claude-opus-5-5
+  promptVersion: deep-playwright-2
+prerequisites:
+- slug: playwright-hooks-and-describe-modes
+  strength: recommended
+objectives:
+  beginner:
+  - Tag tests and run a subset.
+  - Use skip, fixme, fail and slow correctly.
+  intermediate:
+  - Link tests to issues and add run-time annotations.
+  - Design a tagging scheme for a suite.
+references:
+- url: https://playwright.dev/docs/test-annotations
+  title: Annotations
+  publisher: Playwright
+  isOfficial: true
+- url: https://playwright.dev/docs/test-cli
+  title: Command line
+  publisher: Playwright
+  isOfficial: true
+levels:
+  beginner:
+    what_is:
+      blocks:
+      - type: paragraph
+        text: '**Tags** (`{ tag: ''@smoke'' }`) label tests so you can select them with `--grep`. **Annotations** add meaning:
+          `skip`, `fixme`, `fail`, `slow`, and custom `{ type, description }` entries such as a linked issue, shown in reports.'
+    why_exists:
+      blocks:
+      - type: paragraph
+        text: 'Not every run needs every test: a smoke run on each deploy, a full regression at night. And a suite must say
+          honestly what is broken (`fail` with a bug number), not built yet (`fixme`) or not applicable (`skip` with a reason)
+          instead of commenting tests out.'
+    analogy:
+      blocks:
+      - type: paragraph
+        text: 'Coloured labels and sticky notes on files in a cabinet: pull all red ones for today, and read the note on a
+          file before opening it.'
+    simple_explanation:
+      blocks:
+      - type: table
+        headers:
+        - Annotation
+        - Effect
+        rows:
+        - - '`test.skip(condition, reason)`'
+          - Not run; reported as skipped
+        - - '`test.fixme(...)`'
+          - Not run; marks work to do
+        - - '`test.fail(condition, reason)`'
+          - Runs; must fail — passes if it fails, fails if it unexpectedly passes
+        - - '`test.slow()`'
+          - Triples the timeout
+        - - '`{ tag: [''@smoke''] }`'
+          - Selectable with `--grep @smoke`
+        - - '`{ annotation: { type: ''issue'', description } }`'
+          - Shown in the HTML report
+      - type: code
+        language: bash
+        caption: Selecting by tag
+        code: |
+          npx playwright test --grep @smoke
+          npx playwright test --grep-invert @slow
+          npx playwright test --grep "@smoke|@checkout"
+          npx playwright test --grep "(?=.*@smoke)(?=.*@checkout)"   # both tags
+    practical_implementation:
+      blocks:
+      - type: paragraph
+        text: 'Setup for every example in this lesson: one npm project with `@playwright/test`, the practice web shop (`practice-web.mjs`,
+          from the Selenium introduction lesson) and the practice widgets site (`practice-widgets.mjs`, published with the
+          Selenium deep-dive lessons) next to this config. `webServer` starts both. Install with `npm install` and `npx playwright
+          install chromium`, run with `npx playwright test`.'
+      - type: code
+        language: json
+        caption: package.json
+        code: |
+          {
+            "name": "playwright-deep-practice",
+            "private": true,
+            "scripts": {
+              "test": "playwright test"
+            },
+            "devDependencies": {
+              "@playwright/test": "1.65.2",
+              "@types/node": "26.6.11"
+            }
+          }
+      - type: code
+        language: typescript
+        caption: playwright.config.ts
+        code: |
+          import { defineConfig, devices } from '@playwright/test';
+
+          export default defineConfig({
+            testDir: './tests',
+            fullyParallel: true,
+            reporter: 'list',
+            use: { baseURL: 'http://localhost:3450', trace: 'retain-on-failure' },
+            webServer: [
+              { command: 'node practice-web.mjs', url: 'http://localhost:3450', env: { PORT: '3450' }, reuseExistingServer: !process.env.CI },
+              { command: 'node practice-widgets.mjs', url: 'http://localhost:3453', env: { PORT: '3453' }, reuseExistingServer: !process.env.CI },
+            ],
+            projects: [{ name: 'chromium', use: { ...devices['Desktop Chrome'] } }],
+          });
+      - type: paragraph
+        text: Tags go in the details object, the second argument. They become part of what `--grep` matches.
+      - type: code
+        language: typescript
+        caption: Worked example 1 — tags in the details object
+        code: |
+          test('tags in the details object', { tag: ['@smoke', '@checkout'] }, async ({ page }) => {
+            await page.goto('/checkout');
+            await expect(page.getByRole('button', { name: 'Place order' })).toBeVisible();
+          });
+      - type: paragraph
+        text: A custom annotation linking an issue; the HTML report shows it on the test.
+      - type: code
+        language: typescript
+        caption: Worked example 2 — a linked issue shows in the HTML report
+        code: |
+          test('a linked issue shows in the HTML report', {
+            annotation: { type: 'issue', description: 'https://example.test/issues/42' },
+          }, async ({ page }) => {
+            await page.goto('/cart');
+            await expect(page.locator('#total')).toHaveText('£0.00');
+          });
+      - type: paragraph
+        text: A conditional skip with a reason — the condition can use fixtures such as `browserName`.
+      - type: code
+        language: typescript
+        caption: Worked example 3 — conditional skip with a reason
+        code: |
+          test('conditional skip with a reason', async ({ page, browserName }) => {
+            test.skip(browserName === 'webkit', 'Date input differs in WebKit');
+            await page.goto('/form');
+            await expect(page.getByLabel('Start date')).toHaveAttribute('type', 'date');
+          });
+      - type: paragraph
+        text: 'fixme: the test body is not run. The run reported it as skipped.'
+      - type: code
+        language: typescript
+        caption: Worked example 4 — discount codes are not built yet
+        code: |
+          test.fixme('discount codes are not built yet', async ({ page }) => {
+            await page.goto('/checkout');
+            await page.getByLabel('Discount code').fill('QA10');
+          });
+      - type: paragraph
+        text: 'fail: the expectation really fails, so the test counts as passing ("expected to fail"). When BUG-17 is fixed
+          it will start failing — the reminder to remove the annotation.'
+      - type: code
+        language: typescript
+        caption: 'Worked example 5 — known bug: expected to fail until BUG-17 is fixed'
+        code: |
+          test('known bug: expected to fail until BUG-17 is fixed', async ({ page }) => {
+            test.fail(true, 'BUG-17: status says "3 products" instead of "All products"');
+            await page.goto('/catalog');
+            await expect(page.getByRole('status')).toHaveText('All products', { timeout: 2000 });
+          });
+      - type: paragraph
+        text: slow triples the timeout for this test only.
+      - type: code
+        language: typescript
+        caption: 'Worked example 6 — slow test: timeout tripled'
+        code: |
+          test('slow test: timeout tripled', async ({ page }) => {
+            test.slow();
+            await page.goto('/dynamic');
+            await page.getByRole('button', { name: 'Start' }).click();
+            await expect(page.getByRole('heading', { name: 'Hello World!' })).toBeVisible();
+          });
+      - type: paragraph
+        text: Annotations pushed during the run, e.g. which test user was used.
+      - type: code
+        language: typescript
+        caption: Worked example 7 — annotations added at run time
+        code: |
+          test('annotations added at run time', async ({ page }) => {
+            test.info().annotations.push({ type: 'data', description: 'user alice' });
+            await page.goto('/login');
+            await expect(test.info().annotations).toContainEqual({ type: 'data', description: 'user alice' });
+          });
+      - type: paragraph
+        text: A tag on a describe is inherited by every test in it.
+      - type: code
+        language: typescript
+        caption: Worked example 8 — a whole group tagged
+        code: |
+          test.describe('a whole group tagged', { tag: '@regression' }, () => {
+            test('tag is inherited', async () => {
+              expect(test.info().tags).toContain('@regression');
+            });
+          });
+      - type: paragraph
+        text: 'The complete file, ready to run:'
+      - type: code
+        language: typescript
+        caption: tests/annotations-and-tags.spec.ts
+        code: |
+          import { test, expect } from '@playwright/test';
+
+          test('tags in the details object', { tag: ['@smoke', '@checkout'] }, async ({ page }) => {
+            await page.goto('/checkout');
+            await expect(page.getByRole('button', { name: 'Place order' })).toBeVisible();
+          });
+
+          test('a linked issue shows in the HTML report', {
+            annotation: { type: 'issue', description: 'https://example.test/issues/42' },
+          }, async ({ page }) => {
+            await page.goto('/cart');
+            await expect(page.locator('#total')).toHaveText('£0.00');
+          });
+
+          test('conditional skip with a reason', async ({ page, browserName }) => {
+            test.skip(browserName === 'webkit', 'Date input differs in WebKit');
+            await page.goto('/form');
+            await expect(page.getByLabel('Start date')).toHaveAttribute('type', 'date');
+          });
+
+          test.fixme('discount codes are not built yet', async ({ page }) => {
+            await page.goto('/checkout');
+            await page.getByLabel('Discount code').fill('QA10');
+          });
+
+          test('known bug: expected to fail until BUG-17 is fixed', async ({ page }) => {
+            test.fail(true, 'BUG-17: status says "3 products" instead of "All products"');
+            await page.goto('/catalog');
+            await expect(page.getByRole('status')).toHaveText('All products', { timeout: 2000 });
+          });
+
+          test('slow test: timeout tripled', async ({ page }) => {
+            test.slow();
+            await page.goto('/dynamic');
+            await page.getByRole('button', { name: 'Start' }).click();
+            await expect(page.getByRole('heading', { name: 'Hello World!' })).toBeVisible();
+          });
+
+          test('annotations added at run time', async ({ page }) => {
+            test.info().annotations.push({ type: 'data', description: 'user alice' });
+            await page.goto('/login');
+            await expect(test.info().annotations).toContainEqual({ type: 'data', description: 'user alice' });
+          });
+
+          test.describe('a whole group tagged', { tag: '@regression' }, () => {
+            test('tag is inherited', async () => {
+              expect(test.info().tags).toContain('@regression');
+            });
+          });
+      - type: table
+        caption: When a tester uses these
+        headers:
+        - Tool
+        - When a tester uses it
+        - Typical failure
+        rows:
+        - - tags + --grep
+          - Smoke, regression, area runs
+          - Tags in titles and details mixed inconsistently
+        - - skip
+          - Not applicable in this browser/env
+          - Skipping without a reason; skips that never return
+        - - fixme
+          - Feature not built
+          - Left forever — review regularly
+        - - fail
+          - Known bug, keep the test honest
+          - Used for flaky tests — it then fails randomly
+        - - slow
+          - Genuinely long journeys
+          - Hiding a slow page instead of reporting it
+    common_mistakes:
+      blocks:
+      - type: list
+        items:
+        - Commenting tests out instead of fixme/skip — they vanish from reports.
+        - Using `test.only` and committing it (`forbidOnly` in CI catches this).
+        - Too many tags nobody filters by.
+    exercises_beginner:
+      blocks:
+      - type: exercise
+        prompt: Run every test except those tagged @slow.
+        solution: '`npx playwright test --grep-invert @slow`.'
+      - type: exercise
+        prompt: Mark a test as a known failure for bug BUG-21.
+        solution: '`test.fail(true, ''BUG-21: …'');` at the top of the test.'
+    topic_assessment:
+      blocks:
+      - type: qa
+        items:
+        - q: Difference between fixme and fail?
+          a: fixme does not run; fail runs and must fail.
+        - q: How much does slow() add?
+          a: It triples the timeout.
+  intermediate:
+    internals:
+      blocks:
+      - type: paragraph
+        text: Tags and annotations are stored on the TestCase and passed to reporters (`test.tags`, `test.annotations`), so
+          JUnit, JSON and Allure reports can use them. `--grep` matches against the full title plus tags. Projects can have
+          their own `grep`/`grepInvert`, which is how a mobile project runs only `@smoke`.
+    practical_implementation:
+      blocks:
+      - type: steps
+        items:
+        - title: Small tag set
+          text: '@smoke, @regression, plus one per business area.'
+        - title: Issue links
+          text: Every `fail`/`fixme` carries an issue annotation.
+        - title: Review
+          text: A monthly report of skipped and fixme tests.
+    scenarios:
+      blocks:
+      - type: qa
+        items:
+        - q: Deploy pipeline needs a 5-minute check.
+          a: Tag the critical-path tests @smoke and run `--grep @smoke` after deploy; full suite nightly.
+    common_mistakes:
+      blocks:
+      - type: list
+        items:
+        - Using `fail` for tests that are flaky — they become flaky the other way round.
+    exercises_intermediate:
+      blocks:
+      - type: exercise
+        prompt: Make a project that runs only @smoke tests on a phone.
+        solution: '`{ name: ''mobile-smoke'', grep: /@smoke/, use: { ...devices[''Pixel 7''] } }`.'

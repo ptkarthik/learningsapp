@@ -1,0 +1,821 @@
+slug: sql-coding-insert-update-delete-upsert-programs
+title: 'SQL Coding Programs: INSERT, UPDATE, DELETE and UPSERT'
+summary: Complete, runnable SQL data-change programs — single and multi-row INSERT, INSERT with defaults, INSERT … SELECT, copying tables, UPDATE with expressions, joins and subqueries, DELETE with conditions and joins, TRUNCATE vs DELETE, UPSERT with ON CONFLICT, INSERT OR IGNORE/REPLACE, RETURNING, MERGE-style sync and batch test-data setup — each with its own setup, the real result table and MySQL/PostgreSQL equivalents.
+baseDifficulty: intermediate
+estMinutes: 38
+technologies:
+- sql
+techVersionNote: Queries run on SQLite 3.45 (RETURNING needs 3.35+, UPDATE FROM 3.33+); notes cover MySQL 8 and PostgreSQL 16+. Written content-first; answers not yet audited.
+provenance:
+  authorKind: ai
+  model: claude-opus-5-5
+  promptVersion: iq-1
+prerequisites:
+- slug: sql-for-testers-basics
+  strength: recommended
+objectives:
+  beginner:
+  - Answer the fresher-level questions on this topic clearly, with a small example.
+  intermediate:
+  - Answer 2–5-year-experience questions, including output and coding questions.
+  advanced:
+  - 'Handle senior and scenario questions: trade-offs, internals and design.'
+references:
+- url: https://www.sqlite.org/lang.html
+  title: SQL As Understood By SQLite
+  publisher: SQLite
+  isOfficial: true
+- url: https://www.postgresql.org/docs/current/sql.html
+  title: The SQL Language (PostgreSQL documentation)
+  publisher: PostgreSQL Global Development Group
+  isOfficial: true
+- url: https://dev.mysql.com/doc/refman/8.4/en/sql-statements.html
+  title: 'MySQL 8.4 Reference Manual: SQL Statements'
+  publisher: Oracle
+  isOfficial: true
+levels:
+  beginner:
+    simple_explanation:
+      blocks:
+      - type: heading
+        text: How to use this bank
+      - type: list
+        items:
+        - ★ marks the most-asked queries.
+        - Always run the WHERE of an UPDATE or DELETE as a SELECT first and check the count.
+        - Name the columns in INSERT so the statement survives schema changes.
+        - 'UPSERT syntax differs: ON CONFLICT (SQLite, PostgreSQL), ON DUPLICATE KEY UPDATE (MySQL), MERGE (SQL Server, Oracle, PostgreSQL 15+).'
+    interview_questions:
+      blocks:
+      - type: heading
+        text: INSERT
+      - type: qa
+        items:
+        - q: '★ Query: INSERT one row with named columns'
+          a: |
+            List the columns, then the values in the same order.
+            ```sql
+            CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT NOT NULL, email TEXT, role TEXT DEFAULT 'viewer');
+            INSERT INTO users (id, name, email) VALUES (1, 'Asha', 'asha@test.local');
+            SELECT * FROM users;
+            ```
+            Output:
+            ```text
+            id | name | email           | role
+            ---+------+-----------------+-------
+            1  | Asha | asha@test.local | viewer
+            (1 row)
+            ```
+            The omitted column `role` takes its DEFAULT. Same in MySQL and PostgreSQL.
+        - q: '★ Query: Multi-row INSERT'
+          a: |
+            One statement, several rows — faster than many single inserts.
+            ```sql
+            CREATE TABLE products (id INTEGER PRIMARY KEY, title TEXT, price INTEGER);
+            INSERT INTO products (id, title, price) VALUES (1,'Mouse',500), (2,'Keyboard',1500), (3,'Monitor',9000);
+            SELECT COUNT(*) AS rows_inserted, SUM(price) AS total_price FROM products;
+            ```
+            Output:
+            ```text
+            rows_inserted | total_price
+            --------------+------------
+            3             | 11000
+            (1 row)
+            ```
+            Same syntax in MySQL and PostgreSQL. Oracle (before 23c) needs INSERT ALL.
+        - q: 'Query: INSERT with auto-generated id'
+          a: |
+            Leave out the INTEGER PRIMARY KEY and the database assigns it.
+            ```sql
+            CREATE TABLE bugs (id INTEGER PRIMARY KEY, title TEXT);
+            INSERT INTO bugs (title) VALUES ('Login fails'), ('Cart empty');
+            INSERT INTO bugs (title) VALUES ('Slow search');
+            SELECT id, title, last_insert_rowid() AS last_id FROM bugs;
+            ```
+            Output:
+            ```text
+            id | title       | last_id
+            ---+-------------+--------
+            1  | Login fails | 3
+            2  | Cart empty  | 3
+            3  | Slow search | 3
+            (3 rows)
+            ```
+            MySQL: AUTO_INCREMENT and `LAST_INSERT_ID()`; PostgreSQL: `GENERATED ALWAYS AS IDENTITY` (or SERIAL) and `RETURNING id`.
+        - q: 'Query: INSERT DEFAULT VALUES'
+          a: |
+            Insert a row using only defaults.
+            ```sql
+            CREATE TABLE runs (id INTEGER PRIMARY KEY, status TEXT DEFAULT 'QUEUED', retries INTEGER DEFAULT 0);
+            INSERT INTO runs DEFAULT VALUES;
+            INSERT INTO runs DEFAULT VALUES;
+            SELECT * FROM runs;
+            ```
+            Output:
+            ```text
+            id | status | retries
+            ---+--------+--------
+            1  | QUEUED | 0
+            2  | QUEUED | 0
+            (2 rows)
+            ```
+            PostgreSQL supports DEFAULT VALUES; MySQL uses `INSERT INTO runs () VALUES ()`.
+        - q: '★ Query: INSERT … SELECT (copy rows from another table)'
+          a: |
+            Insert the result of a query.
+            ```sql
+            CREATE TABLE employees (id INTEGER, name TEXT, dept TEXT);
+            CREATE TABLE qa_team (id INTEGER, name TEXT);
+            INSERT INTO employees VALUES (1,'Asha','QA'),(2,'Ravi','Dev'),(3,'Meera','QA');
+            INSERT INTO qa_team (id, name) SELECT id, name FROM employees WHERE dept = 'QA';
+            SELECT * FROM qa_team;
+            ```
+            Output:
+            ```text
+            id | name
+            ---+------
+            1  | Asha
+            3  | Meera
+            (2 rows)
+            ```
+            Same in MySQL and PostgreSQL.
+        - q: '★ Query: CREATE TABLE AS SELECT (backup a table)'
+          a: |
+            Create and fill a table in one statement.
+            ```sql
+            CREATE TABLE orders (id INTEGER PRIMARY KEY, status TEXT, amount INTEGER);
+            INSERT INTO orders VALUES (1,'PAID',100),(2,'NEW',50),(3,'PAID',70);
+            CREATE TABLE orders_backup AS SELECT * FROM orders;
+            SELECT (SELECT COUNT(*) FROM orders) AS original, (SELECT COUNT(*) FROM orders_backup) AS backup;
+            ```
+            Output:
+            ```text
+            original | backup
+            ---------+-------
+            3        | 3
+            (1 row)
+            ```
+            Copies data but not keys, indexes or constraints. SQL Server: `SELECT * INTO orders_backup FROM orders`. Taking a backup before a risky data fix is standard practice.
+        - q: 'Query: Copy only the structure (no rows)'
+          a: |
+            A false WHERE copies columns but no data.
+            ```sql
+            CREATE TABLE orders (id INTEGER, status TEXT, amount INTEGER);
+            INSERT INTO orders VALUES (1,'PAID',100);
+            CREATE TABLE orders_empty AS SELECT * FROM orders WHERE 1 = 0;
+            SELECT COUNT(*) AS rows_copied FROM orders_empty;
+            SELECT name FROM pragma_table_info('orders_empty');
+            ```
+            Output:
+            ```text
+            rows_copied
+            -----------
+            0
+            (1 row)
+
+            name
+            ------
+            id
+            status
+            amount
+            (3 rows)
+            ```
+            MySQL: `CREATE TABLE orders_empty LIKE orders` (keeps indexes). PostgreSQL: `CREATE TABLE orders_empty (LIKE orders INCLUDING ALL)`.
+      - type: heading
+        text: UPDATE
+      - type: qa
+        items:
+        - q: '★ Query: UPDATE with a WHERE clause'
+          a: |
+            Change only matching rows.
+            ```sql
+            CREATE TABLE users (id INTEGER, name TEXT, status TEXT);
+            INSERT INTO users VALUES (1,'Asha','ACTIVE'),(2,'Ravi','ACTIVE'),(3,'Meera','LOCKED');
+            UPDATE users SET status = 'ACTIVE' WHERE id = 3;
+            SELECT changes() AS rows_changed;
+            SELECT * FROM users;
+            ```
+            Output:
+            ```text
+            rows_changed
+            ------------
+            1
+            (1 row)
+
+            id | name  | status
+            ---+-------+-------
+            1  | Asha  | ACTIVE
+            2  | Ravi  | ACTIVE
+            3  | Meera | ACTIVE
+            (3 rows)
+            ```
+            `changes()` is SQLite's affected-row count; MySQL `ROW_COUNT()`; PostgreSQL clients report "UPDATE 1". JDBC's executeUpdate() returns it too.
+        - q: 'Query: UPDATE several columns with expressions'
+          a: |
+            SET can use the row's current values.
+            ```sql
+            CREATE TABLE products (id INTEGER, price INTEGER, stock INTEGER, updated TEXT);
+            INSERT INTO products VALUES (1,500,10,NULL),(2,1500,0,NULL);
+            UPDATE products SET price = price + 50, stock = stock - 1, updated = '2026-03-10' WHERE stock > 0;
+            SELECT * FROM products;
+            ```
+            Output:
+            ```text
+            id | price | stock | updated
+            ---+-------+-------+-----------
+            1  | 550   | 9     | 2026-03-10
+            2  | 1500  | 0     | NULL
+            (2 rows)
+            ```
+            Same everywhere.
+        - q: '★ Query: UPDATE without WHERE changes every row'
+          a: |
+            The most dangerous statement in SQL.
+            ```sql
+            CREATE TABLE accounts (id INTEGER, status TEXT);
+            INSERT INTO accounts VALUES (1,'ACTIVE'),(2,'ACTIVE'),(3,'CLOSED');
+            UPDATE accounts SET status = 'LOCKED';
+            SELECT status, COUNT(*) AS cnt FROM accounts GROUP BY status;
+            ```
+            Output:
+            ```text
+            status | cnt
+            -------+----
+            LOCKED | 3
+            (1 row)
+            ```
+            MySQL clients can enable `--safe-updates` to block UPDATE/DELETE without a key in WHERE. Run inside a transaction so you can roll back.
+        - q: 'Query: UPDATE using a value from another table (UPDATE … FROM)'
+          a: |
+            Join-style update.
+            ```sql
+            CREATE TABLE products (id INTEGER, price INTEGER);
+            CREATE TABLE new_prices (product_id INTEGER, price INTEGER);
+            INSERT INTO products VALUES (1,500),(2,1500),(3,9000);
+            INSERT INTO new_prices VALUES (1,550),(3,8500);
+            UPDATE products SET price = np.price FROM new_prices np WHERE np.product_id = products.id;
+            SELECT * FROM products;
+            ```
+            Output:
+            ```text
+            id | price
+            ---+------
+            1  | 550
+            2  | 1500
+            3  | 8500
+            (3 rows)
+            ```
+            PostgreSQL uses the same UPDATE … FROM. MySQL: `UPDATE products p JOIN new_prices np ON np.product_id = p.id SET p.price = np.price`.
+      - type: heading
+        text: DELETE
+      - type: qa
+        items:
+        - q: '★ Query: DELETE with a condition'
+          a: |
+            Remove only matching rows.
+            ```sql
+            CREATE TABLE sessions (id INTEGER, user TEXT, expires TEXT);
+            INSERT INTO sessions VALUES (1,'ann','2026-03-01'),(2,'bob','2026-04-01'),(3,'cid','2026-02-15');
+            DELETE FROM sessions WHERE expires < '2026-03-10';
+            SELECT * FROM sessions;
+            ```
+            Output:
+            ```text
+            id | user | expires
+            ---+------+-----------
+            2  | bob  | 2026-04-01
+            (1 row)
+            ```
+            Same everywhere.
+        - q: 'Query: DELETE with a subquery'
+          a: |
+            Remove orders belonging to closed accounts.
+            ```sql
+            CREATE TABLE accounts (id INTEGER, status TEXT);
+            CREATE TABLE orders (id INTEGER, account_id INTEGER);
+            INSERT INTO accounts VALUES (1,'OPEN'),(2,'CLOSED'),(3,'CLOSED');
+            INSERT INTO orders VALUES (10,1),(11,2),(12,3),(13,1);
+            DELETE FROM orders WHERE account_id IN (SELECT id FROM accounts WHERE status = 'CLOSED');
+            SELECT * FROM orders;
+            ```
+            Output:
+            ```text
+            id | account_id
+            ---+-----------
+            10 | 1
+            13 | 1
+            (2 rows)
+            ```
+            MySQL also supports multi-table DELETE: `DELETE o FROM orders o JOIN accounts a ON … WHERE a.status='CLOSED'`. PostgreSQL: `DELETE FROM orders o USING accounts a WHERE …`.
+        - q: '★ Query: DELETE vs TRUNCATE vs DROP'
+          a: |
+            DELETE removes rows (can filter, logged, fires triggers); TRUNCATE empties fast; DROP removes the table.
+            ```sql
+            CREATE TABLE temp_data (id INTEGER);
+            INSERT INTO temp_data VALUES (1),(2),(3);
+            DELETE FROM temp_data;
+            SELECT COUNT(*) AS rows_after_delete FROM temp_data;
+            DROP TABLE temp_data;
+            SELECT COUNT(*) AS table_still_exists FROM sqlite_master WHERE name = 'temp_data';
+            ```
+            Output:
+            ```text
+            rows_after_delete
+            -----------------
+            0
+            (1 row)
+
+            table_still_exists
+            ------------------
+            0
+            (1 row)
+            ```
+            SQLite has no TRUNCATE — `DELETE FROM t` without WHERE is optimised into a truncate. MySQL/PostgreSQL: `TRUNCATE TABLE t` resets AUTO_INCREMENT (PostgreSQL needs `RESTART IDENTITY`) and is DDL in MySQL (cannot be rolled back).
+        - q: 'Query: DELETE the oldest N rows'
+          a: |
+            Delete by key chosen with ORDER BY and LIMIT in a subquery.
+            ```sql
+            CREATE TABLE audit_log (id INTEGER PRIMARY KEY, at TEXT);
+            INSERT INTO audit_log VALUES (1,'2026-01-01'),(2,'2026-01-05'),(3,'2026-02-01'),(4,'2026-02-20'),(5,'2026-03-01');
+            DELETE FROM audit_log WHERE id IN (SELECT id FROM audit_log ORDER BY at LIMIT 2);
+            SELECT * FROM audit_log;
+            ```
+            Output:
+            ```text
+            id | at
+            ---+-----------
+            3  | 2026-02-01
+            4  | 2026-02-20
+            5  | 2026-03-01
+            (3 rows)
+            ```
+            MySQL allows `DELETE FROM audit_log ORDER BY at LIMIT 2` directly. Deleting in batches keeps locks short on big tables.
+  intermediate:
+    interview_questions:
+      blocks:
+      - type: heading
+        text: UPSERT
+      - type: qa
+        items:
+        - q: '★ Query: UPSERT with ON CONFLICT DO UPDATE'
+          a: |
+            Insert, or update the existing row if the key already exists.
+            ```sql
+            CREATE TABLE inventory (sku TEXT PRIMARY KEY, qty INTEGER);
+            INSERT INTO inventory VALUES ('A1', 10);
+            INSERT INTO inventory (sku, qty) VALUES ('A1', 5), ('B2', 7)
+              ON CONFLICT(sku) DO UPDATE SET qty = qty + excluded.qty;
+            SELECT * FROM inventory ORDER BY sku;
+            ```
+            Output:
+            ```text
+            sku | qty
+            ----+----
+            A1  | 15
+            B2  | 7
+            (2 rows)
+            ```
+            PostgreSQL: identical syntax (`EXCLUDED`). MySQL: `INSERT … ON DUPLICATE KEY UPDATE qty = qty + VALUES(qty)` (8.0.19+: `AS new … qty = qty + new.qty`).
+        - q: '★ Query: Insert if not exists (ON CONFLICT DO NOTHING)'
+          a: |
+            Skip rows whose key already exists.
+            ```sql
+            CREATE TABLE users (email TEXT PRIMARY KEY, name TEXT);
+            INSERT INTO users VALUES ('a@x.com','Ann');
+            INSERT INTO users VALUES ('a@x.com','Ann again'), ('b@x.com','Bob') ON CONFLICT DO NOTHING;
+            SELECT * FROM users ORDER BY email;
+            ```
+            Output:
+            ```text
+            email   | name
+            --------+-----
+            a@x.com | Ann
+            b@x.com | Bob
+            (2 rows)
+            ```
+            SQLite also has `INSERT OR IGNORE`; MySQL `INSERT IGNORE` (which also ignores other errors — careful); PostgreSQL `ON CONFLICT DO NOTHING`.
+        - q: 'Query: INSERT OR REPLACE (delete-then-insert)'
+          a: |
+            REPLACE deletes the conflicting row and inserts a new one — columns you omit lose their values.
+            ```sql
+            CREATE TABLE profiles (user_id INTEGER PRIMARY KEY, name TEXT, city TEXT);
+            INSERT INTO profiles VALUES (1,'Ann','Pune');
+            INSERT OR REPLACE INTO profiles (user_id, name) VALUES (1, 'Ann K');
+            SELECT * FROM profiles;
+            ```
+            Output:
+            ```text
+            user_id | name  | city
+            --------+-------+-----
+            1       | Ann K | NULL
+            (1 row)
+            ```
+            city became NULL — prefer ON CONFLICT DO UPDATE. MySQL has the same REPLACE INTO behaviour (and fires DELETE triggers).
+        - q: 'Query: UPSERT with a conditional update'
+          a: |
+            Only overwrite if the incoming row is newer.
+            ```sql
+            CREATE TABLE prices (sku TEXT PRIMARY KEY, price INTEGER, updated TEXT);
+            INSERT INTO prices VALUES ('A1',100,'2026-03-05'),('B2',200,'2026-03-05');
+            INSERT INTO prices VALUES ('A1',90,'2026-03-01'),('B2',210,'2026-03-09')
+              ON CONFLICT(sku) DO UPDATE SET price = excluded.price, updated = excluded.updated WHERE excluded.updated > prices.updated;
+            SELECT * FROM prices ORDER BY sku;
+            ```
+            Output:
+            ```text
+            sku | price | updated
+            ----+-------+-----------
+            A1  | 100   | 2026-03-05
+            B2  | 210   | 2026-03-09
+            (2 rows)
+            ```
+            PostgreSQL supports the same WHERE on DO UPDATE. MySQL: `price = IF(VALUES(updated) > updated, VALUES(price), price)`.
+        - q: 'Query: UPSERT a counter'
+          a: |
+            Increment a counter row, creating it on first use.
+            ```sql
+            CREATE TABLE page_views (page TEXT PRIMARY KEY, views INTEGER);
+            INSERT INTO page_views VALUES ('/home', 1) ON CONFLICT(page) DO UPDATE SET views = views + 1;
+            INSERT INTO page_views VALUES ('/home', 1) ON CONFLICT(page) DO UPDATE SET views = views + 1;
+            INSERT INTO page_views VALUES ('/cart', 1) ON CONFLICT(page) DO UPDATE SET views = views + 1;
+            SELECT * FROM page_views ORDER BY page;
+            ```
+            Output:
+            ```text
+            page  | views
+            ------+------
+            /cart | 1
+            /home | 2
+            (2 rows)
+            ```
+            Atomic — safe under concurrency, unlike SELECT-then-INSERT.
+        - q: 'Query: UPSERT on a composite unique key'
+          a: |
+            The conflict target can be several columns.
+            ```sql
+            CREATE TABLE daily_stats (day TEXT, metric TEXT, value INTEGER, UNIQUE(day, metric));
+            INSERT INTO daily_stats VALUES ('2026-03-01','logins',10);
+            INSERT INTO daily_stats VALUES ('2026-03-01','logins',4),('2026-03-01','signups',2)
+              ON CONFLICT(day, metric) DO UPDATE SET value = value + excluded.value;
+            SELECT * FROM daily_stats ORDER BY metric;
+            ```
+            Output:
+            ```text
+            day        | metric  | value
+            -----------+---------+------
+            2026-03-01 | logins  | 14
+            2026-03-01 | signups | 2
+            (2 rows)
+            ```
+            The conflict target must match a UNIQUE index or PRIMARY KEY exactly.
+      - type: heading
+        text: RETURNING
+      - type: qa
+        items:
+        - q: '★ Query: INSERT … RETURNING the generated id'
+          a: |
+            Get generated values back without a second query.
+            ```sql
+            CREATE TABLE orders (id INTEGER PRIMARY KEY, customer TEXT, status TEXT DEFAULT 'NEW');
+            INSERT INTO orders (customer) VALUES ('ann'), ('bob') RETURNING id, customer, status;
+            ```
+            Output:
+            ```text
+            id | customer | status
+            ---+----------+-------
+            1  | ann      | NEW
+            2  | bob      | NEW
+            (2 rows)
+            ```
+            PostgreSQL has RETURNING; SQLite since 3.35; MySQL does not (MariaDB does) — use LAST_INSERT_ID(). SQL Server uses OUTPUT.
+        - q: 'Query: UPDATE … RETURNING'
+          a: |
+            See exactly which rows changed and their new values.
+            ```sql
+            CREATE TABLE tickets (id INTEGER, status TEXT, priority INTEGER);
+            INSERT INTO tickets VALUES (1,'OPEN',3),(2,'OPEN',1),(3,'DONE',2);
+            UPDATE tickets SET priority = priority - 1 WHERE status = 'OPEN' AND priority > 1 RETURNING id, priority;
+            ```
+            Output:
+            ```text
+            id | priority
+            ---+---------
+            1  | 2
+            (1 row)
+            ```
+            Handy in test cleanup scripts to log what was touched.
+        - q: 'Query: DELETE … RETURNING'
+          a: |
+            Return the deleted rows (for archiving or assertions).
+            ```sql
+            CREATE TABLE carts (id INTEGER, user TEXT, created TEXT);
+            INSERT INTO carts VALUES (1,'ann','2026-01-01'),(2,'bob','2026-03-09'),(3,'cid','2026-01-15');
+            DELETE FROM carts WHERE created < '2026-02-01' RETURNING id, user;
+            ```
+            Output:
+            ```text
+            id | user
+            ---+-----
+            1  | ann
+            3  | cid
+            (2 rows)
+            ```
+            PostgreSQL can feed this into another table: `WITH d AS (DELETE … RETURNING *) INSERT INTO carts_archive SELECT * FROM d`.
+  advanced:
+    interview_questions:
+      blocks:
+      - type: heading
+        text: Data sync and bulk patterns
+      - type: qa
+        items:
+        - q: '★ Query: MERGE-style sync (insert new, update changed, delete missing)'
+          a: |
+            Three statements emulate MERGE from a staging table.
+            ```sql
+            CREATE TABLE target (id INTEGER PRIMARY KEY, name TEXT);
+            CREATE TABLE staging (id INTEGER PRIMARY KEY, name TEXT);
+            INSERT INTO target VALUES (1,'Ann'),(2,'Bob'),(3,'Cid');
+            INSERT INTO staging VALUES (2,'Bobby'),(3,'Cid'),(4,'Dee');
+            UPDATE target SET name = s.name FROM staging s WHERE s.id = target.id AND s.name <> target.name;
+            INSERT INTO target SELECT * FROM staging WHERE id NOT IN (SELECT id FROM target);
+            DELETE FROM target WHERE id NOT IN (SELECT id FROM staging);
+            SELECT * FROM target ORDER BY id;
+            ```
+            Output:
+            ```text
+            id | name
+            ---+------
+            2  | Bobby
+            3  | Cid
+            4  | Dee
+            (3 rows)
+            ```
+            PostgreSQL 15+ / SQL Server / Oracle: `MERGE INTO target t USING staging s ON t.id = s.id WHEN MATCHED THEN UPDATE … WHEN NOT MATCHED THEN INSERT … WHEN NOT MATCHED BY SOURCE THEN DELETE` (BY SOURCE needs PostgreSQL 17).
+        - q: 'Query: Soft delete instead of DELETE'
+          a: |
+            Mark rows deleted so they can be restored and audited.
+            ```sql
+            CREATE TABLE users (id INTEGER, name TEXT, deleted_at TEXT);
+            INSERT INTO users VALUES (1,'Ann',NULL),(2,'Bob',NULL),(3,'Cid',NULL);
+            UPDATE users SET deleted_at = '2026-03-10 10:00:00' WHERE id = 2;
+            SELECT id, name FROM users WHERE deleted_at IS NULL;
+            ```
+            Output:
+            ```text
+            id | name
+            ---+-----
+            1  | Ann
+            3  | Cid
+            (2 rows)
+            ```
+            Tests must check that "deleted" rows are hidden in every query and API — a common bug source.
+        - q: 'Query: Generate bulk test data with a recursive CTE'
+          a: |
+            Insert 1000 rows in one statement and verify.
+            ```sql
+            CREATE TABLE load_users (id INTEGER PRIMARY KEY, email TEXT, tier TEXT);
+            WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 1000)
+            INSERT INTO load_users SELECT i, 'load' || i || '@test.local', CASE i % 3 WHEN 0 THEN 'gold' WHEN 1 THEN 'silver' ELSE 'basic' END FROM n;
+            SELECT tier, COUNT(*) AS users FROM load_users GROUP BY tier ORDER BY tier;
+            ```
+            Output:
+            ```text
+            tier   | users
+            -------+------
+            basic  | 333
+            gold   | 333
+            silver | 334
+            (3 rows)
+            ```
+            PostgreSQL: `INSERT … SELECT g, … FROM generate_series(1,1000) g`. MySQL 8 needs `SET cte_max_recursion_depth` above 1000 for larger sets.
+        - q: 'Query: Update in batches (limited rows per statement)'
+          a: |
+            Process a large update in chunks to keep locks short.
+            ```sql
+            CREATE TABLE emails (id INTEGER PRIMARY KEY, address TEXT, normalized INTEGER DEFAULT 0);
+            INSERT INTO emails (id, address) VALUES (1,'A@X.COM'),(2,'B@X.COM'),(3,'C@X.COM'),(4,'D@X.COM'),(5,'E@X.COM');
+            UPDATE emails SET address = LOWER(address), normalized = 1 WHERE id IN (SELECT id FROM emails WHERE normalized = 0 ORDER BY id LIMIT 2);
+            SELECT SUM(normalized) AS done_after_batch_1 FROM emails;
+            UPDATE emails SET address = LOWER(address), normalized = 1 WHERE id IN (SELECT id FROM emails WHERE normalized = 0 ORDER BY id LIMIT 2);
+            SELECT SUM(normalized) AS done_after_batch_2 FROM emails;
+            ```
+            Output:
+            ```text
+            done_after_batch_1
+            ------------------
+            2
+            (1 row)
+
+            done_after_batch_2
+            ------------------
+            4
+            (1 row)
+            ```
+            In real jobs, loop until the affected-row count is 0. MySQL supports `UPDATE … ORDER BY id LIMIT 2` directly.
+        - q: 'Query: Clean test data by a run tag'
+          a: |
+            Tag the rows each test creates, then delete only those.
+            ```sql
+            CREATE TABLE orders (id INTEGER, customer TEXT, test_run TEXT);
+            INSERT INTO orders VALUES (1,'real customer',NULL),(2,'tc_ann','run-42'),(3,'tc_bob','run-42'),(4,'tc_cid','run-41');
+            DELETE FROM orders WHERE test_run = 'run-42';
+            SELECT * FROM orders ORDER BY id;
+            ```
+            Output:
+            ```text
+            id | customer      | test_run
+            ---+---------------+---------
+            1  | real customer | NULL
+            4  | tc_cid        | run-41
+            (2 rows)
+            ```
+            Safer than deleting by name patterns; for full isolation wrap each test in a transaction and roll back.
+        - q: 'Query: Normalise data with UPDATE (trim and lower)'
+          a: |
+            Fix formatting problems in place.
+            ```sql
+            CREATE TABLE users (id INTEGER, email TEXT);
+            INSERT INTO users VALUES (1,'  Ann@X.com'),(2,'bob@x.com '),(3,'CID@X.COM');
+            UPDATE users SET email = LOWER(TRIM(email)) WHERE email <> LOWER(TRIM(email));
+            SELECT changes() AS fixed;
+            SELECT * FROM users;
+            ```
+            Output:
+            ```text
+            fixed
+            -----
+            3
+            (1 row)
+
+            id | email
+            ---+----------
+            1  | ann@x.com
+            2  | bob@x.com
+            3  | cid@x.com
+            (3 rows)
+            ```
+            Same functions in MySQL and PostgreSQL.
+        - q: 'Query: Insert into a table with a CHECK constraint (failure case)'
+          a: |
+            Bad data is rejected by the database.
+            ```sql
+            CREATE TABLE payments (id INTEGER, amount INTEGER CHECK (amount > 0));
+            INSERT INTO payments VALUES (1, 100);
+            INSERT INTO payments VALUES (2, -5); -- expect error
+            SELECT COUNT(*) AS saved FROM payments;
+            ```
+            Output:
+            ```text
+            Error: CHECK constraint failed: amount > 0
+
+            saved
+            -----
+            1
+            (1 row)
+            ```
+            MySQL enforces CHECK since 8.0.16 (earlier versions parsed and ignored it); PostgreSQL always enforces it.
+        - q: 'Query: INSERT … SELECT with a JOIN (denormalised report table)'
+          a: |
+            Build a reporting table from joined data.
+            ```sql
+            CREATE TABLE customers (id INTEGER, name TEXT);
+            CREATE TABLE orders (id INTEGER, customer_id INTEGER, amount INTEGER);
+            CREATE TABLE customer_report (name TEXT, orders INTEGER, revenue INTEGER);
+            INSERT INTO customers VALUES (1,'Ann'),(2,'Bob');
+            INSERT INTO orders VALUES (1,1,100),(2,1,50),(3,2,75);
+            INSERT INTO customer_report SELECT c.name, COUNT(o.id), SUM(o.amount) FROM customers c JOIN orders o ON o.customer_id = c.id GROUP BY c.id, c.name;
+            SELECT * FROM customer_report ORDER BY name;
+            ```
+            Output:
+            ```text
+            name | orders | revenue
+            -----+--------+--------
+            Ann  | 2      | 150
+            Bob  | 1      | 75
+            (2 rows)
+            ```
+            Same everywhere.
+      - type: heading
+        text: More data-change programs
+      - type: qa
+        items:
+        - q: 'Query: UPDATE with a CASE per key (bulk different values)'
+          a: |
+            Set different values for several ids in one statement.
+            ```sql
+            CREATE TABLE products (id INTEGER, price INTEGER);
+            INSERT INTO products VALUES (1,100),(2,200),(3,300),(4,400);
+            UPDATE products SET price = CASE id WHEN 1 THEN 110 WHEN 3 THEN 330 END WHERE id IN (1, 3);
+            SELECT * FROM products;
+            ```
+            Output:
+            ```text
+            id | price
+            ---+------
+            1  | 110
+            2  | 200
+            3  | 330
+            4  | 400
+            (4 rows)
+            ```
+            The WHERE is essential — without it ids 2 and 4 would become NULL.
+        - q: 'Query: Increment with a cap'
+          a: |
+            Never let a value exceed its maximum.
+            ```sql
+            CREATE TABLE players (name TEXT, lives INTEGER);
+            INSERT INTO players VALUES ('ann',2),('bob',5),('cid',4);
+            UPDATE players SET lives = MIN(lives + 1, 5);
+            SELECT * FROM players;
+            ```
+            Output:
+            ```text
+            name | lives
+            -----+------
+            ann  | 3
+            bob  | 5
+            cid  | 5
+            (3 rows)
+            ```
+            MySQL/PostgreSQL: `LEAST(lives + 1, 5)`.
+        - q: 'Query: DELETE all but the latest N rows per group'
+          a: |
+            Keep the 2 newest logs per user.
+            ```sql
+            CREATE TABLE logs (id INTEGER PRIMARY KEY, user TEXT, at TEXT);
+            INSERT INTO logs VALUES (1,'ann','01'),(2,'ann','02'),(3,'ann','03'),(4,'bob','01'),(5,'bob','02'),(6,'ann','04');
+            DELETE FROM logs WHERE id IN (SELECT id FROM (SELECT id, ROW_NUMBER() OVER (PARTITION BY user ORDER BY at DESC) AS rn FROM logs) WHERE rn > 2);
+            SELECT * FROM logs ORDER BY user, at;
+            ```
+            Output:
+            ```text
+            id | user | at
+            ---+------+---
+            3  | ann  | 03
+            6  | ann  | 04
+            4  | bob  | 01
+            5  | bob  | 02
+            (4 rows)
+            ```
+            MySQL needs the extra derived-table wrapper (error 1093) — it is already there.
+        - q: 'Query: INSERT with a SELECT of constants and a lookup'
+          a: |
+            Insert a row whose foreign key is looked up by name.
+            ```sql
+            CREATE TABLE departments (id INTEGER PRIMARY KEY, name TEXT UNIQUE);
+            CREATE TABLE employees (id INTEGER PRIMARY KEY, name TEXT, dept_id INTEGER);
+            INSERT INTO departments VALUES (1,'QA'),(2,'Dev');
+            INSERT INTO employees (name, dept_id) SELECT 'Asha', id FROM departments WHERE name = 'QA';
+            SELECT e.name, d.name AS dept FROM employees e JOIN departments d ON d.id = e.dept_id;
+            ```
+            Output:
+            ```text
+            name | dept
+            -----+-----
+            Asha | QA
+            (1 row)
+            ```
+            If the department does not exist, nothing is inserted — check the affected-row count.
+        - q: 'Query: Upsert from a staging table'
+          a: |
+            Load a whole staging table with ON CONFLICT.
+            ```sql
+            CREATE TABLE prices (sku TEXT PRIMARY KEY, price INTEGER);
+            CREATE TABLE staging (sku TEXT, price INTEGER);
+            INSERT INTO prices VALUES ('A',10),('B',20);
+            INSERT INTO staging VALUES ('B',25),('C',30);
+            INSERT INTO prices (sku, price) SELECT sku, price FROM staging WHERE true
+              ON CONFLICT(sku) DO UPDATE SET price = excluded.price;
+            SELECT * FROM prices ORDER BY sku;
+            ```
+            Output:
+            ```text
+            sku | price
+            ----+------
+            A   | 10
+            B   | 25
+            C   | 30
+            (3 rows)
+            ```
+            SQLite needs `WHERE true` here so the parser does not read ON CONFLICT as a join constraint. PostgreSQL does not.
+        - q: 'Query: Archive rows then delete them'
+          a: |
+            Copy old rows to an archive table and remove them, in one transaction.
+            ```sql
+            CREATE TABLE orders (id INTEGER, created TEXT);
+            CREATE TABLE orders_archive (id INTEGER, created TEXT);
+            INSERT INTO orders VALUES (1,'2024-05-01'),(2,'2025-12-01'),(3,'2023-01-10');
+            BEGIN;
+            INSERT INTO orders_archive SELECT * FROM orders WHERE created < '2025-01-01';
+            DELETE FROM orders WHERE created < '2025-01-01';
+            COMMIT;
+            SELECT (SELECT COUNT(*) FROM orders) AS live, (SELECT COUNT(*) FROM orders_archive) AS archived;
+            ```
+            Output:
+            ```text
+            live | archived
+            -----+---------
+            1    | 2
+            (1 row)
+            ```
+            Use the same WHERE in both statements, or select the ids once into a temp table.

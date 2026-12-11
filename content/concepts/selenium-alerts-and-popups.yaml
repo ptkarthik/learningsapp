@@ -1,0 +1,353 @@
+slug: selenium-alerts-and-popups
+title: Selenium Alerts — Accept, Dismiss, Read and Type into alert, confirm and prompt; Unexpected Alerts
+summary: 'Handle JavaScript alerts, confirms and prompts: wait for them, read their text, accept or dismiss, type into prompts,
+  and control what happens to alerts your test did not expect.'
+baseDifficulty: intermediate
+estMinutes: 30
+technologies:
+- selenium
+- java
+- python
+techVersionNote: Selenium 4.54.0 (Java and Python), JUnit 6.1.3, Surefire 3.6.1, Java 21 (release 17), pytest 9.2.0, Chrome
+  158 headless.
+provenance:
+  authorKind: ai
+  model: claude-opus-5-5
+  promptVersion: deep-selenium-1
+prerequisites:
+- slug: selenium-interactions
+  strength: recommended
+- slug: selenium-practice-widgets-site
+  strength: recommended
+objectives:
+  beginner:
+  - Accept, dismiss and type into JavaScript dialogs.
+  intermediate:
+  - Control unexpected dialogs with unhandledPromptBehavior.
+references:
+- url: https://www.selenium.dev/documentation/webdriver/interactions/alerts/
+  title: JavaScript alerts, prompts and confirmations
+  publisher: Selenium
+  isOfficial: true
+- url: https://www.w3.org/TR/webdriver2/#user-prompts
+  title: 'WebDriver: User prompts'
+  publisher: W3C
+  isOfficial: true
+levels:
+  beginner:
+    what_is:
+      blocks:
+      - type: paragraph
+        text: '`alert()`, `confirm()` and `prompt()` open browser dialogs that block the page. Selenium reaches them through
+          `driver.switchTo().alert()`, which returns an `Alert` with `getText()`, `accept()`, `dismiss()` and `sendKeys()`.'
+    why_exists:
+      blocks:
+      - type: paragraph
+        text: While a dialog is open, no other command works. Delete confirmations, "unsaved changes" warnings and session-expiry
+          alerts are common in business applications, and a test that ignores them fails in confusing ways.
+    simple_explanation:
+      blocks:
+      - type: table
+        headers:
+        - Java
+        - Python
+        - What it does
+        rows:
+        - - '`wait.until(ExpectedConditions.alertIsPresent())`'
+          - '`wait.until(EC.alert_is_present())`'
+          - Wait for the dialog and return it
+        - - '`alert.getText()`'
+          - '`alert.text`'
+          - The message
+        - - '`alert.accept()`'
+          - '`alert.accept()`'
+          - OK
+        - - '`alert.dismiss()`'
+          - '`alert.dismiss()`'
+          - 'Cancel (for alert(): same as OK)'
+        - - '`alert.sendKeys("Asha")`'
+          - '`alert.send_keys("Asha")`'
+          - Type into a prompt (replaces the default)
+      - type: table
+        headers:
+        - unhandledPromptBehavior
+        - What happens to an unexpected dialog
+        rows:
+        - - dismiss and notify (default)
+          - 'Dismissed; the next command throws UnhandledAlertException (Python: UnexpectedAlertPresentException)'
+        - - accept and notify
+          - Accepted; next command throws
+        - - dismiss / accept
+          - Closed silently; the test carries on
+        - - ignore
+          - Left open; commands throw until you handle it
+    practical_implementation:
+      blocks:
+      - type: callout
+        tone: note
+        text: 'Run the practice widgets site first (`node practice-widgets.mjs`, lesson selenium-practice-widgets-site). The
+          tests read its address from the `WIDGETS_URL` environment variable and default to http://localhost:3335. Java: `mvn
+          test -Dtest=ClassName`. Python: `pip install selenium pytest`, then `pytest tests/` from the project folder.'
+      - type: code
+        language: xml
+        caption: pom.xml
+        code: |
+          <?xml version="1.0" encoding="UTF-8"?>
+          <project xmlns="http://maven.apache.org/POM/4.0.0">
+            <modelVersion>4.0.0</modelVersion>
+            <groupId>com.example</groupId>
+            <artifactId>widget-tests</artifactId>
+            <version>1.0-SNAPSHOT</version>
+
+            <properties>
+              <maven.compiler.release>17</maven.compiler.release>
+              <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
+            </properties>
+
+            <dependencies>
+              <dependency>
+                <groupId>org.seleniumhq.selenium</groupId>
+                <artifactId>selenium-java</artifactId>
+                <version>4.54.0</version>
+                <scope>test</scope>
+              </dependency>
+              <dependency>
+                <groupId>org.junit.jupiter</groupId>
+                <artifactId>junit-jupiter</artifactId>
+                <version>6.1.3</version>
+                <scope>test</scope>
+              </dependency>
+            </dependencies>
+
+            <build>
+              <plugins>
+                <plugin>
+                  <groupId>org.apache.maven.plugins</groupId>
+                  <artifactId>maven-surefire-plugin</artifactId>
+                  <version>3.6.1</version>
+                </plugin>
+              </plugins>
+            </build>
+          </project>
+      - type: code
+        language: java
+        caption: src/test/java/com/example/widgets/WidgetsBase.java
+        code: |
+          package com.example.widgets;
+
+          import java.time.Duration;
+          import org.junit.jupiter.api.AfterEach;
+          import org.junit.jupiter.api.BeforeEach;
+          import org.openqa.selenium.WebDriver;
+          import org.openqa.selenium.chrome.ChromeDriver;
+          import org.openqa.selenium.chrome.ChromeOptions;
+          import org.openqa.selenium.support.ui.WebDriverWait;
+
+          /** Starts a headless Chrome for each test and points it at the practice widgets site. */
+          abstract class WidgetsBase {
+
+              static final String BASE_URL = System.getenv().getOrDefault("WIDGETS_URL", "http://localhost:3335");
+              WebDriver driver;
+              WebDriverWait wait;
+
+              ChromeOptions options() {
+                  return new ChromeOptions().addArguments("--headless=new", "--window-size=1280,900");
+              }
+
+              @BeforeEach
+              void startBrowser() {
+                  driver = new ChromeDriver(options());
+                  wait = new WebDriverWait(driver, Duration.ofSeconds(5));
+              }
+
+              @AfterEach
+              void quitBrowser() {
+                  if (driver != null) {
+                      driver.quit();
+                  }
+              }
+
+              void open(String path) {
+                  driver.get(BASE_URL + path);
+              }
+          }
+      - type: code
+        language: python
+        caption: tests/conftest.py
+        code: |
+          import os
+
+          import pytest
+          from selenium import webdriver
+          from selenium.webdriver.support.ui import WebDriverWait
+
+          BASE_URL = os.environ.get("WIDGETS_URL", "http://localhost:3335")
+
+
+          @pytest.fixture
+          def driver():
+              options = webdriver.ChromeOptions()
+              options.add_argument("--headless=new")
+              options.add_argument("--window-size=1280,900")
+              driver = webdriver.Chrome(options=options)
+              yield driver
+              driver.quit()
+
+
+          @pytest.fixture
+          def wait(driver):
+              return WebDriverWait(driver, 5)
+
+
+          @pytest.fixture
+          def open_page(driver):
+              return lambda path: driver.get(BASE_URL + path)
+      - type: code
+        language: java
+        caption: src/test/java/com/example/widgets/AlertsTest.java
+        code: |
+          package com.example.widgets;
+
+          import static org.junit.jupiter.api.Assertions.assertEquals;
+          import static org.junit.jupiter.api.Assertions.assertThrows;
+          import static org.junit.jupiter.api.Assertions.assertTrue;
+
+          import org.junit.jupiter.api.Test;
+          import org.openqa.selenium.Alert;
+          import org.openqa.selenium.By;
+          import org.openqa.selenium.NoAlertPresentException;
+          import org.openqa.selenium.UnexpectedAlertBehaviour;
+          import org.openqa.selenium.UnhandledAlertException;
+          import org.openqa.selenium.chrome.ChromeDriver;
+          import org.openqa.selenium.chrome.ChromeOptions;
+          import org.openqa.selenium.support.ui.ExpectedConditions;
+
+          class AlertsTest extends WidgetsBase {
+
+              @Test
+              void alertConfirmAndPrompt() {
+                  open("/alerts");
+                  driver.findElement(By.id("alert-button")).click();
+                  Alert alert = wait.until(ExpectedConditions.alertIsPresent());
+                  assertEquals("Profile saved", alert.getText());
+                  alert.accept();
+                  assertEquals("alert closed", driver.findElement(By.id("result")).getText());
+
+                  driver.findElement(By.id("confirm-button")).click();
+                  wait.until(ExpectedConditions.alertIsPresent()).dismiss();    // Cancel
+                  assertEquals("cancelled", driver.findElement(By.id("result")).getText());
+
+                  driver.findElement(By.id("prompt-button")).click();
+                  Alert prompt = wait.until(ExpectedConditions.alertIsPresent());
+                  prompt.sendKeys("Asha");                                      // replaces the default text "guest"
+                  prompt.accept();
+                  assertEquals("Hello, Asha", driver.findElement(By.id("result")).getText());
+
+                  driver.findElement(By.id("prompt-button")).click();
+                  wait.until(ExpectedConditions.alertIsPresent()).dismiss();
+                  assertEquals("prompt cancelled", driver.findElement(By.id("result")).getText());
+              }
+
+              @Test
+              void waitForAnAlertThatAppearsLater() {
+                  open("/alerts");
+                  driver.findElement(By.id("delayed-alert-button")).click();
+                  assertThrows(NoAlertPresentException.class, () -> driver.switchTo().alert()); // not there yet
+
+                  Alert alert = wait.until(ExpectedConditions.alertIsPresent());
+                  assertEquals("Session about to expire", alert.getText());
+                  alert.accept();
+              }
+
+              @Test
+              void anUnexpectedAlertIsDismissedAndReported() {
+                  open("/alerts");
+                  driver.findElement(By.id("confirm-button")).click();
+
+                  // Default behaviour "dismiss and notify": the alert is closed with Cancel and the next command fails.
+                  UnhandledAlertException error = assertThrows(UnhandledAlertException.class, () -> driver.getTitle());
+                  assertEquals("Delete this order?", error.getAlertText());
+                  assertEquals("cancelled", driver.findElement(By.id("result")).getText());
+              }
+
+              @Test
+              void unhandledPromptBehaviourAcceptCarriesOn() {
+                  driver.quit();
+                  ChromeOptions options = options();
+                  options.setUnhandledPromptBehaviour(UnexpectedAlertBehaviour.ACCEPT);
+                  driver = new ChromeDriver(options);
+                  open("/alerts");
+                  driver.findElement(By.id("confirm-button")).click();
+
+                  assertTrue(driver.getTitle().startsWith("Alerts"));           // the confirm was accepted silently
+                  assertEquals("confirmed", driver.findElement(By.id("result")).getText());
+              }
+          }
+      - type: code
+        language: python
+        caption: tests/test_alerts.py
+        code: |
+          import pytest
+          from selenium.common.exceptions import UnexpectedAlertPresentException
+          from selenium.webdriver.common.by import By
+          from selenium.webdriver.support import expected_conditions as EC
+
+
+          def test_alerts(driver, wait, open_page):
+              open_page("/alerts")
+              driver.find_element(By.ID, "prompt-button").click()
+              prompt = wait.until(EC.alert_is_present())
+              prompt.send_keys("Asha")
+              prompt.accept()
+              assert driver.find_element(By.ID, "result").text == "Hello, Asha"
+
+              driver.find_element(By.ID, "confirm-button").click()
+              with pytest.raises(UnexpectedAlertPresentException):
+                  driver.title  # default: dismiss and notify
+              assert driver.find_element(By.ID, "result").text == "cancelled"
+      - type: callout
+        tone: tip
+        text: 'When a tester uses this: Always wait with alertIsPresent() instead of switching immediately. Assert the alert
+          text — it is part of the requirement ("Delete this order?"). Keep the default unhandled behaviour in tests, so a
+          surprise dialog fails loudly; switch to ACCEPT only for exploratory or smoke runs where any dialog is acceptable.'
+    common_mistakes:
+      blocks:
+      - type: list
+        items:
+        - '**Switching to the alert straight after the click** → `NoAlertPresentException` when it opens a moment later.'
+        - '**Leaving an alert open** → `UnhandledAlertException` on the next command.'
+        - '**Treating a styled modal dialog as an alert.** HTML modals are normal elements; use locators.'
+        - '**Treating a popup window as an alert.** window.open creates a window; see selenium-windows-and-tabs.'
+        - '**Expecting sendKeys on a prompt to append.** It replaces the default text ("guest" on /alerts).'
+    exercises_beginner:
+      blocks:
+      - type: exercise
+        prompt: Click the confirm on /alerts, accept it and assert the result.
+        solution: Wait with alertIsPresent(), call accept(), then `#result` shows `confirmed`.
+    topic_assessment:
+      blocks:
+      - type: qa
+        items:
+        - q: What does the default unhandled prompt behaviour do with a confirm?
+          a: Dismisses it (Cancel) and makes the next command throw UnhandledAlertException with the alert text.
+  intermediate:
+    internals:
+      blocks:
+      - type: paragraph
+        text: Dialogs are handled by WebDriver's user prompt handler. The capability `unhandledPromptBehavior` (Java `setUnhandledPromptBehaviour`,
+          Python `options.unhandled_prompt_behavior`) decides what happens when a command meets an open dialog. The exception
+          carries the dialog text, which is useful in reports. Browser-level dialogs such as "Leave site?" (beforeunload)
+          and HTTP authentication are not JavaScript alerts and are handled differently.
+    scenarios:
+      blocks:
+      - type: paragraph
+        text: 'A test randomly failed with UnhandledAlertException: "Session about to expire". The test environment used a
+          5-minute session, and long tests hit it. The fix was a longer session for the test environment and a dedicated test
+          that waits for the delayed alert and checks its text.'
+    exercises_intermediate:
+      blocks:
+      - type: exercise
+        prompt: Start a ChromeDriver with unhandled prompt behaviour DISMISS, click the confirm and check the result without
+          handling the alert.
+        solution: '`options.setUnhandledPromptBehaviour(UnexpectedAlertBehaviour.DISMISS)`, click `#confirm-button`, call
+          `driver.getTitle()` (no exception), then assert `#result` is `cancelled`.'

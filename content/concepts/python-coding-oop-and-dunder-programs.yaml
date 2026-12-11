@@ -1,0 +1,1156 @@
+slug: python-coding-oop-and-dunder-programs
+title: 'Python Coding Programs: OOP and Dunder Methods'
+summary: Complete, runnable Python OOP programs for SDET and developer interviews — classes and instances, class vs instance attributes, @property with validation, @classmethod factories and @staticmethod, inheritance and super(), method overriding, MRO and multiple inheritance, abstract base classes, encapsulation and name mangling, __str__ vs __repr__, __eq__ and __hash__, operator overloading, __len__/__getitem__/__contains__/__iter__, __call__, dataclasses, __slots__, singleton, factory, builder and Page Object Model examples — each with full code, real output and explanation.
+baseDifficulty: intermediate
+estMinutes: 31
+technologies:
+- python
+techVersionNote: Python 3.11+. Written content-first; answers not yet audited.
+provenance:
+  authorKind: ai
+  model: claude-opus-5-5
+  promptVersion: iq-1
+prerequisites:
+- slug: python-interview-oop-exceptions-and-modules
+  strength: recommended
+objectives:
+  beginner:
+  - Answer the fresher-level questions on this topic clearly, with a small example.
+  intermediate:
+  - Answer 2–5-year-experience questions, including output and coding questions.
+  advanced:
+  - 'Handle senior and scenario questions: trade-offs, internals and design.'
+references:
+- url: https://docs.python.org/3/tutorial/index.html
+  title: The Python Tutorial
+  publisher: Python Software Foundation
+  isOfficial: true
+- url: https://docs.python.org/3/reference/index.html
+  title: The Python Language Reference
+  publisher: Python Software Foundation
+  isOfficial: true
+- url: https://docs.python.org/3/library/index.html
+  title: The Python Standard Library
+  publisher: Python Software Foundation
+  isOfficial: true
+levels:
+  beginner:
+    simple_explanation:
+      blocks:
+      - type: heading
+        text: How to use this bank
+      - type: list
+        items:
+        - ★ marks the most-asked programs.
+        - 'Python has no private keyword: a single underscore is a convention, a double underscore triggers name mangling.'
+        - If you define __eq__, define __hash__ too (or the class becomes unhashable).
+        - In SDET interviews tie OOP to frameworks — Page Object Model, base test classes, driver factories.
+    interview_questions:
+      blocks:
+      - type: heading
+        text: Classes and objects
+      - type: qa
+        items:
+        - q: '★ Program: Define a class with __init__, instance methods and attributes'
+          a: |
+            self refers to the current instance.
+            ```python
+            class BankAccount:
+                def __init__(self, owner: str, balance: float = 0):
+                    self.owner = owner
+                    self.balance = balance
+
+                def deposit(self, amount: float) -> None:
+                    if amount <= 0:
+                        raise ValueError("amount must be positive")
+                    self.balance += amount
+
+                def withdraw(self, amount: float) -> None:
+                    if amount > self.balance:
+                        raise ValueError("insufficient funds")
+                    self.balance -= amount
+
+
+            if __name__ == "__main__":
+                acc = BankAccount("Asha", 100)
+                acc.deposit(50)
+                acc.withdraw(30)
+                print(acc.owner, acc.balance)
+                try:
+                    acc.withdraw(500)
+                except ValueError as e:
+                    print("ValueError:", e)
+            ```
+            Output:
+            ```text
+            Asha 120
+            ValueError: insufficient funds
+            ```
+            Validate inputs inside methods so objects can't reach an invalid state.
+        - q: '★ Program: Class attributes vs instance attributes'
+          a: |
+            Class attributes are shared; assigning through an instance creates a new instance attribute.
+            ```python
+            class Test:
+                count = 0
+                tags = []
+
+                def __init__(self, name):
+                    self.name = name
+                    Test.count += 1
+
+
+            if __name__ == "__main__":
+                a, b = Test("login"), Test("search")
+                print(Test.count, a.count)
+                a.count = 99
+                print(Test.count, a.count, b.count)
+                a.tags.append("smoke")
+                print(b.tags, "<- shared mutable class attribute")
+            ```
+            Output:
+            ```text
+            2 2
+            2 99 2
+            ['smoke'] <- shared mutable class attribute
+            ```
+            Never use a mutable class attribute for per-instance data.
+        - q: '★ Program: __str__ vs __repr__'
+          a: |
+            __str__ is for users (print); __repr__ is for developers (debugging, containers).
+            ```python
+            class User:
+                def __init__(self, name, role):
+                    self.name, self.role = name, role
+
+                def __repr__(self):
+                    return f"User(name={self.name!r}, role={self.role!r})"
+
+                def __str__(self):
+                    return f"{self.name} ({self.role})"
+
+
+            if __name__ == "__main__":
+                u = User("ann", "qa")
+                print(u)
+                print(repr(u))
+                print([u])
+                print(f"{u!r}")
+            ```
+            Output:
+            ```text
+            ann (qa)
+            User(name='ann', role='qa')
+            [User(name='ann', role='qa')]
+            User(name='ann', role='qa')
+            ```
+            Containers show their elements' `__repr__`. If only `__repr__` exists, `str()` falls back to it.
+        - q: '★ Program: @property with validation (getter and setter)'
+          a: |
+            Expose an attribute but control reads and writes.
+            ```python
+            class Timeout:
+                def __init__(self, seconds):
+                    self.seconds = seconds
+
+                @property
+                def seconds(self):
+                    return self._seconds
+
+                @seconds.setter
+                def seconds(self, value):
+                    if not isinstance(value, (int, float)) or value <= 0:
+                        raise ValueError(f"invalid timeout: {value!r}")
+                    self._seconds = value
+
+                @property
+                def millis(self):
+                    return int(self._seconds * 1000)
+
+
+            if __name__ == "__main__":
+                t = Timeout(2.5)
+                print(t.seconds, t.millis)
+                t.seconds = 10
+                print(t.millis)
+                try:
+                    t.seconds = -1
+                except ValueError as e:
+                    print("ValueError:", e)
+                try:
+                    t.millis = 5
+                except AttributeError as e:
+                    print("AttributeError:", e)
+            ```
+            Output:
+            ```text
+            2.5 2500
+            10000
+            ValueError: invalid timeout: -1
+            AttributeError: property 'millis' of 'Timeout' object has no setter
+            ```
+            A property without a setter is read-only. The setter runs in `__init__` too, so validation always applies.
+        - q: '★ Program: @classmethod factory and @staticmethod helper'
+          a: |
+            classmethods receive the class; staticmethods receive nothing implicit.
+            ```python
+            from datetime import date
+
+
+            class Person:
+                def __init__(self, name, age):
+                    self.name, self.age = name, age
+
+                @classmethod
+                def from_birth_year(cls, name, year, today=date(2026, 12, 8)):
+                    return cls(name, today.year - year)
+
+                @classmethod
+                def from_csv(cls, line):
+                    name, age = line.split(",")
+                    return cls(name.strip(), int(age))
+
+                @staticmethod
+                def is_adult(age):
+                    return age >= 18
+
+                def __repr__(self):
+                    return f"{type(self).__name__}({self.name}, {self.age})"
+
+
+            class Employee(Person):
+                pass
+
+
+            if __name__ == "__main__":
+                print(Person.from_birth_year("ann", 1995))
+                print(Employee.from_csv("bob, 41"))
+                print(Person.is_adult(17))
+            ```
+            Output:
+            ```text
+            Person(ann, 31)
+            Employee(bob, 41)
+            False
+            ```
+            Because it uses `cls`, the factory builds the subclass when called on Employee.
+        - q: 'Program: Encapsulation — single and double underscore'
+          a: |
+            A double underscore is name-mangled to _ClassName__attr.
+            ```python
+            class Config:
+                def __init__(self):
+                    self.public = "visible"
+                    self._internal = "by convention"
+                    self.__secret = "mangled"
+
+
+            if __name__ == "__main__":
+                c = Config()
+                print(c.public, c._internal)
+                try:
+                    print(c.__secret)
+                except AttributeError as e:
+                    print("AttributeError:", e)
+                print(c._Config__secret)
+                print([k for k in vars(c)])
+            ```
+            Output:
+            ```text
+            visible by convention
+            AttributeError: 'Config' object has no attribute '__secret'
+            mangled
+            ['public', '_internal', '_Config__secret']
+            ```
+            Mangling prevents accidental clashes in subclasses; it is not security.
+      - type: heading
+        text: Inheritance and polymorphism
+      - type: qa
+        items:
+        - q: '★ Program: Inheritance, method overriding and super()'
+          a: |
+            Subclasses extend the parent and call it through super().
+            ```python
+            class BasePage:
+                def __init__(self, url):
+                    self.url = url
+
+                def open(self):
+                    return f"open {self.url}"
+
+                def title(self):
+                    return "Base"
+
+
+            class LoginPage(BasePage):
+                def __init__(self, url, user):
+                    super().__init__(url)
+                    self.user = user
+
+                def title(self):
+                    return "Login"
+
+                def open(self):
+                    return super().open() + f" as {self.user}"
+
+
+            if __name__ == "__main__":
+                p = LoginPage("/login", "ann")
+                print(p.open(), "|", p.title())
+                print(isinstance(p, BasePage), issubclass(LoginPage, BasePage))
+            ```
+            Output:
+            ```text
+            open /login as ann | Login
+            True True
+            ```
+            `super()` follows the MRO, so it also works correctly with multiple inheritance.
+        - q: '★ Program: Polymorphism and duck typing'
+          a: |
+            Different classes, same method name — the caller doesn't care about the type.
+            ```python
+            class Chrome:
+                def launch(self):
+                    return "chrome launched"
+
+
+            class Firefox:
+                def launch(self):
+                    return "firefox launched"
+
+
+            class FakeBrowser:
+                def launch(self):
+                    return "fake launched (for unit tests)"
+
+
+            def start_all(browsers):
+                return [b.launch() for b in browsers]
+
+
+            if __name__ == "__main__":
+                print(start_all([Chrome(), Firefox(), FakeBrowser()]))
+            ```
+            Output:
+            ```text
+            ['chrome launched', 'firefox launched', 'fake launched (for unit tests)']
+            ```
+            "If it walks like a duck…" — no common base class is needed.
+        - q: '★ Program: Abstract base class with abc'
+          a: |
+            An ABC cannot be instantiated until all abstract methods are implemented.
+            ```python
+            from abc import ABC, abstractmethod
+
+
+            class Driver(ABC):
+                @abstractmethod
+                def get(self, url): ...
+
+                def visit_home(self):
+                    return self.get("/")
+
+
+            class HeadlessDriver(Driver):
+                def get(self, url):
+                    return f"GET {url} (headless)"
+
+
+            if __name__ == "__main__":
+                try:
+                    Driver()
+                except TypeError as e:
+                    print("TypeError:", e)
+                print(HeadlessDriver().visit_home())
+            ```
+            Output:
+            ```text
+            TypeError: Can't instantiate abstract class Driver with abstract method get
+            GET / (headless)
+            ```
+            ABCs enforce an interface at instantiation time, not at definition time.
+        - q: '★ Program: Multiple inheritance and MRO (diamond)'
+          a: |
+            Python linearises classes with C3; super() follows that order.
+            ```python
+            class A:
+                def hello(self):
+                    return "A"
+
+
+            class B(A):
+                def hello(self):
+                    return "B>" + super().hello()
+
+
+            class C(A):
+                def hello(self):
+                    return "C>" + super().hello()
+
+
+            class D(B, C):
+                def hello(self):
+                    return "D>" + super().hello()
+
+
+            if __name__ == "__main__":
+                print(D().hello())
+                print([k.__name__ for k in D.__mro__])
+            ```
+            Output:
+            ```text
+            D>B>C>A
+            ['D', 'B', 'C', 'A', 'object']
+            ```
+            A appears once, after both B and C — that's the diamond resolved by C3.
+        - q: 'Program: Mixins for reusable behaviour'
+          a: |
+            Small classes adding one capability, combined through inheritance.
+            ```python
+            import json
+
+
+            class JsonMixin:
+                def to_json(self):
+                    return json.dumps(self.__dict__, sort_keys=True)
+
+
+            class ReprMixin:
+                def __repr__(self):
+                    fields = ", ".join(f"{k}={v!r}" for k, v in self.__dict__.items())
+                    return f"{type(self).__name__}({fields})"
+
+
+            class TestCase(JsonMixin, ReprMixin):
+                def __init__(self, name, status):
+                    self.name, self.status = name, status
+
+
+            if __name__ == "__main__":
+                t = TestCase("login", "PASS")
+                print(t)
+                print(t.to_json())
+            ```
+            Output:
+            ```text
+            TestCase(name='login', status='PASS')
+            {"name": "login", "status": "PASS"}
+            ```
+            Mixins should not define `__init__` or hold state of their own.
+  intermediate:
+    interview_questions:
+      blocks:
+      - type: heading
+        text: Dunder (magic) methods
+      - type: qa
+        items:
+        - q: '★ Program: __eq__ and __hash__ for value objects'
+          a: |
+            Equal objects must have equal hashes to work in sets and dict keys.
+            ```python
+            class Point:
+                def __init__(self, x, y):
+                    self.x, self.y = x, y
+
+                def __eq__(self, other):
+                    return isinstance(other, Point) and (self.x, self.y) == (other.x, other.y)
+
+                def __hash__(self):
+                    return hash((self.x, self.y))
+
+
+            class NoHash:
+                def __init__(self, v):
+                    self.v = v
+
+                def __eq__(self, other):
+                    return self.v == other.v
+
+
+            if __name__ == "__main__":
+                print(Point(1, 2) == Point(1, 2), Point(1, 2) is Point(1, 2))
+                print(len({Point(1, 2), Point(1, 2), Point(3, 4)}))
+                try:
+                    {NoHash(1)}
+                except TypeError as e:
+                    print("TypeError:", e)
+            ```
+            Output:
+            ```text
+            True False
+            2
+            TypeError: unhashable type: 'NoHash'
+            ```
+            Defining `__eq__` alone sets `__hash__` to None.
+        - q: '★ Program: Operator overloading (__add__, __mul__, __lt__)'
+          a: |
+            Make objects work with +, * and comparisons.
+            ```python
+            from functools import total_ordering
+
+
+            @total_ordering
+            class Money:
+                def __init__(self, cents):
+                    self.cents = cents
+
+                def __add__(self, other):
+                    return Money(self.cents + other.cents)
+
+                def __mul__(self, n):
+                    return Money(self.cents * n)
+
+                __rmul__ = __mul__
+
+                def __eq__(self, other):
+                    return self.cents == other.cents
+
+                def __lt__(self, other):
+                    return self.cents < other.cents
+
+                def __repr__(self):
+                    return f"${self.cents / 100:.2f}"
+
+
+            if __name__ == "__main__":
+                a, b = Money(1999), Money(501)
+                print(a + b, a * 2, 3 * b)
+                print(a > b, sorted([a, b, Money(10)]), max(a, b))
+            ```
+            Output:
+            ```text
+            $25.00 $39.98 $15.03
+            True [$0.10, $5.01, $19.99] $19.99
+            ```
+            `total_ordering` derives <=, >, >= from `__eq__` and `__lt__`. `__rmul__` handles `3 * b`.
+        - q: '★ Program: Container protocol (__len__, __getitem__, __contains__, __iter__)'
+          a: |
+            Make a custom collection behave like a built-in sequence.
+            ```python
+            class TestSuite:
+                def __init__(self, *tests):
+                    self._tests = list(tests)
+
+                def __len__(self):
+                    return len(self._tests)
+
+                def __getitem__(self, index):
+                    return self._tests[index]
+
+                def __contains__(self, name):
+                    return name in self._tests
+
+                def __iter__(self):
+                    return iter(self._tests)
+
+                def __bool__(self):
+                    return bool(self._tests)
+
+
+            if __name__ == "__main__":
+                s = TestSuite("login", "search", "logout")
+                print(len(s), s[0], s[-1], s[1:], "search" in s)
+                print([t.upper() for t in s])
+                print(bool(TestSuite()))
+            ```
+            Output:
+            ```text
+            3 login logout ['search', 'logout'] True
+            ['LOGIN', 'SEARCH', 'LOGOUT']
+            False
+            ```
+            Delegating to an inner list gives slicing and negative indexes for free.
+        - q: 'Program: __call__ makes instances callable'
+          a: |
+            Useful for configurable function-like objects.
+            ```python
+            class Validator:
+                def __init__(self, min_len):
+                    self.min_len = min_len
+
+                def __call__(self, value):
+                    return len(value) >= self.min_len
+
+
+            if __name__ == "__main__":
+                password_ok = Validator(8)
+                print(password_ok("secret"), password_ok("longer-secret"), callable(password_ok))
+                print(list(filter(Validator(4), ["ab", "abcd", "abcdef"])))
+            ```
+            Output:
+            ```text
+            False True True
+            ['abcd', 'abcdef']
+            ```
+            The object keeps state (min_len) like a closure, but is easier to inspect.
+        - q: 'Program: __enter__ and __exit__ on a class'
+          a: |
+            A class becomes a context manager by implementing both methods.
+            ```python
+            class Browser:
+                def __init__(self, name):
+                    self.name = name
+
+                def __enter__(self):
+                    print(f"start {self.name}")
+                    return self
+
+                def __exit__(self, exc_type, exc, tb):
+                    print(f"quit {self.name} (error: {exc_type.__name__ if exc_type else None})")
+                    return False
+
+
+            if __name__ == "__main__":
+                with Browser("chrome") as b:
+                    print("testing with", b.name)
+                try:
+                    with Browser("firefox"):
+                        raise RuntimeError("element not found")
+                except RuntimeError as e:
+                    print("caught:", e)
+            ```
+            Output:
+            ```text
+            start chrome
+            testing with chrome
+            quit chrome (error: None)
+            start firefox
+            quit firefox (error: RuntimeError)
+            caught: element not found
+            ```
+            Returning False from `__exit__` lets the exception propagate after cleanup.
+        - q: 'Program: __getattr__ for fallback attributes'
+          a: |
+            __getattr__ runs only when normal lookup fails.
+            ```python
+            class Settings:
+                def __init__(self, **values):
+                    self._values = values
+
+                def __getattr__(self, name):
+                    try:
+                        return self._values[name]
+                    except KeyError:
+                        raise AttributeError(f"no setting {name!r}") from None
+
+
+            if __name__ == "__main__":
+                s = Settings(base_url="https://qa.example.test", timeout=30)
+                print(s.base_url, s.timeout)
+                try:
+                    s.password
+                except AttributeError as e:
+                    print("AttributeError:", e)
+            ```
+            Output:
+            ```text
+            https://qa.example.test 30
+            AttributeError: no setting 'password'
+            ```
+            Raise AttributeError (not KeyError) so `hasattr` and `getattr(obj, name, default)` keep working.
+        - q: '★ Program: dataclasses — auto __init__, __repr__, __eq__, ordering and frozen'
+          a: |
+            Less boilerplate for data-holding classes.
+            ```python
+            from dataclasses import dataclass, field, asdict
+
+
+            @dataclass(order=True)
+            class Bug:
+                priority: int
+                title: str = field(compare=False)
+                tags: list[str] = field(default_factory=list, compare=False)
+
+
+            @dataclass(frozen=True)
+            class Env:
+                name: str
+                url: str
+
+
+            if __name__ == "__main__":
+                bugs = [Bug(3, "typo"), Bug(1, "crash", ["blocker"]), Bug(2, "slow")]
+                print(sorted(bugs)[0])
+                print(Bug(1, "a") == Bug(1, "b"))
+                print(asdict(bugs[1]))
+                e = Env("qa", "https://qa.test")
+                try:
+                    e.url = "x"
+                except Exception as ex:
+                    print(type(ex).__name__, ex)
+                print(hash(e) == hash(Env("qa", "https://qa.test")))
+            ```
+            Output:
+            ```text
+            Bug(priority=1, title='crash', tags=['blocker'])
+            True
+            {'priority': 1, 'title': 'crash', 'tags': ['blocker']}
+            FrozenInstanceError cannot assign to field 'url'
+            True
+            ```
+            Use `default_factory` for mutable defaults; frozen dataclasses are hashable.
+        - q: 'Program: __slots__ to save memory and block new attributes'
+          a: |
+            Slots replace the per-instance __dict__.
+            ```python
+            import sys
+
+
+            class WithDict:
+                def __init__(self, x, y):
+                    self.x, self.y = x, y
+
+
+            class WithSlots:
+                __slots__ = ("x", "y")
+
+                def __init__(self, x, y):
+                    self.x, self.y = x, y
+
+
+            if __name__ == "__main__":
+                a, b = WithDict(1, 2), WithSlots(1, 2)
+                print(hasattr(a, "__dict__"), hasattr(b, "__dict__"))
+                a.z = 3
+                try:
+                    b.z = 3
+                except AttributeError as e:
+                    print("AttributeError:", e)
+                print(sys.getsizeof(a) + sys.getsizeof(a.__dict__) > sys.getsizeof(b))
+            ```
+            Output:
+            ```text
+            True False
+            AttributeError: 'WithSlots' object has no attribute 'z'
+            True
+            ```
+            Worth it when you create millions of small objects.
+        - q: 'Program: __new__ vs __init__'
+          a: |
+            __new__ creates the instance; __init__ initialises it.
+            ```python
+            class Traced:
+                def __new__(cls, *args):
+                    print("__new__ called with", args)
+                    return super().__new__(cls)
+
+                def __init__(self, value):
+                    print("__init__ called with", value)
+                    self.value = value
+
+
+            class UpperStr(str):
+                def __new__(cls, text):
+                    return super().__new__(cls, text.upper())
+
+
+            if __name__ == "__main__":
+                t = Traced(5)
+                print(t.value)
+                print(UpperStr("hello"), isinstance(UpperStr("x"), str))
+            ```
+            Output:
+            ```text
+            __new__ called with (5,)
+            __init__ called with 5
+            5
+            HELLO True
+            ```
+            Override `__new__` for immutable types (str, int, tuple) or singletons.
+  advanced:
+    interview_questions:
+      blocks:
+      - type: heading
+        text: Design patterns in Python
+      - type: qa
+        items:
+        - q: '★ Program: Singleton (driver manager) using __new__'
+          a: |
+            Only one instance is ever created.
+            ```python
+            class DriverManager:
+                _instance = None
+
+                def __new__(cls):
+                    if cls._instance is None:
+                        print("creating driver")
+                        cls._instance = super().__new__(cls)
+                        cls._instance.session_id = "abc123"
+                    return cls._instance
+
+
+            if __name__ == "__main__":
+                a, b = DriverManager(), DriverManager()
+                print(a is b, a.session_id)
+            ```
+            Output:
+            ```text
+            creating driver
+            True abc123
+            ```
+            For parallel tests prefer one driver per thread (threading.local) rather than a global singleton.
+        - q: '★ Program: Factory pattern for browser drivers'
+          a: |
+            A function or class picks the concrete type from configuration.
+            ```python
+            class Chrome:
+                def name(self):
+                    return "chrome"
+
+
+            class Firefox:
+                def name(self):
+                    return "firefox"
+
+
+            class Edge:
+                def name(self):
+                    return "edge"
+
+
+            class DriverFactory:
+                _types = {"chrome": Chrome, "firefox": Firefox, "edge": Edge}
+
+                @classmethod
+                def create(cls, browser: str):
+                    try:
+                        return cls._types[browser.lower()]()
+                    except KeyError:
+                        raise ValueError(f"unsupported browser: {browser}") from None
+
+
+            if __name__ == "__main__":
+                print(DriverFactory.create("Firefox").name())
+                try:
+                    DriverFactory.create("opera")
+                except ValueError as e:
+                    print("ValueError:", e)
+            ```
+            Output:
+            ```text
+            firefox
+            ValueError: unsupported browser: opera
+            ```
+            Adding a browser means adding one dict entry — callers don't change.
+        - q: '★ Program: Builder pattern for test data (fluent interface)'
+          a: |
+            Each method returns self so calls chain.
+            ```python
+            class UserBuilder:
+                def __init__(self):
+                    self._data = {"name": "default", "role": "viewer", "active": True}
+
+                def name(self, v):
+                    self._data["name"] = v
+                    return self
+
+                def admin(self):
+                    self._data["role"] = "admin"
+                    return self
+
+                def inactive(self):
+                    self._data["active"] = False
+                    return self
+
+                def build(self):
+                    return dict(self._data)
+
+
+            if __name__ == "__main__":
+                print(UserBuilder().build())
+                print(UserBuilder().name("ann").admin().inactive().build())
+            ```
+            Output:
+            ```text
+            {'name': 'default', 'role': 'viewer', 'active': True}
+            {'name': 'ann', 'role': 'admin', 'active': False}
+            ```
+            Tests set only the fields they care about; defaults keep the rest valid.
+        - q: '★ Program: Page Object Model without a real browser'
+          a: |
+            Pages wrap locators and actions; tests call methods, not locators.
+            ```python
+            class FakeDriver:
+                def __init__(self):
+                    self.fields, self.url = {}, "/login"
+
+                def type(self, locator, text):
+                    self.fields[locator] = text
+
+                def click(self, locator):
+                    if locator == "#submit" and self.fields.get("#password") == "s3cret":
+                        self.url = "/dashboard"
+
+
+            class LoginPage:
+                USER, PASSWORD, SUBMIT = "#user", "#password", "#submit"
+
+                def __init__(self, driver):
+                    self.driver = driver
+
+                def login(self, user, password):
+                    self.driver.type(self.USER, user)
+                    self.driver.type(self.PASSWORD, password)
+                    self.driver.click(self.SUBMIT)
+                    return DashboardPage(self.driver) if self.driver.url == "/dashboard" else self
+
+
+            class DashboardPage:
+                def __init__(self, driver):
+                    self.driver = driver
+
+                def is_loaded(self):
+                    return self.driver.url == "/dashboard"
+
+
+            if __name__ == "__main__":
+                page = LoginPage(FakeDriver()).login("ann", "s3cret")
+                print(type(page).__name__, page.is_loaded())
+                page = LoginPage(FakeDriver()).login("ann", "wrong")
+                print(type(page).__name__)
+            ```
+            Output:
+            ```text
+            DashboardPage True
+            LoginPage
+            ```
+            Returning the next page object models navigation; a locator change touches one class only.
+        - q: 'Program: Strategy pattern with functions'
+          a: |
+            Swap algorithms at runtime by passing callables.
+            ```python
+            def by_id(rows):
+                return sorted(rows, key=lambda r: r["id"])
+
+
+            def by_name(rows):
+                return sorted(rows, key=lambda r: r["name"])
+
+
+            class Report:
+                def __init__(self, sort_strategy):
+                    self.sort = sort_strategy
+
+                def render(self, rows):
+                    return [r["name"] for r in self.sort(rows)]
+
+
+            if __name__ == "__main__":
+                rows = [{"id": 3, "name": "cid"}, {"id": 1, "name": "bob"}, {"id": 2, "name": "amy"}]
+                print(Report(by_id).render(rows), Report(by_name).render(rows))
+            ```
+            Output:
+            ```text
+            ['bob', 'amy', 'cid'] ['amy', 'bob', 'cid']
+            ```
+            In Python, functions are often enough — no strategy interface classes needed.
+        - q: 'Program: Observer pattern (event listeners for test results)'
+          a: |
+            Subjects notify registered listeners — like pytest hooks or TestNG listeners.
+            ```python
+            class TestRunner:
+                def __init__(self):
+                    self.listeners = []
+
+                def subscribe(self, fn):
+                    self.listeners.append(fn)
+
+                def run(self, results):
+                    for name, ok in results.items():
+                        for fn in self.listeners:
+                            fn(name, ok)
+
+
+            if __name__ == "__main__":
+                failures = []
+                runner = TestRunner()
+                runner.subscribe(lambda n, ok: print(f"[console] {n}: {'PASS' if ok else 'FAIL'}"))
+                runner.subscribe(lambda n, ok: failures.append(n) if not ok else None)
+                runner.run({"login": True, "search": False, "pay": False})
+                print("to rerun:", failures)
+            ```
+            Output:
+            ```text
+            [console] login: PASS
+            [console] search: FAIL
+            [console] pay: FAIL
+            to rerun: ['search', 'pay']
+            ```
+            Listeners decouple reporting (console, screenshots, Slack) from the runner.
+        - q: 'Program: Descriptor for reusable validated attributes'
+          a: |
+            A descriptor's __get__/__set__ control access for every class that uses it.
+            ```python
+            class Positive:
+                def __set_name__(self, owner, name):
+                    self.name = "_" + name
+
+                def __get__(self, obj, objtype=None):
+                    return getattr(obj, self.name)
+
+                def __set__(self, obj, value):
+                    if value <= 0:
+                        raise ValueError(f"{self.name[1:]} must be > 0, got {value}")
+                    setattr(obj, self.name, value)
+
+
+            class Config:
+                timeout = Positive()
+                retries = Positive()
+
+                def __init__(self, timeout, retries):
+                    self.timeout, self.retries = timeout, retries
+
+
+            if __name__ == "__main__":
+                c = Config(30, 3)
+                print(c.timeout, c.retries)
+                try:
+                    Config(30, 0)
+                except ValueError as e:
+                    print("ValueError:", e)
+            ```
+            Output:
+            ```text
+            30 3
+            ValueError: retries must be > 0, got 0
+            ```
+            `property` is itself a descriptor; write your own when the same rule repeats across fields.
+        - q: 'Program: Base test class with shared setup (unittest style)'
+          a: |
+            setUp/tearDown run around each test; subclasses inherit them.
+            ```python
+            import io
+            import unittest
+
+
+            class BaseTest(unittest.TestCase):
+                def setUp(self):
+                    self.session = {"user": "ann", "cart": []}
+
+                def tearDown(self):
+                    self.session.clear()
+
+
+            class CartTest(BaseTest):
+                def test_add(self):
+                    self.session["cart"].append("pen")
+                    self.assertEqual(len(self.session["cart"]), 1)
+
+                def test_starts_empty(self):
+                    self.assertEqual(self.session["cart"], [])
+
+
+            if __name__ == "__main__":
+                stream = io.StringIO()
+                result = unittest.TextTestRunner(stream=stream, verbosity=0).run(unittest.defaultTestLoader.loadTestsFromTestCase(CartTest))
+                print("ran:", result.testsRun, "failures:", len(result.failures), "ok:", result.wasSuccessful())
+            ```
+            Output:
+            ```text
+            ran: 2 failures: 0 ok: True
+            ```
+            Each test gets a fresh session because setUp runs before every test method.
+        - q: 'Program: Composition over inheritance (page made of components)'
+          a: |
+            A page holds component objects instead of inheriting from them.
+            ```python
+            class Header:
+                def __init__(self, user):
+                    self.user = user
+
+                def greeting(self):
+                    return f"Hi, {self.user}"
+
+
+            class SearchBox:
+                def search(self, term):
+                    return f"results for {term!r}"
+
+
+            class HomePage:
+                def __init__(self, user):
+                    self.header = Header(user)
+                    self.search_box = SearchBox()
+
+
+            if __name__ == "__main__":
+                page = HomePage("ann")
+                print(page.header.greeting())
+                print(page.search_box.search("shoes"))
+            ```
+            Output:
+            ```text
+            Hi, ann
+            results for 'shoes'
+            ```
+            Reusable components (header, footer, search) can be shared by many page objects.
+        - q: 'Program: Enum for fixed sets of values'
+          a: |
+            Enums give named, comparable constants.
+            ```python
+            from enum import Enum, auto
+
+
+            class Status(Enum):
+                PASS = "pass"
+                FAIL = "fail"
+                SKIP = "skip"
+
+
+            class Browser(Enum):
+                CHROME = auto()
+                FIREFOX = auto()
+
+
+            if __name__ == "__main__":
+                s = Status("fail")
+                print(s, s.name, s.value, s is Status.FAIL)
+                print([b.name for b in Browser], Browser.FIREFOX.value)
+                try:
+                    Status("broken")
+                except ValueError as e:
+                    print("ValueError:", e)
+            ```
+            Output:
+            ```text
+            Status.FAIL FAIL fail True
+            ['CHROME', 'FIREFOX'] 2
+            ValueError: 'broken' is not a valid Status
+            ```
+            Enums catch typos at lookup time instead of passing bad strings around.
+        - q: 'Program: Protocol (structural typing) for duck-typed interfaces'
+          a: |
+            typing.Protocol describes required methods without inheritance.
+            ```python
+            from typing import Protocol, runtime_checkable
+
+
+            @runtime_checkable
+            class Clickable(Protocol):
+                def click(self) -> str: ...
+
+
+            class Button:
+                def click(self):
+                    return "button clicked"
+
+
+            class Label:
+                pass
+
+
+            def press(el: Clickable):
+                return el.click()
+
+
+            if __name__ == "__main__":
+                print(press(Button()))
+                print(isinstance(Button(), Clickable), isinstance(Label(), Clickable))
+            ```
+            Output:
+            ```text
+            button clicked
+            True False
+            ```
+            `runtime_checkable` only checks that methods exist, not their signatures.

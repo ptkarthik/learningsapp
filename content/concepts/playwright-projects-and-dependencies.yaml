@@ -1,0 +1,314 @@
+slug: playwright-projects-and-dependencies
+title: Projects, Dependencies and Global Setup in Playwright
+summary: 'Run one suite several ways with projects: devices, grep per project, a setup project that logs in once, dependencies
+  between projects, and globalSetup/globalTeardown — what each is for and how they differ.'
+baseDifficulty: intermediate
+estMinutes: 35
+technologies:
+- playwright
+- typescript
+techVersionNote: '@playwright/test 1.65.2, allure-playwright 3.16.0, allure 3.33.0, Node.js 24, Windows 11; config project
+  on port 3451. Examples run.'
+provenance:
+  authorKind: ai
+  model: claude-opus-5-5
+  promptVersion: deep-playwright-2
+prerequisites:
+- slug: playwright-config-file-options
+  strength: recommended
+- slug: playwright-storage-state
+  strength: recommended
+objectives:
+  beginner:
+  - Define projects and run one with --project.
+  - Log in once in a setup project.
+  intermediate:
+  - Choose between setup projects and globalSetup.
+  - Use dependencies and teardown projects.
+references:
+- url: https://playwright.dev/docs/test-projects
+  title: Projects
+  publisher: Playwright
+  isOfficial: true
+- url: https://playwright.dev/docs/test-global-setup-teardown
+  title: Global setup and teardown
+  publisher: Playwright
+  isOfficial: true
+- url: https://playwright.dev/docs/auth
+  title: Authentication
+  publisher: Playwright
+  isOfficial: true
+levels:
+  beginner:
+    what_is:
+      blocks:
+      - type: paragraph
+        text: 'A **project** is a named copy of the suite with its own `use`, `testMatch`, `grep`, retries and so on. `dependencies:
+          [''setup'']` makes a project wait for another. `globalSetup` is a plain function run once before everything.'
+    why_exists:
+      blocks:
+      - type: paragraph
+        text: One test file can cover desktop and mobile, several markets and several roles without duplication. A setup project
+          logs in once and saves the state that every other project uses — with traces and reports, like any test.
+    analogy:
+      blocks:
+      - type: paragraph
+        text: 'One recipe cooked in several kitchens: same steps, different ovens. The setup project is the prep cook who
+          must finish before anyone starts.'
+    simple_explanation:
+      blocks:
+      - type: table
+        headers:
+        - Feature
+        - Setup project
+        - globalSetup
+        rows:
+        - - Shows in report
+          - Yes, as tests
+          - 'No'
+        - - Traces and fixtures
+          - 'Yes'
+          - 'No'
+        - - Runs
+          - Before dependent projects
+          - Once before all workers
+        - - Best for
+          - Login, test data via UI/API
+          - Environment checks, env vars
+    practical_implementation:
+      blocks:
+      - type: paragraph
+        text: 'Setup for this lesson: a separate npm project (the "config project") with the practice web shop copied next
+          to it on port 3451, the Allure packages, and the files below. Run `npm install`, `npx playwright install chromium`,
+          then `npm test`.'
+      - type: code
+        language: json
+        caption: package.json
+        code: |
+          {
+            "name": "playwright-suite-config",
+            "private": true,
+            "scripts": {
+              "test": "playwright test",
+              "allure": "allure generate reports/allure-results --output reports/allure-report"
+            },
+            "devDependencies": {
+              "@playwright/test": "1.65.2",
+              "@types/node": "26.6.11",
+              "allure": "3.33.0",
+              "allure-playwright": "3.16.0"
+            }
+          }
+      - type: code
+        language: typescript
+        caption: playwright.config.ts
+        code: |
+          import { defineConfig, devices } from '@playwright/test';
+
+          const isCI = !!process.env.CI;
+
+          export default defineConfig({
+            testDir: './tests',
+            testMatch: '**/*.spec.ts',
+            outputDir: './test-results',
+            snapshotPathTemplate: '{testDir}/__screenshots__/{testFilePath}/{arg}{ext}',
+
+            timeout: 30_000,                 // per test (fixtures included)
+            globalTimeout: isCI ? 30 * 60_000 : 0,
+            expect: { timeout: 5_000, toHaveScreenshot: { maxDiffPixelRatio: 0.01 } },
+
+            fullyParallel: true,
+            workers: isCI ? 2 : undefined,
+            retries: isCI ? 2 : 0,
+            forbidOnly: isCI,                // a stray test.only fails the CI run
+            maxFailures: isCI ? 10 : 0,      // stop a broken run early
+
+            globalSetup: './global-setup.ts',
+            globalTeardown: './global-teardown.ts',
+            metadata: { app: 'practice-web', build: process.env.BUILD_ID ?? 'local' },
+
+            reporter: [
+              ['list'],
+              ['html', { open: 'never', outputFolder: 'reports/html' }],
+              ['junit', { outputFile: 'reports/junit.xml' }],
+              ['json', { outputFile: 'reports/results.json' }],
+              ['allure-playwright', { resultsDir: 'reports/allure-results' }],
+              ['./failure-summary-reporter.ts'],
+            ],
+
+            use: {
+              baseURL: 'http://localhost:3451',
+              testIdAttribute: 'data-testid',
+              actionTimeout: 10_000,
+              navigationTimeout: 15_000,
+              trace: 'on-first-retry',
+              screenshot: 'only-on-failure',
+              video: 'retain-on-failure',
+              locale: 'en-GB',
+              timezoneId: 'Europe/London',
+            },
+
+            webServer: {
+              command: 'node practice-web.mjs',
+              url: 'http://localhost:3451',
+              env: { PORT: '3451' },
+              reuseExistingServer: !isCI,
+              timeout: 60_000,
+              stdout: 'ignore',
+            },
+
+            projects: [
+              { name: 'setup', testMatch: /.*\.setup\.ts/ },
+              {
+                name: 'chromium',
+                use: { ...devices['Desktop Chrome'], storageState: '.auth/alice.json' },
+                dependencies: ['setup'],
+              },
+              {
+                name: 'mobile-smoke',
+                grep: /@smoke/,
+                use: { ...devices['Pixel 7'], storageState: '.auth/alice.json' },
+                dependencies: ['setup'],
+              },
+            ],
+          });
+      - type: paragraph
+        text: The setup project matches `*.setup.ts`. It logs in and saves the state file that the other projects load.
+      - type: code
+        language: typescript
+        caption: tests/auth.setup.ts
+        code: |
+          import { test as setup, expect } from '@playwright/test';
+
+          setup('log in as alice', async ({ page }) => {
+            await page.goto('/login');
+            await page.getByLabel('Username').fill('alice');
+            await page.getByLabel('Password').fill('alice-pass');
+            await page.getByRole('button', { name: 'Log in' }).click();
+            await expect(page.getByRole('status')).toHaveText('Welcome, alice!');
+            await page.context().storageState({ path: '.auth/alice.json' });
+          });
+      - type: paragraph
+        text: The tests never log in; they start authenticated. The first one is tagged @smoke, so the mobile-smoke project
+          runs it too.
+      - type: code
+        language: typescript
+        caption: tests/secure.spec.ts
+        code: |
+          import { test, expect } from '@playwright/test';
+
+          test('secure area opens without logging in again', { tag: '@smoke' }, async ({ page }) => {
+            await page.goto('/secure');
+            await expect(page.getByRole('status')).toHaveText('Welcome, alice!');
+          });
+
+          test('cart starts empty', async ({ page }) => {
+            await page.goto('/cart');
+            await expect(page.locator('#total')).toHaveText('£0.00');
+          });
+      - type: paragraph
+        text: Global setup and teardown are plain functions. Setup can pass values to the run through environment variables.
+      - type: code
+        language: typescript
+        caption: global-setup.ts
+        code: |
+          import type { FullConfig } from '@playwright/test';
+
+          export default async function globalSetup(config: FullConfig) {
+            // Runs once before any worker starts: seed data, check the environment, set shared env vars.
+            process.env.RUN_STARTED_AT = new Date().toISOString();
+            console.log(`global setup: ${config.projects.length} projects, ${config.workers} workers`);
+          }
+      - type: code
+        language: typescript
+        caption: global-teardown.ts
+        code: |
+          export default async function globalTeardown() {
+            console.log(`global teardown: run started at ${process.env.RUN_STARTED_AT}`);
+          }
+      - type: paragraph
+        text: 'The run printed the global setup line, ran `setup`, then `chromium` (2 tests) and `mobile-smoke` (1 test):
+          4 passed.'
+      - type: code
+        language: bash
+        caption: Choosing projects
+        code: |
+          npx playwright test                         # all projects
+          npx playwright test --project=chromium      # one project (its dependencies run too)
+          npx playwright test --project=mobile-smoke --no-deps   # skip dependencies
+      - type: table
+        caption: When a tester uses these
+        headers:
+        - Tool
+        - When a tester uses it
+        - Typical failure
+        rows:
+        - - device projects
+          - Desktop + mobile coverage
+          - Running every test on every device
+        - - project grep
+          - Smoke subset per device
+          - Forgetting tests have no tag
+        - - setup project
+          - Login once, seed data
+          - State file path differs between setup and use
+        - - teardown project
+          - Delete seeded data after the run
+          - Expecting it to run if setup failed
+        - - globalSetup
+          - Health checks, env vars
+          - Logging in here — no traces when it fails
+    common_mistakes:
+      blocks:
+      - type: list
+        items:
+        - '`.auth/` committed to git.'
+        - Setup project accidentally matched by `testMatch` of other projects (runs twice).
+        - Assuming `--project=x` skips dependencies — it does not unless `--no-deps`.
+    exercises_beginner:
+      blocks:
+      - type: exercise
+        prompt: Add a firefox project that uses the same state file.
+        solution: '`{ name: ''firefox'', use: { ...devices[''Desktop Firefox''], storageState: ''.auth/alice.json'' }, dependencies:
+          [''setup''] }`.'
+    topic_assessment:
+      blocks:
+      - type: qa
+        items:
+        - q: How does a project wait for login?
+          a: '`dependencies: [''setup'']`.'
+        - q: Why prefer a setup project over globalSetup for login?
+          a: It gets traces, fixtures and appears in reports.
+  intermediate:
+    internals:
+      blocks:
+      - type: paragraph
+        text: 'Projects are expanded into the full list of test runs before scheduling. Dependencies form a graph; a project
+          starts only after all tests of its dependencies pass. A project''s `teardown: ''cleanup''` names a project that
+          runs after all dependents finish.'
+    practical_implementation:
+      blocks:
+      - type: steps
+        items:
+        - title: Roles
+          text: One setup test per role, one state file per role.
+        - title: Markets
+          text: Projects with option fixtures for currency and locale.
+        - title: Teardown
+          text: A cleanup project deletes data created by setup.
+    scenarios:
+      blocks:
+      - type: qa
+        items:
+        - q: Login page is down; 400 tests fail with confusing errors.
+          a: With a setup project, only setup fails and dependants are skipped — one clear failure.
+    common_mistakes:
+      blocks:
+      - type: list
+        items:
+        - Too many projects — the run time multiplies.
+    exercises_intermediate:
+      blocks:
+      - type: exercise
+        prompt: Add a cleanup teardown project that deletes the state file.
+        solution: '`{ name: ''cleanup'', testMatch: /.*\.teardown\.ts/ }` and `teardown: ''cleanup''` on `setup`.'

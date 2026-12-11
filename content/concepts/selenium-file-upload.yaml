@@ -1,0 +1,348 @@
+slug: selenium-file-upload
+title: Selenium File Upload — sendKeys to File Inputs, Several Files, Hidden Inputs and LocalFileDetector on Grid
+summary: 'Upload files without touching the operating-system dialog: send absolute paths to <input type=file>, upload several
+  files at once, handle styled hidden inputs, and send local files to remote browsers on Selenium Grid.'
+baseDifficulty: intermediate
+estMinutes: 30
+technologies:
+- selenium
+- java
+- python
+techVersionNote: Selenium 4.54.0 (Java and Python), JUnit 6.1.3, Surefire 3.6.1, Java 21 (release 17), pytest 9.2.0, Chrome
+  158 headless.
+provenance:
+  authorKind: ai
+  model: claude-opus-5-5
+  promptVersion: deep-selenium-1
+prerequisites:
+- slug: selenium-forms-text-checkbox-radio-submit
+  strength: recommended
+- slug: selenium-practice-widgets-site
+  strength: recommended
+objectives:
+  beginner:
+  - Upload one or several files with sendKeys.
+  intermediate:
+  - Upload files to remote browsers with LocalFileDetector.
+references:
+- url: https://www.selenium.dev/documentation/webdriver/elements/file_upload/
+  title: File upload
+  publisher: Selenium
+  isOfficial: true
+- url: https://www.selenium.dev/documentation/webdriver/drivers/remote_webdriver/
+  title: Remote WebDriver
+  publisher: Selenium
+  isOfficial: true
+levels:
+  beginner:
+    what_is:
+      blocks:
+      - type: paragraph
+        text: Uploading in Selenium means typing the file's absolute path into the `<input type="file">` element with `sendKeys`.
+          The browser then behaves as if the user had picked the file in the dialog.
+    why_exists:
+      blocks:
+      - type: paragraph
+        text: The file chooser is an operating-system window, outside the page; WebDriver cannot drive it. Clicking "Choose
+          file" opens a dialog that blocks the test. Sending the path to the input avoids the dialog entirely and works the
+          same on every OS.
+    simple_explanation:
+      blocks:
+      - type: table
+        headers:
+        - Case
+        - Java
+        rows:
+        - - One file
+          - '`input.sendKeys(path.toAbsolutePath().toString())`'
+        - - Several files (input has multiple)
+          - '`input.sendKeys(a + "\n" + b)`'
+        - - Hidden input behind a styled label
+          - '`hiddenInput.sendKeys(path)` (worked in Chrome; strict browsers may need it made visible)'
+        - - Remote browser on Grid
+          - '`((RemoteWebDriver) driver).setFileDetector(new LocalFileDetector())`'
+    practical_implementation:
+      blocks:
+      - type: callout
+        tone: note
+        text: 'Run the practice widgets site first (`node practice-widgets.mjs`, lesson selenium-practice-widgets-site). The
+          tests read its address from the `WIDGETS_URL` environment variable and default to http://localhost:3335. Java: `mvn
+          test -Dtest=ClassName`. Python: `pip install selenium pytest`, then `pytest tests/` from the project folder.'
+      - type: code
+        language: xml
+        caption: pom.xml
+        code: |
+          <?xml version="1.0" encoding="UTF-8"?>
+          <project xmlns="http://maven.apache.org/POM/4.0.0">
+            <modelVersion>4.0.0</modelVersion>
+            <groupId>com.example</groupId>
+            <artifactId>widget-tests</artifactId>
+            <version>1.0-SNAPSHOT</version>
+
+            <properties>
+              <maven.compiler.release>17</maven.compiler.release>
+              <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
+            </properties>
+
+            <dependencies>
+              <dependency>
+                <groupId>org.seleniumhq.selenium</groupId>
+                <artifactId>selenium-java</artifactId>
+                <version>4.54.0</version>
+                <scope>test</scope>
+              </dependency>
+              <dependency>
+                <groupId>org.junit.jupiter</groupId>
+                <artifactId>junit-jupiter</artifactId>
+                <version>6.1.3</version>
+                <scope>test</scope>
+              </dependency>
+            </dependencies>
+
+            <build>
+              <plugins>
+                <plugin>
+                  <groupId>org.apache.maven.plugins</groupId>
+                  <artifactId>maven-surefire-plugin</artifactId>
+                  <version>3.6.1</version>
+                </plugin>
+              </plugins>
+            </build>
+          </project>
+      - type: code
+        language: java
+        caption: src/test/java/com/example/widgets/WidgetsBase.java
+        code: |
+          package com.example.widgets;
+
+          import java.time.Duration;
+          import org.junit.jupiter.api.AfterEach;
+          import org.junit.jupiter.api.BeforeEach;
+          import org.openqa.selenium.WebDriver;
+          import org.openqa.selenium.chrome.ChromeDriver;
+          import org.openqa.selenium.chrome.ChromeOptions;
+          import org.openqa.selenium.support.ui.WebDriverWait;
+
+          /** Starts a headless Chrome for each test and points it at the practice widgets site. */
+          abstract class WidgetsBase {
+
+              static final String BASE_URL = System.getenv().getOrDefault("WIDGETS_URL", "http://localhost:3335");
+              WebDriver driver;
+              WebDriverWait wait;
+
+              ChromeOptions options() {
+                  return new ChromeOptions().addArguments("--headless=new", "--window-size=1280,900");
+              }
+
+              @BeforeEach
+              void startBrowser() {
+                  driver = new ChromeDriver(options());
+                  wait = new WebDriverWait(driver, Duration.ofSeconds(5));
+              }
+
+              @AfterEach
+              void quitBrowser() {
+                  if (driver != null) {
+                      driver.quit();
+                  }
+              }
+
+              void open(String path) {
+                  driver.get(BASE_URL + path);
+              }
+          }
+      - type: code
+        language: python
+        caption: tests/conftest.py
+        code: |
+          import os
+
+          import pytest
+          from selenium import webdriver
+          from selenium.webdriver.support.ui import WebDriverWait
+
+          BASE_URL = os.environ.get("WIDGETS_URL", "http://localhost:3335")
+
+
+          @pytest.fixture
+          def driver():
+              options = webdriver.ChromeOptions()
+              options.add_argument("--headless=new")
+              options.add_argument("--window-size=1280,900")
+              driver = webdriver.Chrome(options=options)
+              yield driver
+              driver.quit()
+
+
+          @pytest.fixture
+          def wait(driver):
+              return WebDriverWait(driver, 5)
+
+
+          @pytest.fixture
+          def open_page(driver):
+              return lambda path: driver.get(BASE_URL + path)
+      - type: code
+        language: java
+        caption: src/test/java/com/example/widgets/FileUploadTest.java
+        code: |
+          package com.example.widgets;
+
+          import static org.junit.jupiter.api.Assertions.assertEquals;
+
+          import java.io.IOException;
+          import java.nio.file.Files;
+          import java.nio.file.Path;
+          import java.util.List;
+          import org.junit.jupiter.api.Test;
+          import org.junit.jupiter.api.io.TempDir;
+          import org.openqa.selenium.By;
+          import org.openqa.selenium.WebElement;
+          import org.openqa.selenium.support.ui.ExpectedConditions;
+
+          class FileUploadTest extends WidgetsBase {
+
+              @TempDir
+              Path tempDir;
+
+              @Test
+              void uploadOneFileAndSeveralFiles() throws IOException {
+                  Path cv = Files.writeString(tempDir.resolve("cv.txt"), "My CV");
+                  Path photo = Files.writeString(tempDir.resolve("photo.txt"), "not really a photo");
+                  Path notes = Files.writeString(tempDir.resolve("notes.txt"), "12345");
+                  open("/upload");
+
+                  driver.findElement(By.id("file-input")).sendKeys(cv.toAbsolutePath().toString());
+                  driver.findElement(By.id("multi-file-input")).sendKeys(photo.toAbsolutePath() + "\n" + notes.toAbsolutePath());
+                  driver.findElement(By.id("avatar-input")).sendKeys(photo.toAbsolutePath().toString()); // hidden input: works in Chrome
+                  assertEquals("cv.txt, photo.txt, notes.txt, photo.txt", driver.findElement(By.id("selected-files")).getText());
+
+                  driver.findElement(By.id("upload-button")).click();
+                  wait.until(ExpectedConditions.textToBe(By.id("upload-count"), "4 file(s) uploaded"));
+                  List<String> uploaded = driver.findElements(By.cssSelector("#uploaded li")).stream().map(WebElement::getText).toList();
+                  assertEquals(List.of("cv.txt (5 bytes)", "photo.txt (18 bytes)", "notes.txt (5 bytes)", "photo.txt (18 bytes)"), uploaded);
+              }
+          }
+      - type: code
+        language: python
+        caption: tests/test_file_upload.py
+        code: |
+          from selenium.webdriver.common.by import By
+          from selenium.webdriver.support import expected_conditions as EC
+
+
+          def test_upload_one_and_several_files(driver, wait, open_page, tmp_path):
+              cv = tmp_path / "cv.txt"
+              cv.write_text("My CV")
+              notes = tmp_path / "notes.txt"
+              notes.write_text("12345")
+              open_page("/upload")
+
+              driver.find_element(By.ID, "file-input").send_keys(str(cv))
+              driver.find_element(By.ID, "multi-file-input").send_keys(f"{cv}\n{notes}")  # several files: one path per line
+              driver.find_element(By.ID, "upload-button").click()
+
+              wait.until(EC.text_to_be_present_in_element((By.ID, "upload-count"), "3 file(s) uploaded"))
+              assert [li.text for li in driver.find_elements(By.CSS_SELECTOR, "#uploaded li")] == [
+                  "cv.txt (5 bytes)", "cv.txt (5 bytes)", "notes.txt (5 bytes)"]
+      - type: heading
+        text: Uploading to a browser on Selenium Grid
+      - type: paragraph
+        text: On Grid the browser runs on another machine that does not have your file. LocalFileDetector notices that the
+          text you send is a local file path, zips the file, uploads it to the node and types the node's path instead. We
+          ran this test against a Grid 4.54 standalone server (`java -jar selenium-server-4.54.0.jar standalone`).
+      - type: code
+        language: java
+        caption: src/test/java/com/example/widgets/GridUploadTest.java
+        code: |
+          package com.example.widgets;
+
+          import static org.junit.jupiter.api.Assertions.assertEquals;
+
+          import java.net.URI;
+          import java.nio.file.Files;
+          import java.nio.file.Path;
+          import java.time.Duration;
+          import org.junit.jupiter.api.AfterEach;
+          import org.junit.jupiter.api.Test;
+          import org.junit.jupiter.api.io.TempDir;
+          import org.openqa.selenium.By;
+          import org.openqa.selenium.chrome.ChromeOptions;
+          import org.openqa.selenium.remote.LocalFileDetector;
+          import org.openqa.selenium.remote.RemoteWebDriver;
+          import org.openqa.selenium.support.ui.ExpectedConditions;
+          import org.openqa.selenium.support.ui.WebDriverWait;
+
+          /** Needs a Grid: set GRID_URL, e.g. http://localhost:4444. The browser may run on another machine. */
+          class GridUploadTest {
+
+              static final String BASE_URL = System.getenv().getOrDefault("WIDGETS_URL", "http://localhost:3335");
+              static final String GRID_URL = System.getenv().getOrDefault("GRID_URL", "http://localhost:4444");
+              RemoteWebDriver driver;
+
+              @AfterEach
+              void quit() {
+                  if (driver != null) {
+                      driver.quit();
+                  }
+              }
+
+              @Test
+              void uploadAFileFromThisMachineToARemoteBrowser(@TempDir Path tempDir) throws Exception {
+                  Path report = Files.writeString(tempDir.resolve("report.txt"), "uploaded through the Grid");
+                  driver = new RemoteWebDriver(URI.create(GRID_URL).toURL(), new ChromeOptions().addArguments("--headless=new"));
+                  driver.setFileDetector(new LocalFileDetector());              // zip the local file and send it to the node
+
+                  driver.get(BASE_URL + "/upload");
+                  driver.findElement(By.id("file-input")).sendKeys(report.toAbsolutePath().toString());
+                  driver.findElement(By.id("upload-button")).click();
+
+                  String uploaded = new WebDriverWait(driver, Duration.ofSeconds(5))
+                      .until(ExpectedConditions.visibilityOfElementLocated(By.cssSelector("#uploaded li"))).getText();
+                  assertEquals("report.txt (25 bytes)", uploaded);
+              }
+          }
+      - type: callout
+        tone: tip
+        text: 'When a tester uses this: Create the upload files in the test (JUnit @TempDir, pytest tmp_path) so the test
+          does not depend on files on one machine. Test the server''s limits too: empty files, the largest allowed size, a
+          wrong file type, and names with spaces or non-English letters.'
+    common_mistakes:
+      blocks:
+      - type: list
+        items:
+        - '**Clicking the Choose file button** — opens an OS dialog the test cannot close.'
+        - '**Relative or non-existent paths** → `InvalidArgumentException` ("File not found").'
+        - '**Forgetting LocalFileDetector on Grid** → the node cannot find your path.'
+        - '**Separating several files with commas** — use a newline between paths.'
+        - '**Not waiting for the upload result** after submit → `NoSuchElementException` (we hit this on Grid before adding
+          the wait).'
+    exercises_beginner:
+      blocks:
+      - type: exercise
+        prompt: 'Upload a file named `my report.txt` (with a space). What will #uploaded show for 3 bytes?'
+        solution: '`my report.txt (3 bytes)` — spaces in names are fine because the path is sent as text.'
+    topic_assessment:
+      blocks:
+      - type: qa
+        items:
+        - q: How do you upload two files into one input?
+          a: Send both absolute paths separated by a newline, to an input that has the multiple attribute.
+  intermediate:
+    internals:
+      blocks:
+      - type: paragraph
+        text: For a file input, the W3C Element Send Keys command splits the text on newlines, checks each path exists on
+          the browser's machine, and sets the input's files list — then fires input and change events. Chrome's `strictFileInteractability`
+          capability is false by default, which is why the hidden avatar input accepted a file in our run.
+    scenarios:
+      blocks:
+      - type: paragraph
+        text: Uploads passed locally and failed on the Grid with "File not found" — the CI agent's path did not exist on the
+          browser node. Adding LocalFileDetector in the remote driver factory fixed every upload test at once.
+    exercises_intermediate:
+      blocks:
+      - type: exercise
+        prompt: Why can't LocalFileDetector help with downloads?
+        solution: It only uploads local files to the node when you send a path. Downloads happen on the node; on Grid use
+          managed downloads (`se:downloadsEnabled`) or fetch the file over HTTP.

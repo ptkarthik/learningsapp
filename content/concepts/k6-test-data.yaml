@@ -1,0 +1,256 @@
+slug: k6-test-data
+title: 'k6: Test Data — SharedArray, CSV/JSON Files, Unique Users and Correlation'
+summary: 'Give each virtual user realistic, unique data: load CSV and JSON files once with SharedArray, assign rows per VU
+  or iteration with k6/execution, generate unique values, and correlate ids and tokens from responses.'
+baseDifficulty: intermediate
+estMinutes: 30
+technologies:
+- performance-testing
+- javascript
+techVersionNote: k6 2.4.0 (grafana/k6 image) in Docker 29.10.1 against the practice API; scripts run on 2026-12-07.
+provenance:
+  authorKind: ai
+  model: claude-opus-5-5
+  promptVersion: deep-devops-1
+prerequisites:
+- slug: load-testing-with-k6
+  strength: recommended
+- slug: k6-scenarios
+  strength: recommended
+objectives:
+  beginner:
+  - Load CSV/JSON with SharedArray.
+  - Correlate values from responses.
+  intermediate:
+  - Assign unique rows per VU or iteration.
+  - Avoid memory and data collisions.
+references:
+- url: https://grafana.com/docs/k6/latest/javascript-api/k6-data/sharedarray/
+  title: SharedArray
+  publisher: Grafana k6 docs
+  isOfficial: true
+- url: https://grafana.com/docs/k6/latest/examples/data-parameterization/
+  title: Data parameterization
+  publisher: Grafana k6 docs
+  isOfficial: true
+- url: https://grafana.com/docs/k6/latest/javascript-api/k6-execution/
+  title: k6/execution
+  publisher: Grafana k6 docs
+  isOfficial: true
+levels:
+  beginner:
+    what_is:
+      blocks:
+      - type: paragraph
+        text: '**Test data** in k6 means the inputs VUs use (accounts, search terms, products) and the values they capture
+          from responses (tokens, ids). **SharedArray** loads a file once and shares a read-only copy between all VUs.'
+    why_exists:
+      blocks:
+      - type: paragraph
+        text: All users logging in as `alice` hides locking, caching and session limits — and can trip security controls.
+          Unique data makes the load realistic.
+      - type: callout
+        tone: tip
+        text: Reading test accounts from CSV, unique order references per iteration, picking a random id from a list response.
+        title: When a tester uses this
+    analogy:
+      blocks:
+      - type: paragraph
+        text: SharedArray is one printed phone book in the office everybody reads, instead of a photocopy on every desk.
+    simple_explanation:
+      blocks:
+      - type: table
+        headers:
+        - Need
+        - Tool
+        rows:
+        - - Read a file
+          - '`open(''./users.csv'')` — only in init code'
+        - - Share it efficiently
+          - '`new SharedArray(''name'', () => [...])`'
+        - - Parse CSV
+          - Split lines (simple files) or the papaparse jslib (quoted fields)
+        - - One row per VU
+          - '`users[(exec.vu.idInTest - 1) % users.length]`'
+        - - One row per iteration across the test
+          - '`users[exec.scenario.iterationInTest % users.length]`'
+        - - Correlation
+          - '`res.json(''token'')`, `res.json(''items.#.id'')`'
+    practical_implementation:
+      blocks:
+      - type: paragraph
+        text: Examples run k6 from the official image against the practice books API (`ddo-api:3480` on the Docker network
+          `ddo-perf`; `localhost:3480` when run directly). `BASE_URL` is passed as an environment variable so the scripts
+          work in both places.
+      - type: code
+        language: text
+        caption: users.csv
+        code: |
+          username,password,role
+          alice,alice-pass,user
+          bob,bob-pass,user
+          admin,admin-pass,admin
+      - type: heading
+        text: Worked example 1 — CSV into SharedArray
+      - type: code
+        language: javascript
+        caption: From journey.js
+        code: |
+          // Read the CSV once in the init stage; SharedArray keeps one copy for all VUs
+          const users = new SharedArray('users', () => {
+            const [header, ...lines] = open('./users.csv').trim().split(/\r?\n/);
+            const keys = header.split(',');
+            return lines.map((line) => Object.fromEntries(line.split(',').map((v, i) => [keys[i], v])));
+          });
+      - type: paragraph
+        text: The file is read in init code (once per VU), but SharedArray keeps only one parsed copy in memory. The callback
+          must return an array of plain values; elements are read-only.
+      - type: heading
+        text: Worked example 2 — unique users and values
+      - type: code
+        language: javascript
+        caption: Per VU and per iteration
+        code: |
+          const user = users[(exec.vu.idInTest - 1) % users.length];          // VU 1 → alice, VU 2 → bob, VU 3 → admin
+          `k6 book ${exec.scenario.iterationInTest}`                            // unique title per iteration across the scenario
+      - type: heading
+        text: Worked example 3 — correlation
+      - type: code
+        language: javascript
+        caption: Pick a random id from the list response
+        code: |
+          const ids = list.json('items.#.id');            // gjson syntax: all ids
+          const id = ids[Math.floor(Math.random() * ids.length)];
+          const one = http.get(`${BASE}/books/${id}`, { tags: { name: 'GET /books/:id' } });
+          check(one, { 'same id': (r) => r.json('id') === id });
+      - type: code
+        language: bash
+        caption: Run with Docker
+        code: |
+          docker run --rm --network ddo-perf -v "$PWD:/scripts" -w /scripts \
+            -e BASE_URL=http://ddo-api:3480 grafana/k6:2.4.0 run journey.js
+      - type: table
+        headers:
+        - Check / metric
+        - Result
+        rows:
+        - - login 200 / has token
+          - 30 / 30 passed
+        - - book 200 / same id
+          - 30 / 30 passed
+        - - health 200
+          - 30 passed
+        - - missing book is 404
+          - 30 passed
+        - - created 201 / deleted 204
+          - 3 / 3 passed
+        - - checks
+          - rate 1 (186 passes, 0 fails) — threshold `rate==1` ok
+        - - http_reqs
+          - 218; http_req_failed 0% (the expected 404s do not count)
+        - - http_req_duration
+          - avg 1.19 ms, p(95) 2.94 ms
+        - - books_created
+          - 3 — threshold `count==3` ok
+        - - search_hit
+          - rate 1 — threshold `rate>0.9` ok
+        - - teardown log
+          - '`books after the test: 3`'
+        - - stdout from handleSummary
+          - '`checks=100.0% p95=2.9ms created=3`'
+        caption: journey.js results (from results/summary.json)
+      - type: paragraph
+        text: '`same id` passed 30 times: the correlated id was always the one returned.'
+    common_mistakes:
+      blocks:
+      - type: list
+        items:
+        - Calling `open()` inside the default function (not allowed; init only).
+        - Parsing a large file without SharedArray — every VU holds its own copy.
+        - '`res.json(''items[*].id'')` JSONPath syntax: k6 uses gjson paths like `items.#.id`.'
+        - Naive `split(',')` on CSV with quoted commas — use papaparse.
+        - Same user for all VUs, then wondering why the API rate-limits.
+    exercises_beginner:
+      blocks:
+      - type: exercise
+        prompt: Load `products.json` (an array) once for all VUs.
+        solution: '`const products = new SharedArray(''products'', () => JSON.parse(open(''./products.json'')));`'
+      - type: exercise
+        prompt: Give each iteration a unique email.
+        solution: '`` `user_${exec.vu.idInTest}_${exec.vu.iterationInScenario}_${Date.now()}@example.test` ``.'
+    interview_questions:
+      blocks:
+      - type: qa
+        items:
+        - q: Why SharedArray?
+          a: VUs are separate runtimes; without it each VU parses and holds its own copy of the data. SharedArray keeps one
+            read-only copy, saving memory and init time.
+        - q: How do you get the token from a login response?
+          a: '`res.json(''token'')` (gjson path), then pass it in headers of later requests; for a shared account, log in
+            in setup().'
+        - q: How do you avoid two VUs using the same account?
+          a: Index rows with `exec.vu.idInTest` (one per VU) or `exec.scenario.iterationInTest` (one per iteration), with
+            enough rows for the concurrency.
+    topic_assessment:
+      blocks:
+      - type: qa
+        items:
+        - q: Where can `open()` be called?
+          a: Only in init code.
+        - q: gjson path for all ids in `items`?
+          a: '`items.#.id`.'
+        - q: Can VUs modify SharedArray contents?
+          a: No, it is read-only.
+  intermediate:
+    internals:
+      blocks:
+      - type: paragraph
+        text: SharedArray runs the callback once, serialises the result and gives VUs a read-only view; accessing an element
+          copies just that element. `exec.scenario.iterationInTest` is unique across all VUs of a scenario, so it is the safe
+          index for one-row-per-iteration data.
+      - type: paragraph
+        text: In distributed/cloud runs, each instance has its own copy; use `exec.instance` / segment info to split data
+          between instances.
+    practical_implementation:
+      blocks:
+      - type: heading
+        text: CSV with quotes using papaparse (not run)
+      - type: code
+        language: javascript
+        caption: Robust CSV parsing
+        code: |
+          import papaparse from 'https://jslib.k6.io/papaparse/5.1.1/index.js';
+          import { SharedArray } from 'k6/data';
+          const users = new SharedArray('users', () => papaparse.parse(open('./users.csv'), { header: true }).data);
+      - type: callout
+        tone: warning
+        text: Remote module imports are downloaded at runtime; pin the version and consider vendoring the file in CI.
+    scenarios:
+      blocks:
+      - type: steps
+        items:
+        - title: Init takes minutes with 1000 VUs
+          text: Large JSON parsed per VU; switch to SharedArray.
+        - title: 409 conflicts on create under load
+          text: Duplicate unique fields; use iterationInTest or UUIDs in values.
+        - title: '`TypeError: cannot read property of undefined` on `res.json(...)`'
+          text: Response was an error page (not JSON); check status first.
+    common_mistakes:
+      blocks:
+      - type: list
+        items:
+        - Consuming accounts (e.g. password changes) without enough rows for the whole test.
+        - Secrets committed in data files — pass them via `-e`/environment.
+    exercises_intermediate:
+      blocks:
+      - type: exercise
+        prompt: Ensure each of 50 VUs uses a different account and the test aborts if the file has fewer rows.
+        solution: 'In init: `if (users.length < 50) throw new Error(''need 50 users'')`; index with `exec.vu.idInTest - 1`.'
+    interview_questions:
+      blocks:
+      - type: qa
+        items:
+        - q: How do you parameterise environments in k6?
+          a: '`__ENV` variables passed with `-e NAME=value` or the environment; default values in code.'
+        - q: How do you handle dynamic CSRF tokens in k6?
+          a: Parse the HTML response with `res.html().find('input[name=csrf]').attr('value')` and send it in the next request.

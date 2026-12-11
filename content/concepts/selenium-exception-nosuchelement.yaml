@@ -1,0 +1,273 @@
+slug: selenium-exception-nosuchelement
+title: Selenium NoSuchElementException — Causes and Fixes
+summary: Why findElement cannot find an element — wrong locator, too early, inside a frame, inside shadow DOM, in another
+  window — and the fix for each.
+baseDifficulty: intermediate
+estMinutes: 20
+technologies:
+- selenium
+- java
+- python
+techVersionNote: Selenium 4.54.0 (Java and Python), JUnit 6.1.3, Surefire 3.6.1, Java 21 (release 17), pytest 9.2.0, Chrome
+  158 headless.
+provenance:
+  authorKind: ai
+  model: claude-opus-5-5
+  promptVersion: deep-selenium-1
+prerequisites:
+- slug: selenium-exceptions-catalogue
+  strength: recommended
+- slug: selenium-wait-explicit
+  strength: recommended
+- slug: selenium-practice-widgets-site
+  strength: recommended
+objectives:
+  beginner:
+  - Recognise the causes of No Such Element and fix each one.
+references:
+- url: https://www.selenium.dev/documentation/webdriver/troubleshooting/errors/
+  title: Understanding common errors
+  publisher: Selenium
+  isOfficial: true
+- url: https://www.selenium.dev/selenium/docs/api/java/org/openqa/selenium/package-summary.html
+  title: 'Selenium Java API: exceptions'
+  publisher: Selenium
+  isOfficial: true
+levels:
+  beginner:
+    what_is:
+      blocks:
+      - type: paragraph
+        text: '`NoSuchElementException` is thrown by findElement when no element matches the locator in the current document
+          at that moment. findElements never throws it; it returns an empty list.'
+    why_exists:
+      blocks:
+      - type: paragraph
+        text: It is the most common Selenium failure. It says nothing about why the element was missing, so testers need a
+          checklist.
+    simple_explanation:
+      blocks:
+      - type: table
+        headers:
+        - Cause
+        - How to recognise it
+        - Fix
+        rows:
+        - - Wrong or outdated locator
+          - The element exists but has another id/class
+          - Copy the locator from the current page; prefer stable attributes
+        - - Too early
+          - Passes when run slowly
+          - 'Explicit wait: visibilityOfElementLocated'
+        - - Inside an iframe
+          - Element visible in DevTools under an iframe
+          - switchTo().frame(...) first
+        - - Inside shadow DOM
+          - 'DevTools shows #shadow-root above it'
+          - getShadowRoot() and search there
+        - - In another tab/window
+          - A link opened a new tab
+          - switchTo().window(handle)
+        - - Generated id changed
+          - Id like btn-x7k2a9
+          - Use data-testid or a stable prefix
+    practical_implementation:
+      blocks:
+      - type: callout
+        tone: note
+        text: 'Run the practice widgets site first (`node practice-widgets.mjs`, lesson selenium-practice-widgets-site). The
+          tests read its address from the `WIDGETS_URL` environment variable and default to http://localhost:3335. Java: `mvn
+          test -Dtest=ClassName`. Python: `pip install selenium pytest`, then `pytest tests/` from the project folder.'
+      - type: code
+        language: xml
+        caption: pom.xml
+        code: |
+          <?xml version="1.0" encoding="UTF-8"?>
+          <project xmlns="http://maven.apache.org/POM/4.0.0">
+            <modelVersion>4.0.0</modelVersion>
+            <groupId>com.example</groupId>
+            <artifactId>widget-tests</artifactId>
+            <version>1.0-SNAPSHOT</version>
+
+            <properties>
+              <maven.compiler.release>17</maven.compiler.release>
+              <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
+            </properties>
+
+            <dependencies>
+              <dependency>
+                <groupId>org.seleniumhq.selenium</groupId>
+                <artifactId>selenium-java</artifactId>
+                <version>4.54.0</version>
+                <scope>test</scope>
+              </dependency>
+              <dependency>
+                <groupId>org.junit.jupiter</groupId>
+                <artifactId>junit-jupiter</artifactId>
+                <version>6.1.3</version>
+                <scope>test</scope>
+              </dependency>
+            </dependencies>
+
+            <build>
+              <plugins>
+                <plugin>
+                  <groupId>org.apache.maven.plugins</groupId>
+                  <artifactId>maven-surefire-plugin</artifactId>
+                  <version>3.6.1</version>
+                </plugin>
+              </plugins>
+            </build>
+          </project>
+      - type: code
+        language: java
+        caption: src/test/java/com/example/widgets/WidgetsBase.java
+        code: |
+          package com.example.widgets;
+
+          import java.time.Duration;
+          import org.junit.jupiter.api.AfterEach;
+          import org.junit.jupiter.api.BeforeEach;
+          import org.openqa.selenium.WebDriver;
+          import org.openqa.selenium.chrome.ChromeDriver;
+          import org.openqa.selenium.chrome.ChromeOptions;
+          import org.openqa.selenium.support.ui.WebDriverWait;
+
+          /** Starts a headless Chrome for each test and points it at the practice widgets site. */
+          abstract class WidgetsBase {
+
+              static final String BASE_URL = System.getenv().getOrDefault("WIDGETS_URL", "http://localhost:3335");
+              WebDriver driver;
+              WebDriverWait wait;
+
+              ChromeOptions options() {
+                  return new ChromeOptions().addArguments("--headless=new", "--window-size=1280,900");
+              }
+
+              @BeforeEach
+              void startBrowser() {
+                  driver = new ChromeDriver(options());
+                  wait = new WebDriverWait(driver, Duration.ofSeconds(5));
+              }
+
+              @AfterEach
+              void quitBrowser() {
+                  if (driver != null) {
+                      driver.quit();
+                  }
+              }
+
+              void open(String path) {
+                  driver.get(BASE_URL + path);
+              }
+          }
+      - type: code
+        language: python
+        caption: tests/conftest.py
+        code: |
+          import os
+
+          import pytest
+          from selenium import webdriver
+          from selenium.webdriver.support.ui import WebDriverWait
+
+          BASE_URL = os.environ.get("WIDGETS_URL", "http://localhost:3335")
+
+
+          @pytest.fixture
+          def driver():
+              options = webdriver.ChromeOptions()
+              options.add_argument("--headless=new")
+              options.add_argument("--window-size=1280,900")
+              driver = webdriver.Chrome(options=options)
+              yield driver
+              driver.quit()
+
+
+          @pytest.fixture
+          def wait(driver):
+              return WebDriverWait(driver, 5)
+
+
+          @pytest.fixture
+          def open_page(driver):
+              return lambda path: driver.get(BASE_URL + path)
+      - type: code
+        language: java
+        caption: src/test/java/com/example/widgets/NoSuchElementTest.java
+        code: |
+          package com.example.widgets;
+
+          import static org.junit.jupiter.api.Assertions.assertThrows;
+
+          import org.junit.jupiter.api.Test;
+          import org.openqa.selenium.By;
+          import org.openqa.selenium.NoSuchElementException;
+          import org.openqa.selenium.support.ui.ExpectedConditions;
+
+          class NoSuchElementTest extends WidgetsBase {
+
+              @Test
+              void noSuchElement() {
+                  open("/dynamic");
+                  assertThrows(NoSuchElementException.class, () -> driver.findElement(By.id("delayed")));   // not there yet
+                  wait.until(ExpectedConditions.visibilityOfElementLocated(By.id("delayed")));              // fix: wait for it
+              }
+          }
+      - type: code
+        language: python
+        caption: tests/test_nosuchelement.py
+        code: |
+          import pytest
+          from selenium.common.exceptions import NoSuchElementException
+          from selenium.webdriver.common.by import By
+          from selenium.webdriver.support import expected_conditions as EC
+
+
+          def test_no_such_element_and_the_fix(driver, wait, open_page):
+              open_page("/dynamic")
+              with pytest.raises(NoSuchElementException):
+                  driver.find_element(By.ID, "delayed")
+              wait.until(EC.visibility_of_element_located((By.ID, "delayed")))
+              assert driver.find_elements(By.ID, "never-there") == []  # find_elements never raises
+      - type: callout
+        tone: tip
+        text: 'When a tester uses this: Read the full message: Selenium names the locator, the element or the other element
+          that got the click. Then decide whether it is a test problem (locator, wait, wrong context) or an application bug.'
+    debugging:
+      blocks:
+      - type: steps
+        items:
+        - title: Read the message
+          text: Note the locator or element in the message and the line of the test.
+        - title: Look at the page
+          text: Take a screenshot or open the page at the same step; is the element there, visible, in a frame?
+        - title: Check timing
+          text: Run the step slowly; if it passes, a wait is missing.
+        - title: Fix the cause
+          text: Change the locator, add the right wait, switch context, or report the bug.
+    common_mistakes:
+      blocks:
+      - type: list
+        items:
+        - '**Adding Thread.sleep** instead of a wait — slow and still flaky.'
+        - '**Using findElement to check absence** — use findElements(...).isEmpty() or invisibilityOfElementLocated.'
+        - '**Blaming timing when the locator is wrong** — check the locator in DevTools (Ctrl+F in Elements accepts CSS and
+          XPath).'
+    exercises_beginner:
+      blocks:
+      - type: exercise
+        prompt: On /frames, findElement(By.id("note")) fails. Name the cause and the fix.
+        solution: '#note is in inner-frame inside outer-frame. Switch to outer-frame, then inner-frame, then find it.'
+  intermediate:
+    internals:
+      blocks:
+      - type: paragraph
+        text: The driver runs the W3C Find Element command once (or repeatedly during an implicit wait) in the current browsing
+          context; when the search returns nothing, it answers with error code "no such element", which the client turns into
+          NoSuchElementException.
+    scenarios:
+      blocks:
+      - type: paragraph
+        text: 'A test failed only on Mondays: the dashboard showed a "Weekly summary" iframe that moved the content. The locator
+          was fine; the element was inside the new iframe. Switching into the frame by its data-testid fixed the test.'

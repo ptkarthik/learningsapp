@@ -1,0 +1,178 @@
+slug: http-put-method
+title: 'HTTP PUT: Replacing a Resource'
+summary: How PUT replaces a whole resource, why it is idempotent, what happens with missing fields, and how to test PUT for success, validation, unknown ids and repeat calls.
+baseDifficulty: intermediate
+estMinutes: 30
+technologies:
+- http
+- api-testing
+- java
+techVersionNote: HTTP/1.1 semantics per RFC 9110. Examples use curl and REST Assured 7.0.0 against the API lab (Node 18+). Not yet run (audit pending).
+provenance:
+  authorKind: ai
+  model: claude-opus-5-5
+  promptVersion: deep-api-2
+prerequisites:
+- slug: api-practice-labs-setup
+  strength: required
+- slug: http-basics
+  strength: required
+objectives:
+  beginner:
+  - Test that PUT replaces every field.
+  - Test that PUT is idempotent.
+  - Test PUT with missing fields and unknown ids.
+  intermediate:
+  - Explain PUT versus PATCH and PUT for create (upsert).
+references:
+- url: https://www.rfc-editor.org/rfc/rfc9110
+  title: RFC 9110 — HTTP Semantics
+  publisher: IETF
+  isOfficial: true
+- url: https://developer.mozilla.org/en-US/docs/Web/HTTP
+  title: MDN — HTTP reference
+  publisher: Mozilla
+  isOfficial: false
+levels:
+  beginner:
+    what_is:
+      blocks:
+      - type: paragraph
+        text: '**PUT** sends a complete new representation of a resource to its URL: "make `/products/1` look exactly like this". Because the client sends the full state, sending the same PUT again leaves the same state, so PUT is **idempotent**. Fields left out are not "unchanged" — they are missing from the new representation, so the API either rejects the request (400) or resets those fields; it must document which.'
+    why_exists:
+      blocks:
+      - type: heading
+        text: When a tester uses this
+      - type: list
+        items:
+        - Edit forms that save the whole object.
+        - Configuration and settings endpoints that store a complete document.
+        - 'Idempotency checks: repeat the PUT and compare state.'
+        - 'Some APIs use PUT to create at a client-chosen URL (upsert): test both 201 (created) and 200 (replaced).'
+    simple_explanation:
+      blocks:
+      - type: table
+        caption: PUT outcomes
+        headers:
+        - Situation
+        - Typical response
+        rows:
+        - - Replaced existing resource
+          - 200 with the new representation, or 204
+        - - Created at that URL (upsert APIs)
+          - 201 Created
+        - - Fields missing
+          - 400 (or documented reset)
+        - - Unknown id (no upsert)
+          - '404'
+        - - Wrong `Content-Type`
+          - '415'
+        - - Stale `If-Match`
+          - '412'
+    practical_implementation:
+      blocks:
+      - type: paragraph
+        text: 'Start the API lab first (`node api-lab.mjs`, port 3461) — see *API Practice Labs: Setup*.'
+      - type: code
+        language: java
+        caption: src/test/java/com/example/api/PutMethodTest.java
+        code: |+
+          package com.example.api;
+
+          import static io.restassured.RestAssured.given;
+          import static io.restassured.RestAssured.when;
+          import static org.hamcrest.Matchers.*;
+
+          import io.restassured.http.ContentType;
+          import java.util.Map;
+          import org.junit.jupiter.api.Test;
+
+          class PutMethodTest extends LabTest {
+
+              static final Map<String, Object> FULL = Map.of("name", "Desk lamp XL", "category", "home", "price", 30.0, "stock", 2);
+
+              @Test // Example 1: every field is replaced
+              void putReplacesAllFields() {
+                  given().contentType(ContentType.JSON).body(FULL)
+                      .when().put("/products/1")
+                      .then().statusCode(200)
+                      .body("name", equalTo("Desk lamp XL"))
+                      .body("price", equalTo(30))   // whole numbers come back as Integer
+                      .body("stock", equalTo(2));
+                  when().get("/products/1").then().body("name", equalTo("Desk lamp XL"));
+              }
+
+              @Test // Example 2: idempotent — twice gives the same state as once
+              void putTwiceSameState() {
+                  given().contentType(ContentType.JSON).body(FULL).put("/products/1");
+                  String afterOne = when().get("/products/1").asString();
+                  given().contentType(ContentType.JSON).body(FULL).put("/products/1");
+                  String afterTwo = when().get("/products/1").asString();
+                  org.junit.jupiter.api.Assertions.assertEquals(afterOne, afterTwo);
+              }
+
+              @Test // Example 3: missing fields are rejected, nothing changes
+              void putWithMissingFieldsIs400() {
+                  given().contentType(ContentType.JSON).body(Map.of("stock", 2))
+                      .when().put("/products/1")
+                      .then().statusCode(400)
+                      .body("errors.field", hasItems("name", "category", "price"));
+                  when().get("/products/1").then().body("name", equalTo("Desk lamp"));
+              }
+
+              @Test // Example 4: unknown id
+              void putUnknownIdIs404() {
+                  given().contentType(ContentType.JSON).body(FULL)
+                      .when().put("/products/999")
+                      .then().statusCode(404);
+              }
+          }
+
+    common_mistakes:
+      blocks:
+      - type: list
+        items:
+        - '**Testing PUT with only the changed field.** That is a PATCH; send the full object, then separately test the missing-field behaviour.'
+        - '**Not reading back after PUT.** The response may be built from the request, not from storage.'
+        - '**Forgetting the idempotency check.** A PUT that increments a counter or appends to a list is broken.'
+        - '**Ignoring read-only fields.** Sending a different `id` in the body must not move or duplicate the resource.'
+    exercises_beginner:
+      blocks:
+      - type: exercise
+        prompt: 'Send a PUT whose body contains `"id": 99` for product 1. What should happen, and what does the lab do?'
+        solution: |
+          The lab rejects unknown fields, so `id` gives 400 with `errors.field` containing `id`:
+          ```java
+          given().contentType(ContentType.JSON)
+              .body(Map.of("id", 99, "name", "X", "category", "home", "price", 1, "stock", 1))
+              .when().put("/products/1")
+              .then().statusCode(400).body("errors.field", hasItem("id"));
+          ```
+          Other APIs ignore read-only fields; what matters is that the id is never changed.
+      - type: exercise
+        prompt: 'Test that PUT with `Content-Type: text/plain` is refused with 415.'
+        solution: |
+          ```java
+          given().contentType(ContentType.TEXT).body("name=X")
+              .when().put("/products/1").then().statusCode(415);
+          ```
+    interview_questions:
+      blocks:
+      - type: qa
+        items:
+        - q: What is the difference between PUT and PATCH?
+          a: PUT replaces the whole resource with the representation sent; PATCH applies a partial change.
+        - q: Why is PUT idempotent?
+          a: It sets the resource to a given state; setting the same state again changes nothing.
+        - q: What should happen to fields missing from a PUT body?
+          a: Either the request is rejected (400) or the fields are reset to defaults; the API must document which, and tests check it.
+    topic_assessment:
+      blocks:
+      - type: qa
+        items:
+        - q: Is PUT safe?
+          a: No — it changes data — but it is idempotent.
+        - q: Which status for a PUT that created a resource?
+          a: '201.'
+        - q: Which status for a PUT on an unknown id when the API does not upsert?
+          a: '404.'

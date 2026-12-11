@@ -1,0 +1,278 @@
+slug: playwright-config-file-options
+title: The Playwright Config File, Option by Option
+summary: 'A tour of playwright.config.ts: test discovery and output folders, timeouts at every level, parallel workers, retries,
+  forbidOnly and maxFailures, metadata, the use block (baseURL, test id attribute, action and navigation timeouts, evidence,
+  locale) and webServer.'
+baseDifficulty: intermediate
+estMinutes: 35
+technologies:
+- playwright
+- typescript
+techVersionNote: '@playwright/test 1.65.2, allure-playwright 3.16.0, allure 3.33.0, Node.js 24, Windows 11; config project
+  on port 3451. Examples run.'
+provenance:
+  authorKind: ai
+  model: claude-opus-5-5
+  promptVersion: deep-playwright-2
+prerequisites:
+- slug: playwright-configuration-and-projects
+  strength: recommended
+objectives:
+  beginner:
+  - Read a real config file and explain each option.
+  - Set the right timeout at the right level.
+  intermediate:
+  - Make the config behave differently in CI.
+  - Configure webServer for local and CI runs.
+references:
+- url: https://playwright.dev/docs/test-configuration
+  title: Test configuration
+  publisher: Playwright
+  isOfficial: true
+- url: https://playwright.dev/docs/api/class-testconfig
+  title: TestConfig
+  publisher: Playwright
+  isOfficial: true
+- url: https://playwright.dev/docs/test-timeouts
+  title: Timeouts
+  publisher: Playwright
+  isOfficial: true
+- url: https://playwright.dev/docs/test-webserver
+  title: Web server
+  publisher: Playwright
+  isOfficial: true
+levels:
+  beginner:
+    what_is:
+      blocks:
+      - type: paragraph
+        text: '`playwright.config.ts` exports `defineConfig({...})`. Top-level options control the runner (where tests are,
+          how many workers, retries, reporters); `use` sets defaults for every test''s browser context and page; `projects`
+          repeat the suite with different `use` values; `webServer` starts the app.'
+    why_exists:
+      blocks:
+      - type: paragraph
+        text: One file decides how the whole suite behaves on a laptop and in CI. Knowing every option lets a tester fix slowness,
+          flakiness and noisy reports without touching tests.
+    analogy:
+      blocks:
+      - type: paragraph
+        text: 'The settings page of a game: difficulty, controls, graphics — set once, every level uses them.'
+    simple_explanation:
+      blocks:
+      - type: table
+        headers:
+        - Timeout
+        - Option
+        - Default
+        rows:
+        - - Whole test incl. fixtures
+          - '`timeout`'
+          - 30 s
+        - - Each expect retry loop
+          - '`expect.timeout`'
+          - 5 s
+        - - Each action (click, fill)
+          - '`use.actionTimeout`'
+          - none (test timeout applies)
+        - - Each navigation
+          - '`use.navigationTimeout`'
+          - none
+        - - Whole run
+          - '`globalTimeout`'
+          - none
+    practical_implementation:
+      blocks:
+      - type: paragraph
+        text: 'Setup for this lesson: a separate npm project (the "config project") with the practice web shop copied next
+          to it on port 3451, the Allure packages, and the files below. Run `npm install`, `npx playwright install chromium`,
+          then `npm test`.'
+      - type: code
+        language: json
+        caption: package.json
+        code: |
+          {
+            "name": "playwright-suite-config",
+            "private": true,
+            "scripts": {
+              "test": "playwright test",
+              "allure": "allure generate reports/allure-results --output reports/allure-report"
+            },
+            "devDependencies": {
+              "@playwright/test": "1.65.2",
+              "@types/node": "26.6.11",
+              "allure": "3.33.0",
+              "allure-playwright": "3.16.0"
+            }
+          }
+      - type: code
+        language: typescript
+        caption: playwright.config.ts
+        code: |
+          import { defineConfig, devices } from '@playwright/test';
+
+          const isCI = !!process.env.CI;
+
+          export default defineConfig({
+            testDir: './tests',
+            testMatch: '**/*.spec.ts',
+            outputDir: './test-results',
+            snapshotPathTemplate: '{testDir}/__screenshots__/{testFilePath}/{arg}{ext}',
+
+            timeout: 30_000,                 // per test (fixtures included)
+            globalTimeout: isCI ? 30 * 60_000 : 0,
+            expect: { timeout: 5_000, toHaveScreenshot: { maxDiffPixelRatio: 0.01 } },
+
+            fullyParallel: true,
+            workers: isCI ? 2 : undefined,
+            retries: isCI ? 2 : 0,
+            forbidOnly: isCI,                // a stray test.only fails the CI run
+            maxFailures: isCI ? 10 : 0,      // stop a broken run early
+
+            globalSetup: './global-setup.ts',
+            globalTeardown: './global-teardown.ts',
+            metadata: { app: 'practice-web', build: process.env.BUILD_ID ?? 'local' },
+
+            reporter: [
+              ['list'],
+              ['html', { open: 'never', outputFolder: 'reports/html' }],
+              ['junit', { outputFile: 'reports/junit.xml' }],
+              ['json', { outputFile: 'reports/results.json' }],
+              ['allure-playwright', { resultsDir: 'reports/allure-results' }],
+              ['./failure-summary-reporter.ts'],
+            ],
+
+            use: {
+              baseURL: 'http://localhost:3451',
+              testIdAttribute: 'data-testid',
+              actionTimeout: 10_000,
+              navigationTimeout: 15_000,
+              trace: 'on-first-retry',
+              screenshot: 'only-on-failure',
+              video: 'retain-on-failure',
+              locale: 'en-GB',
+              timezoneId: 'Europe/London',
+            },
+
+            webServer: {
+              command: 'node practice-web.mjs',
+              url: 'http://localhost:3451',
+              env: { PORT: '3451' },
+              reuseExistingServer: !isCI,
+              timeout: 60_000,
+              stdout: 'ignore',
+            },
+
+            projects: [
+              { name: 'setup', testMatch: /.*\.setup\.ts/ },
+              {
+                name: 'chromium',
+                use: { ...devices['Desktop Chrome'], storageState: '.auth/alice.json' },
+                dependencies: ['setup'],
+              },
+              {
+                name: 'mobile-smoke',
+                grep: /@smoke/,
+                use: { ...devices['Pixel 7'], storageState: '.auth/alice.json' },
+                dependencies: ['setup'],
+              },
+            ],
+          });
+      - type: table
+        caption: The options used above
+        headers:
+        - Option in the file
+        - What it does
+        - When a tester changes it
+        rows:
+        - - '`testDir`, `testMatch`'
+          - Where tests are found
+          - Separate API/UI folders
+        - - '`outputDir`'
+          - Traces, screenshots, videos per test
+          - CI artefact path
+        - - '`snapshotPathTemplate`'
+          - Where screenshot baselines live
+          - Shared baselines across OSes
+        - - '`fullyParallel`, `workers`'
+          - Parallelism
+          - Memory-bound CI agents
+        - - '`retries`'
+          - Attempts after failure
+          - CI only
+        - - '`forbidOnly`'
+          - Fail if `test.only` is committed
+          - Always true in CI
+        - - '`maxFailures`'
+          - Stop after N failures
+          - Broken deploys
+        - - '`metadata`'
+          - Shown in reports
+          - Build numbers, environment
+        - - '`use.baseURL`'
+          - '`goto(''/cart'')` is relative to it'
+          - Per environment via env var
+        - - '`use.testIdAttribute`'
+          - Attribute for getByTestId
+          - Apps using `data-qa`
+        - - '`use.trace/screenshot/video`'
+          - Automatic evidence
+          - CI vs local
+        - - '`webServer`'
+          - Starts the app, waits for the URL
+          - Local runs; `reuseExistingServer` locally
+      - type: paragraph
+        text: In the run, the config started the practice shop on port 3451, ran global setup, the setup project and the tests,
+          and wrote every report. Global setup, projects and reporters each have their own lesson.
+    common_mistakes:
+      blocks:
+      - type: list
+        items:
+        - Raising the test timeout when one action is slow — use `actionTimeout` or a per-assertion timeout.
+        - Hard-coding `baseURL` — read it from an environment variable for staging runs.
+        - '`reuseExistingServer: true` in CI, testing a stale server.'
+    exercises_beginner:
+      blocks:
+      - type: exercise
+        prompt: Make baseURL come from `BASE_URL` with localhost as fallback.
+        solution: '`baseURL: process.env.BASE_URL ?? ''http://localhost:3451''`.'
+    topic_assessment:
+      blocks:
+      - type: qa
+        items:
+        - q: Which timeout covers fixtures?
+          a: The test `timeout`.
+        - q: What does forbidOnly prevent?
+          a: A committed `test.only` silently shrinking the CI run.
+  intermediate:
+    internals:
+      blocks:
+      - type: paragraph
+        text: 'The config is loaded in the main process and in every worker (it is plain TypeScript, so environment logic
+          runs in each). `use` values become fixture option values: `baseURL` is the `baseURL` fixture, which the `context`
+          fixture applies. Project `use` is merged over the top-level `use`.'
+    practical_implementation:
+      blocks:
+      - type: steps
+        items:
+        - title: One config, environment variables
+          text: '`BASE_URL`, `CI`, `WORKERS`.'
+        - title: Comment the unusual
+          text: Every non-default option gets a reason in a comment.
+    scenarios:
+      blocks:
+      - type: qa
+        items:
+        - q: CI agents run out of memory.
+          a: Lower `workers` in CI; consider sharding across machines instead.
+    common_mistakes:
+      blocks:
+      - type: list
+        items:
+        - Several configs copied and drifting — use projects or a small shared base object.
+    exercises_intermediate:
+      blocks:
+      - type: exercise
+        prompt: Add a second webServer for an API on port 3454, started before tests.
+        solution: '`webServer: [ {…shop…}, { command: ''node api.mjs'', url: ''http://localhost:3454/health'', reuseExistingServer:
+          !isCI } ]`.'

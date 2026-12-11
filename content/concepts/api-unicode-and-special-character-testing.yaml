@@ -1,0 +1,198 @@
+slug: api-unicode-and-special-character-testing
+title: 'API Negative Testing: Unicode, Special Characters and Injection-Shaped Input'
+summary: How to test text fields with Unicode (accents, emoji, right-to-left, combining marks), special characters, whitespace and injection-shaped strings — checking storage, length rules, encoding in responses and safe handling.
+baseDifficulty: intermediate
+estMinutes: 30
+technologies:
+- api-testing
+- java
+techVersionNote: REST Assured 7.0.0 (json-path-gpath, xml-path-gpath), Jackson 2.23.0, JUnit 6.1.3, Java 17+. Written for the API labs; not yet run (audit pending).
+provenance:
+  authorKind: ai
+  model: claude-opus-5-5
+  promptVersion: deep-api-2
+prerequisites:
+- slug: api-practice-labs-setup
+  strength: required
+- slug: http-4xx-client-error-status-codes
+  strength: recommended
+objectives:
+  beginner:
+  - Test round-trips of Unicode text.
+  - Test length rules with multi-byte characters.
+  - Check injection-shaped strings are stored safely and returned encoded.
+references:
+- url: https://www.rfc-editor.org/rfc/rfc8259
+  title: RFC 8259 — The JSON Data Interchange Format
+  publisher: IETF
+  isOfficial: true
+- url: https://owasp.org/API-Security/editions/2023/en/0x11-t10/
+  title: OWASP API Security Top 10 (2023)
+  publisher: OWASP
+  isOfficial: true
+levels:
+  beginner:
+    what_is:
+      blocks:
+      - type: paragraph
+        text: Text is where internationalisation bugs and many security bugs live. Names like `Zoë`, `محمد`, `山田` or `🙂` must be stored and returned unchanged; length limits must count **characters**, not bytes or UTF-16 units; and strings that look like SQL, HTML or template code must be treated as plain data. These tests are cheap to write as a table and find real defects.
+    why_exists:
+      blocks:
+      - type: heading
+        text: When a tester uses this
+      - type: list
+        items:
+        - 'Any free-text field: names, addresses, comments, search.'
+        - Systems with users in several countries.
+        - Data that is later shown in web pages, emails, PDFs or CSV exports.
+        - Search and filter parameters.
+    simple_explanation:
+      blocks:
+      - type: table
+        caption: Test strings
+        headers:
+        - Category
+        - Examples
+        - What can break
+        rows:
+        - - Accents
+          - '`Zoë`, `Ålborg`, `François`'
+          - 'Encoding (mojibake: ZoÃ«)'
+        - - Non-Latin scripts
+          - '`山田`, `Москва`, `محمد` (right-to-left)'
+          - Storage, sorting, display
+        - - Emoji
+          - '`🙂`, `👩‍💻` (several code points)'
+          - Length rules, 3-byte MySQL utf8
+        - - Combining marks
+          - '`e` + U+0301 vs `é`'
+          - Equality and uniqueness
+        - - Whitespace
+          - leading/trailing spaces, tab, NBSP, zero-width space
+          - Trimming, duplicates
+        - - Control characters
+          - '`\u0000`, `\n`, `\r\n`'
+          - Truncation, log injection, CSV breakage
+        - - Injection-shaped
+          - '`'' OR ''1''=''1`, `<script>`, `{{7*7}}`, `${7*7}`'
+          - Must be stored and returned as text
+    practical_implementation:
+      blocks:
+      - type: paragraph
+        text: 'Start the API lab first (`node api-lab.mjs`, port 3461) — see *API Practice Labs: Setup*. The lab counts name length in characters (code points).'
+      - type: code
+        language: java
+        caption: src/test/java/com/example/api/UnicodeTest.java
+        code: |
+          package com.example.api;
+
+          import static io.restassured.RestAssured.*;
+          import static org.hamcrest.Matchers.*;
+          import static org.junit.jupiter.api.Assertions.*;
+
+          import java.util.HashMap;
+          import java.util.Map;
+          import org.junit.jupiter.api.Test;
+          import org.junit.jupiter.params.ParameterizedTest;
+          import org.junit.jupiter.params.provider.ValueSource;
+
+          class UnicodeTest extends LabTest {
+
+                 static Map<String, Object> valid() {
+                  return new HashMap<>(Map.of("name", "Mug", "category", "home", "price", 4.5, "stock", 3));
+              }
+
+              static io.restassured.response.Response create(Object body) {
+                  return given().contentType("application/json").body(body).post("/products");
+              }
+
+              @ParameterizedTest(name = "{0}") // Example 1: round trip — what goes in comes out
+              @ValueSource(strings = {"Zoë's lamp", "山田のランプ", "Лампа", "مصباح", "Lamp 🙂", "Dev 👩‍💻", "Tab\tname"})
+              void roundTrip(String name) {
+                  Map<String, Object> body = valid();
+                  body.put("name", name);
+                  int id = create(body).then().statusCode(201).extract().path("id");
+                  get("/products/{id}", id).then().body("name", equalTo(name));
+              }
+
+              @Test // Example 2: 50 emoji is 50 characters (not 100 UTF-16 units or 200 bytes)
+              void lengthCountsCharacters() {
+                  Map<String, Object> body = valid();
+                  body.put("name", "🙂".repeat(50));
+                  create(body).then().statusCode(201);
+                  body.put("name", "🙂".repeat(51));
+                  create(body).then().statusCode(400);
+              }
+
+              @ParameterizedTest(name = "{0}") // Example 3: injection-shaped input is just text
+              @ValueSource(strings = {"' OR '1'='1", "Robert'); DROP TABLE products;--", "<script>alert(1)</script>", "{{7*7}}", "${7*7}", "../../etc/passwd"})
+              void injectionShapedIsStoredLiterally(String name) {
+                  Map<String, Object> body = valid();
+                  body.put("name", name);
+                  int id = create(body).then().statusCode(201).extract().path("id");
+                  get("/products/{id}", id).then().body("name", equalTo(name));
+                  get("/products").then().body("total", equalTo(7));   // nothing else happened
+              }
+
+              @Test // Example 4: XML output escapes special characters
+              void xmlEscaping() {
+                  Map<String, Object> body = valid();
+                  body.put("name", "<b>Tom & Jerry</b>");
+                  int id = create(body).then().statusCode(201).extract().path("id");
+                  given().accept("application/xml").get("/products/{id}", id).then()
+                      .body(containsString("&lt;b&gt;Tom &amp; Jerry&lt;/b&gt;"));
+              }
+
+              @Test // Example 5: whitespace-only names are refused, surrounding spaces are a design decision
+              void whitespace() {
+                  Map<String, Object> body = valid();
+                  body.put("name", "\u00A0\u200B ");
+                  create(body).then().statusCode(anyOf(is(400), is(201)));   // document and assert the API's actual rule
+              }
+
+              @Test // Example 6: Unicode in query parameters is encoded and decoded correctly
+              void unicodeQuery() {
+                  given().queryParam("q", "Zoë 🙂").get("/echo").then().body("query.q", equalTo("Zoë 🙂"));
+              }
+          }
+    common_mistakes:
+      blocks:
+      - type: list
+        items:
+        - '**Testing only ASCII.** Most encoding bugs need at least one accent and one emoji.'
+        - '**Length rules in bytes or UTF-16 units** without the requirement saying so.'
+        - '**Treating stored `<script>` as a pass/fail of the API alone.** The API should store text; the *output* (HTML, CSV, PDF) must encode it — test those too.'
+        - '**Ignoring normalisation.** `é` composed and decomposed may create ''duplicate'' users.'
+    exercises_beginner:
+      blocks:
+      - type: exercise
+        prompt: Write a test that a product name with a zero-width space between letters (`Mu\u200Bg`) is either refused or stored exactly. Why does it matter?
+        solution: |
+          ```java
+          Map<String, Object> body = valid();
+          body.put("name", "Mu\u200Bg");
+          var r = create(body);
+          if (r.statusCode() == 201) get("/products/{id}", r.<Integer>path("id")).then().body("name", equalTo("Mu\u200Bg"));
+          else r.then().statusCode(400);
+          ```
+          Invisible characters let people create look-alike names (spoofing) and break search; the rule should be decided explicitly.
+    interview_questions:
+      blocks:
+      - type: qa
+        items:
+        - q: Which Unicode cases would you always include?
+          a: Accented Latin, a non-Latin script, a right-to-left script, emoji (including multi-code-point ones), combining marks and invisible/whitespace characters.
+        - q: How should an API handle `' OR '1'='1` in a name?
+          a: Store and return it as plain text; parameterised queries make it harmless. Any error or changed data indicates injection risk.
+        - q: What is mojibake?
+          a: Garbled text from decoding bytes with the wrong encoding, e.g. 'ZoÃ«' instead of 'Zoë'.
+    topic_assessment:
+      blocks:
+      - type: qa
+        items:
+        - q: How many characters is "🙂"?
+          a: One character (one code point), though two UTF-16 units and four UTF-8 bytes.
+        - q: What should happen to `<script>` text in an API?
+          a: Stored as text; encoded when output in HTML/XML.
+        - q: Name a right-to-left script.
+          a: Arabic or Hebrew.

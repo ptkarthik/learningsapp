@@ -1,0 +1,173 @@
+slug: pact-provider-states
+title: 'Pact: Provider States and Values Injected from Them'
+summary: How provider states put the provider into the situation each interaction needs, how @State methods set up and tear down data, and how to inject provider-generated values such as tokens and ids into requests.
+baseDifficulty: intermediate
+estMinutes: 35
+technologies:
+- api-testing
+- java
+techVersionNote: Pact JVM 4.7.7 (junit5 consumer/provider, Pact spec V4), JUnit 6.1.3 via junit-bom, Java 17+. Not yet run (audit pending).
+provenance:
+  authorKind: ai
+  model: claude-opus-5-5
+  promptVersion: deep-api-2
+prerequisites:
+- slug: pact-consumer-tests
+  strength: required
+- slug: wiremock-stubbing-and-request-matching
+  strength: recommended
+objectives:
+  beginner:
+  - Name provider states well.
+  - Implement @State setup and teardown.
+  - Inject provider-generated values (tokens, ids) into requests.
+references:
+- url: https://docs.pact.io/getting_started/provider_states
+  title: Pact — Provider states
+  publisher: Pact Foundation
+  isOfficial: true
+- url: https://docs.pact.io/implementation_guides/jvm/provider/junit5
+  title: Pact JVM — JUnit 5 provider
+  publisher: Pact Foundation
+  isOfficial: true
+levels:
+  beginner:
+    what_is:
+      blocks:
+      - type: paragraph
+        text: An interaction like "a request for book 1" only makes sense if book 1 exists. The consumer records that assumption as a **provider state** (`given("book 1 exists")`). During verification the provider runs a matching `@State("book 1 exists")` method first — inserting data, resetting a database, or configuring stubs. A state method can also **return values** (a real token, a generated id) that replace placeholders in the recorded request, using `headerFromProviderState`, `pathFromProviderState` and similar DSL methods.
+    why_exists:
+      blocks:
+      - type: heading
+        text: When a tester uses this
+      - type: list
+        items:
+        - Every interaction that depends on data.
+        - Authenticated requests (real tokens are only known at verification time).
+        - Error cases ("book 999 does not exist", "account is locked").
+    simple_explanation:
+      blocks:
+      - type: table
+        caption: Good and bad state names
+        headers:
+        - Bad
+        - Better
+        rows:
+        - - '"setup"'
+          - '"book 1 exists"'
+        - - '"test data loaded"'
+          - '"alice has 2 orders"'
+        - - '"error"'
+          - '"payment service is unavailable"'
+        - - '"book with id 123 and title X and year Y"'
+          - '"a book exists" + parameters'
+      - type: callout
+        tone: note
+        text: States describe *what is true*, not *how to set it up*. The consumer must not care whether the provider uses SQL inserts, API calls or stubs.
+    practical_implementation:
+      blocks:
+      - type: paragraph
+        text: 'The examples use the `shop-contract-tests` project from Pact: Consumer Tests (its `pom.xml` and `BooksClient`). The consumer is the shop; the provider is the practice books API (port 3333).'
+      - type: code
+        language: java
+        caption: 'Provider side: states with setup, teardown and returned values (Example 1)'
+        code: |+
+          @State(value = "book 1 exists", action = StateChangeAction.SETUP)
+          void bookOneExists() throws Exception {
+              post("/reset", null);                       // seed data contains book 1
+          }
+
+          @State(value = "book 1 exists", action = StateChangeAction.TEARDOWN)
+          void cleanUp() throws Exception {
+              post("/reset", null);
+          }
+
+          @State("alice is logged in")                    // returns values for the request
+          Map<String, Object> aliceLoggedIn() throws Exception {
+              post("/reset", null);
+              String body = post("/auth/login", "{\"username\": \"alice\", \"password\": \"alice-pass\"}");
+              return Map.of("token", new ObjectMapper().readTree(body).path("token").asText());
+          }
+
+      - type: code
+        language: java
+        caption: 'Consumer side: placeholders filled by the provider state (Example 2)'
+        code: |+
+          .given("alice is logged in")
+          .uponReceiving("a request to add a book")
+              .method("POST").path("/books")
+              // ${token} is replaced at verification time by the value returned from the @State method;
+              // "Bearer example-token" is what the mock server expects during the consumer test.
+              .headerFromProviderState("Authorization", "Bearer ${token}", "Bearer example-token")
+
+      - type: code
+        language: java
+        caption: States with parameters (Example 3)
+        code: |+
+          // Consumer
+          .given("a book exists", Map.of("id", 42, "title", "Refactoring"))
+          .uponReceiving("a request for book 42")
+              .method("GET").path("/books/42")
+
+          // Provider
+          @State("a book exists")
+          void aBookExists(Map<String, Object> params) {
+              booksRepository.insert((Integer) params.get("id"), (String) params.get("title"));
+          }
+
+      - type: code
+        language: java
+        caption: An id generated by the provider used in the path (Example 4)
+        code: |+
+          // Consumer
+          .given("a book was just created")
+          .uponReceiving("a request for the new book")
+              .method("GET").pathFromProviderState("/books/${bookId}", "/books/4")
+
+          // Provider
+          @State("a book was just created")
+          Map<String, Object> created() throws Exception {
+              String json = post("/books", "{\"title\":\"New\",\"author\":\"A\",\"year\":2020}", adminToken());
+              return Map.of("bookId", new ObjectMapper().readTree(json).path("id").asInt());
+          }
+
+    common_mistakes:
+      blocks:
+      - type: list
+        items:
+        - '**States that depend on order** ("after the previous test"). Each state must set everything up itself.'
+        - '**Hard-coded tokens in pacts.** They expire; inject them from states.'
+        - '**Different spelling of state names** between consumer and provider — verification reports a missing state.'
+        - '**Huge, generic states** ("full test data loaded") that hide what each interaction needs.'
+    exercises_beginner:
+      blocks:
+      - type: exercise
+        prompt: The consumer needs "alice has no books". Write the provider state method for the books API.
+        solution: |
+          ```java
+          @State("alice has no books")
+          void aliceHasNoBooks() throws Exception {
+              post("/reset", null);
+              // the seed data gives alice no books of her own; if it did, delete them here with an admin token
+          }
+          ```
+    interview_questions:
+      blocks:
+      - type: qa
+        items:
+        - q: What is a provider state?
+          a: A named precondition the consumer assumes for an interaction; the provider sets it up before replaying the request.
+        - q: How do you handle authentication in Pact?
+          a: The consumer uses a placeholder (headerFromProviderState) with an example token; the provider's state method logs in and returns the real token.
+        - q: Who implements provider states?
+          a: The provider team, in the verification test code.
+    topic_assessment:
+      blocks:
+      - type: qa
+        items:
+        - q: Consumer DSL method that names a state?
+          a: '`given(...)`.'
+        - q: Provider annotation for a state method?
+          a: '`@State`.'
+        - q: DSL method for a header filled from a state?
+          a: '`headerFromProviderState`.'

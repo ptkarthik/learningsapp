@@ -1,0 +1,327 @@
+slug: jmeter-extractors-and-correlation
+title: 'JMeter: Extractors and Correlation — JSON, Regex and Boundary'
+summary: Correlation means capturing dynamic values (tokens, ids, CSRF fields) from one response and sending them in later
+  requests. Use the JSON Extractor, Regular Expression Extractor and Boundary Extractor, pick random matches, and set defaults
+  that make failures obvious.
+baseDifficulty: intermediate
+estMinutes: 35
+technologies:
+- performance-testing
+- java
+techVersionNote: JMeter 5.6.3 (Java 21, eclipse-temurin:21-jre) in Docker 29.10.1, non-GUI mode against the practice API;
+  plans run on 2026-12-07.
+provenance:
+  authorKind: ai
+  model: claude-opus-5-5
+  promptVersion: deep-devops-1
+prerequisites:
+- slug: load-testing-with-jmeter
+  strength: recommended
+- slug: jmeter-config-elements
+  strength: recommended
+objectives:
+  beginner:
+  - Explain correlation.
+  - Extract values with JSON, regex and boundary extractors.
+  intermediate:
+  - Pick random or all matches.
+  - Debug failed correlation.
+references:
+- url: https://jmeter.apache.org/usermanual/component_reference.html#JSON_Extractor
+  title: JSON Extractor
+  publisher: Apache JMeter
+  isOfficial: true
+- url: https://jmeter.apache.org/usermanual/component_reference.html#Regular_Expression_Extractor
+  title: Regular Expression Extractor
+  publisher: Apache JMeter
+  isOfficial: true
+- url: https://jmeter.apache.org/usermanual/component_reference.html#Boundary_Extractor
+  title: Boundary Extractor
+  publisher: Apache JMeter
+  isOfficial: true
+levels:
+  beginner:
+    what_is:
+      blocks:
+      - type: paragraph
+        text: '**Correlation** is reusing a value the server generated: an auth token, a created order id, a CSRF token, a
+          session id in a URL. An **extractor** is a post-processor that reads the response of its sampler and stores a value
+          in a variable.'
+    why_exists:
+      blocks:
+      - type: paragraph
+        text: Recorded or hard-coded values expire. Without correlation, every request after login fails with 401, or every
+          user works on the same order id.
+      - type: callout
+        tone: tip
+        text: 'Every realistic journey: log in and reuse the token, create an entity and fetch/delete it by id, pick a random
+          product from a list page.'
+        title: When a tester uses this
+    analogy:
+      blocks:
+      - type: paragraph
+        text: At a cloakroom you get a ticket number; you must hand back that exact ticket later. Correlation is reading the
+          number off the ticket instead of always saying "number 42".
+    simple_explanation:
+      blocks:
+      - type: table
+        headers:
+        - Extractor
+        - Best for
+        - Example
+        rows:
+        - - JSON Extractor
+          - JSON APIs
+          - '`$.token`, `$.items[*].id`'
+        - - Regular Expression Extractor
+          - Any text, headers, HTML
+          - '`"tokenType":"(\w+)"`'
+        - - Boundary Extractor
+          - Text between two fixed strings, fastest
+          - left `"expiresIn":` right `}`
+        - - CSS Selector Extractor
+          - HTML
+          - '`input[name=csrf]` attribute `value`'
+        - - XPath / XPath2 Extractor
+          - XML
+          - '`//order/@id`'
+      - type: table
+        headers:
+        - Match No.
+        - Meaning
+        rows:
+        - - '1'
+          - First match
+        - - '0'
+          - A random match
+        - - '-1'
+          - 'All matches: `name_1`, `name_2`, …, `name_matchNr`'
+    practical_implementation:
+      blocks:
+      - type: paragraph
+        text: All examples use one test plan, `books-journey.jmx`, against the practice books API from the API testing lessons
+          (running in a container named `ddo-api` on port 3480, on a Docker network `ddo-perf`). JMeter itself runs from a
+          small image so every reader gets the same version.
+      - type: heading
+        text: Worked example 1 — token from login (JSON Extractor)
+      - type: code
+        language: xml
+        caption: Login sampler with three extractors and an assertion
+        code: |
+          <HTTPSamplerProxy guiclass="HttpTestSampleGui" testclass="HTTPSamplerProxy" testname="POST /auth/login">
+            <stringProp name="HTTPSampler.path">/auth/login</stringProp>
+            <stringProp name="HTTPSampler.method">POST</stringProp>
+            <boolProp name="HTTPSampler.postBodyRaw">true</boolProp>
+            <elementProp name="HTTPsampler.Arguments" elementType="Arguments">
+              <collectionProp name="Arguments.arguments">
+                <elementProp name="" elementType="HTTPArgument">
+                  <boolProp name="HTTPArgument.always_encode">false</boolProp>
+                  <stringProp name="Argument.value">{"username":"${username}","password":"${password}"}</stringProp>
+                  <stringProp name="Argument.metadata">=</stringProp>
+                </elementProp>
+              </collectionProp>
+            </elementProp>
+          </HTTPSamplerProxy>
+          <hashTree>
+            <JSONPostProcessor guiclass="JSONPostProcessorGui" testclass="JSONPostProcessor" testname="JSON Extractor: token">
+              <stringProp name="JSONPostProcessor.referenceNames">token</stringProp>
+              <stringProp name="JSONPostProcessor.jsonPathExprs">$.token</stringProp>
+              <stringProp name="JSONPostProcessor.match_numbers">1</stringProp>
+              <stringProp name="JSONPostProcessor.defaultValues">NO_TOKEN</stringProp>
+            </JSONPostProcessor>
+            <hashTree/>
+            <RegexExtractor guiclass="RegexExtractorGui" testclass="RegexExtractor" testname="Regex Extractor: tokenType">
+              <stringProp name="RegexExtractor.useHeaders">false</stringProp>
+              <stringProp name="RegexExtractor.refname">tokenType</stringProp>
+              <stringProp name="RegexExtractor.regex">"tokenType":"(\w+)"</stringProp>
+              <stringProp name="RegexExtractor.template">$1$</stringProp>
+              <stringProp name="RegexExtractor.default">NONE</stringProp>
+              <stringProp name="RegexExtractor.match_number">1</stringProp>
+            </RegexExtractor>
+            <hashTree/>
+            <BoundaryExtractor guiclass="BoundaryExtractorGui" testclass="BoundaryExtractor" testname="Boundary Extractor: expiresIn">
+              <stringProp name="BoundaryExtractor.useHeaders">false</stringProp>
+              <stringProp name="BoundaryExtractor.refname">expiresIn</stringProp>
+              <stringProp name="BoundaryExtractor.lboundary">"expiresIn":</stringProp>
+              <stringProp name="BoundaryExtractor.rboundary">}</stringProp>
+              <stringProp name="BoundaryExtractor.default">0</stringProp>
+              <stringProp name="BoundaryExtractor.match_number">1</stringProp>
+            </BoundaryExtractor>
+            <hashTree/>
+            <JSONPathAssertion guiclass="JSONPathAssertionGui" testclass="JSONPathAssertion" testname="JSON Assertion: tokenType is Bearer">
+              <stringProp name="JSON_PATH">$.tokenType</stringProp>
+              <stringProp name="EXPECTED_VALUE">Bearer</stringProp>
+              <boolProp name="JSONVALIDATION">true</boolProp>
+              <boolProp name="EXPECT_NULL">false</boolProp>
+              <boolProp name="INVERT">false</boolProp>
+              <boolProp name="ISREGEX">false</boolProp>
+            </JSONPathAssertion>
+            <hashTree/>
+          </hashTree>
+      - type: paragraph
+        text: 'The same response is parsed three ways to show each extractor: JSON Extractor gets `$.token`, the Regex Extractor
+          gets the `tokenType` word with template `$1$`, the Boundary Extractor reads `expiresIn` between `"expiresIn":` and
+          `}`. The token is then used by the Bearer Header Manager: `Authorization: Bearer ${token}`.'
+      - type: heading
+        text: Worked example 2 — random id from a list
+      - type: code
+        language: xml
+        caption: JSON Extractor with match number 0
+        code: |
+          <JSONPostProcessor guiclass="JSONPostProcessorGui" testclass="JSONPostProcessor" testname="JSON Extractor: random book id">
+            <stringProp name="JSONPostProcessor.referenceNames">bookId</stringProp>
+            <stringProp name="JSONPostProcessor.jsonPathExprs">$.items[*].id</stringProp>
+            <stringProp name="JSONPostProcessor.match_numbers">0</stringProp>
+            <stringProp name="JSONPostProcessor.defaultValues">NOT_FOUND</stringProp>
+          </JSONPostProcessor>
+          <hashTree/>
+      - type: paragraph
+        text: '`$.items[*].id` matches every id on the page; match number `0` picks one at random per iteration, so users
+          spread across different books. The next sampler `GET /books/${bookId}` uses it, and a JSR223 Assertion confirms
+          the returned book has that id.'
+      - type: heading
+        text: Worked example 3 — id of the created entity
+      - type: code
+        language: xml
+        caption: createdId then DELETE /books/${createdId}
+        code: |
+          <JSONPostProcessor guiclass="JSONPostProcessorGui" testclass="JSONPostProcessor" testname="JSON Extractor: createdId">
+            <stringProp name="JSONPostProcessor.referenceNames">createdId</stringProp>
+            <stringProp name="JSONPostProcessor.jsonPathExprs">$.id</stringProp>
+            <stringProp name="JSONPostProcessor.match_numbers">1</stringProp>
+            <stringProp name="JSONPostProcessor.defaultValues">NONE</stringProp>
+          </JSONPostProcessor>
+          <hashTree/>
+          <HTTPSamplerProxy guiclass="HttpTestSampleGui" testclass="HTTPSamplerProxy" testname="DELETE /books/:id">
+            <stringProp name="HTTPSampler.path">/books/${createdId}</stringProp>
+            <stringProp name="HTTPSampler.method">DELETE</stringProp>
+            <elementProp name="HTTPsampler.Arguments" elementType="Arguments" guiclass="HTTPArgumentsPanel" testclass="Arguments">
+              <collectionProp name="Arguments.arguments"/>
+            </elementProp>
+          </HTTPSamplerProxy>
+      - type: code
+        language: bash
+        caption: Run the plan in non-GUI mode, write results and the HTML dashboard
+        code: |
+          docker build -t ddo-jmeter:5.6.3 .
+          docker run --rm --network ddo-perf -v "$PWD:/work" ddo-jmeter:5.6.3 \
+            -n -t books-journey.jmx -Jhost=ddo-api -Jport=3480 -Jusers=3 -Jloops=4 \
+            -l results.jtl -e -o report
+      - type: code
+        language: text
+        caption: Last summariser line of the run
+        code: |
+          summary =     91 in 00:00:04 =   21.6/s Avg:     3 Min:     1 Max:   105 Err:     0 (0.00%)
+      - type: paragraph
+        text: All 12 `GET /books/:id` samples passed the id-match assertion and all 4 deletes returned 204, which proves the
+          correlation worked for every iteration.
+    common_mistakes:
+      blocks:
+      - type: list
+        items:
+        - 'Empty default value: when extraction fails the next URL becomes `/books/` and you get a confusing 404/200. Use
+          defaults like `NOT_FOUND` so the failure is obvious.'
+        - 'Extractor placed at thread-group level: it then runs after every sampler and overwrites the variable with the default.'
+        - Greedy regex `(.*)` capturing far more than intended — use `(.+?)` or a precise class.
+        - Extracting from the wrong field (body vs headers vs URL).
+        - 'Not asserting the login: the test continues with `NO_TOKEN` and reports 401s as slow responses.'
+    exercises_beginner:
+      blocks:
+      - type: exercise
+        prompt: 'The login response returns a header `X-Session: abc123`. Extract it.'
+        solution: 'Regular Expression Extractor under the login sampler, Field to check = Response Headers, regex `X-Session:
+          (\S+)`, template `$1$`, match 1, default `NO_SESSION`.'
+      - type: exercise
+        prompt: Pick a random order id from `{"orders":[{"id":7},{"id":9}]}`.
+        solution: JSON Extractor `$.orders[*].id`, match number 0, default NOT_FOUND.
+    interview_questions:
+      blocks:
+      - type: qa
+        items:
+        - q: What is correlation and how do you find what to correlate?
+          a: Capturing server-generated dynamic values and reusing them. Record the flow twice and diff the requests; values
+            that differ and come from an earlier response need correlation.
+        - q: JSON Extractor vs Regex Extractor?
+          a: JSON Extractor understands structure and is readable for JSON; Regex works on any text including headers and
+            HTML but is fragile to formatting changes.
+        - q: How do you get all matches and loop over them?
+          a: Match number -1 creates `var_1..var_N` and `var_matchNr`; loop with a ForEach Controller using input prefix `var`.
+    topic_assessment:
+      blocks:
+      - type: qa
+        items:
+        - q: Match number 0 means?
+          a: A random match.
+        - q: Where must an extractor sit to read only one sampler's response?
+          a: As a child of that sampler.
+        - q: Why set a default value like NOT_FOUND?
+          a: So failed extraction is visible and can be asserted, instead of silently sending an empty value.
+  intermediate:
+    internals:
+      blocks:
+      - type: paragraph
+        text: Post-processors run after the sampler finishes and before assertions, in tree order. A post-processor at a higher
+          scope runs after **every** sampler in that scope. The JSON Extractor uses JSONPath (Jayway); with multiple expressions
+          you can extract several variables in one element by separating names, paths, match numbers and defaults with `;`.
+      - type: paragraph
+        text: Extracted values are thread variables, so each virtual user has its own token and ids.
+    practical_implementation:
+      blocks:
+      - type: heading
+        text: ForEach over all matches (not run)
+      - type: code
+        language: text
+        caption: Visit every book on the page
+        code: |
+          JSON Extractor:    name=bookIds  path=$.items[*].id  match=-1
+          ForEach Controller: input prefix=bookIds  output variable=bookId  ("Add _ before number" ticked)
+            HTTP Request GET /books/${bookId}
+      - type: heading
+        text: Extract several values in one JSON Extractor
+      - type: code
+        language: text
+        caption: Names, paths, match numbers and defaults separated by ;
+        code: |
+          Names:          token;tokenType
+          JSON paths:     $.token;$.tokenType
+          Match numbers:  1;1
+          Defaults:       NO_TOKEN;NONE
+      - type: heading
+        text: Debugging correlation
+      - type: list
+        items:
+        - Add a Debug PostProcessor or Debug Sampler and run 1 thread with View Results Tree in the GUI.
+        - Use the tester in View Results Tree (JSON Path Tester, RegExp Tester, Boundary Extractor Tester) on the real response.
+        - 'Assert the extracted value: a JSR223 Assertion or Response Assertion on the variable.'
+    scenarios:
+      blocks:
+      - type: steps
+        items:
+        - title: All requests after login return 401 under load but not with 1 user
+          text: Token extractor at thread-group level overwritten by later responses; or tokens shared via properties. Move
+            the extractor under the login sampler.
+        - title: CSRF token in a hidden HTML field
+          text: CSS Selector Extractor `input[name=_csrf]`, attribute `value`; send it as a form parameter.
+        - title: Recorded script with `sessionid=...` in URLs
+          text: Regex Extractor on the redirect Location header or the link, then replace the literal in all samplers.
+    common_mistakes:
+      blocks:
+      - type: list
+        items:
+        - Using regex on JSON whose key order is not guaranteed.
+        - Forgetting `$1$` template so the whole match (including the key) is stored.
+        - Correlating with properties (global) instead of variables (per thread).
+    exercises_intermediate:
+      blocks:
+      - type: exercise
+        prompt: Write a Boundary Extractor for `"orderId":"A-123",` .
+        solution: Left boundary `"orderId":"`, right boundary `"`, match 1, default NOT_FOUND.
+    interview_questions:
+      blocks:
+      - type: qa
+        items:
+        - q: How do you handle a token that expires during a long soak test?
+          a: Extract expiry with the token; before each request a JSR223 PreProcessor or If Controller checks time and re-logins
+            when needed; or log in per iteration if that matches real usage.
+        - q: Which extractor is fastest?
+          a: Boundary Extractor; it does plain string search with no regex or JSON parsing.

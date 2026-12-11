@@ -1,0 +1,765 @@
+slug: cucumber-gherkin-data-tables-and-parameter-types
+title: Cucumber — Gherkin Keywords, Data Tables, Doc Strings and Parameter Types
+summary: Every Gherkin keyword (Feature, Rule, Background, Scenario, Scenario Outline, Examples, the step keywords, tags, comments, languages), every built-in Cucumber expression parameter, optional and alternative text, regular expressions, custom parameter types, doc strings with types, and all data table conversions — lists, maps, typed rows with @DataTableType, transposed tables, default transformers and table diffs.
+baseDifficulty: intermediate
+estMinutes: 60
+technologies: [java]
+techVersionNote: Written for Cucumber JVM 8.1.0 (cucumber-bom) on the JUnit Platform 6.1.3 with junit-platform-suite, Jackson 2.23.0, Surefire 3.6.1, JDK 21 compiling for Java 17. Examples not yet run.
+provenance:
+  authorKind: ai
+  model: claude-opus-5-5
+  promptVersion: deep-java-stack-1
+prerequisites:
+  - { slug: cucumber-bdd-with-java, strength: required }
+  - { slug: junit-fundamentals, strength: recommended }
+objectives:
+  beginner:
+    - Use every Gherkin keyword correctly, including Rule, Background, Scenario Outline with several Examples blocks, But and *.
+    - Match steps with each built-in Cucumber expression parameter, optional text and alternatives.
+    - Read data tables as lists, lists of lists, maps and lists of maps, and pass multi-line text with doc strings.
+  intermediate:
+    - Define custom parameter types, data table types (entry, row, cell) and doc string types.
+    - Convert tables to objects automatically with Jackson-based default transformers and use @Transpose.
+    - Compare an expected table with actual data using DataTable.diff and unorderedDiff.
+references:
+  - url: https://cucumber.io/docs/gherkin/reference/
+    title: Gherkin Reference
+    publisher: Cucumber
+    isOfficial: true
+  - url: https://cucumber.io/docs/cucumber/cucumber-expressions/
+    title: Cucumber Expressions
+    publisher: Cucumber
+    isOfficial: true
+  - url: https://github.com/cucumber/cucumber-jvm/tree/main/cucumber-java
+    title: cucumber-java (README with data table and doc string types)
+    publisher: Cucumber
+    isOfficial: true
+  - url: https://github.com/cucumber/cucumber-jvm/tree/main/datatable
+    title: Cucumber JVM DataTable
+    publisher: Cucumber
+    isOfficial: true
+
+levels:
+  beginner:
+    what_is:
+      blocks:
+        - type: paragraph
+          text: >-
+            **Gherkin** is the structured language of `.feature` files; **Cucumber** matches each Gherkin step to a Java
+            method (a step definition) and converts the text of the step — numbers, quoted strings, tables, blocks of
+            text — into Java arguments. The introduction lesson used the basics. This lesson is the complete
+            reference for the language and for the conversions, because that is where real feature files get messy.
+        - type: table
+          caption: Gherkin keywords
+          headers: [Keyword, Purpose]
+          rows:
+            - ['`Feature:`', 'One per file: the capability, with free text below it for the description.']
+            - ['`Rule:`', 'A business rule inside a feature; groups the examples that illustrate it. May have its own Background.']
+            - ['`Background:`', 'Steps run before every scenario of the feature (or of the rule).']
+            - ['`Scenario:` / `Example:`', 'One concrete example. The two words are synonyms.']
+            - ['`Scenario Outline:` / `Scenario Template:`', 'A template run once per row of its Examples, with `<placeholders>`.']
+            - ['`Examples:` / `Scenarios:`', 'The table for an outline. An outline may have several, each with its own name and tags.']
+            - ['`Given` `When` `Then` `And` `But` `*`', 'Steps. Cucumber ignores which keyword is used when matching — they exist for the reader. `*` is a neutral bullet.']
+            - ['`"""` or ```` ``` ````', 'A doc string: multi-line text passed as the last argument.']
+            - ['`| a | b |`', 'A data table, passed as the last argument.']
+            - ['`@tag`', 'Tags on Feature, Rule, Scenario, Outline or Examples; inherited downwards.']
+            - ['`#`', 'A comment line. `# language: de` on the first line switches keywords to German (Funktionalität, Angenommen …).']
+    why_exists:
+      blocks:
+        - type: paragraph
+          text: >-
+            Business people, testers and developers should be able to read the same specification. That only works if
+            steps stay close to natural language ("the basket total is 12.50 EUR", a table of books) while the code
+            receives proper types (`BigDecimal`, `Book` objects). Parameter types, data table types and doc string types
+            do that translation once, so step definitions stay short and feature files stay readable.
+    analogy:
+      blocks:
+        - type: paragraph
+          text: >-
+            A feature file is a **recipe book**. A Scenario is one recipe, Background is the "before every recipe, wash
+            your hands" note, a Rule is a chapter ("Desserts"), and a Scenario Outline is a recipe with a table of
+            variations (vanilla, chocolate). Parameter types are the **kitchen scale** that turns "200 g" into a number,
+            and data table types turn the ingredients list into labelled jars on the counter.
+    simple_explanation:
+      blocks:
+        - type: heading
+          text: Built-in Cucumber expression parameters
+        - type: table
+          caption: Parameters and the Java types they give
+          headers: [Parameter, Matches, Java type]
+          rows:
+            - ['`{int}`', '`42`, `-7`', '`int`/`Integer`']
+            - ['`{long}`, `{short}`, `{byte}`, `{biginteger}`', 'Whole numbers', 'the matching type']
+            - ['`{float}`, `{double}`, `{bigdecimal}`', '`12.50`, `-0.5`, `.5`', 'the matching type']
+            - ['`{word}`', 'One word without spaces: `admin`', '`String`']
+            - ['`{string}`', 'Text in double or single quotes: `"Clean Code"` (quotes removed)', '`String`']
+            - ['`{}`', 'Anything — converted to the parameter''s declared type (enums work)', 'declared type']
+        - type: list
+          items:
+            - '**Optional text:** `I have {int} book(s)` matches "1 book" and "3 books".'
+            - '**Alternatives:** `I log in/sign in as {word}` matches both verbs (no spaces around `/`).'
+            - '**Escaping:** write `\(` and `\{` for literal brackets, `\/` for a literal slash.'
+            - '**Regular expressions:** a step text that starts with `^` or ends with `$` is treated as a regex; capture groups become arguments.'
+        - type: heading
+          text: Data table conversions
+        - type: table
+          caption: What a step-definition parameter can be for a table
+          headers: [Parameter type, Table shape]
+          rows:
+            - ['`DataTable`', 'Anything — read it with the methods below']
+            - ['`List<String>` / `List<Integer>`', 'One column (or one row)']
+            - ['`List<List<String>>`', 'Rows of cells, header included']
+            - ['`Map<String, String>`', 'Two columns: key | value (no header)']
+            - ['`List<Map<String, String>>`', 'First row is the header; each other row becomes a map']
+            - ['`Map<String, List<String>>`', 'First column is the key, the rest the values']
+            - ['`List<Book>`', 'Header + rows, with a `@DataTableType` (or default transformer) for `Book`']
+    practical_implementation:
+      blocks:
+        - type: paragraph
+          text: >-
+            The project specifies an in-memory library with loans and fines, so it needs no server. One runner class
+            finds every feature under `src/test/resources/features`.
+        - type: code
+          language: xml
+          caption: pom.xml
+          code: |
+            <?xml version="1.0" encoding="UTF-8"?>
+            <project xmlns="http://maven.apache.org/POM/4.0.0"
+                     xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+                     xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
+              <modelVersion>4.0.0</modelVersion>
+              <groupId>com.example</groupId>
+              <artifactId>cucumber-gherkin-reference</artifactId>
+              <version>1.0-SNAPSHOT</version>
+
+              <properties>
+                <maven.compiler.release>17</maven.compiler.release>
+                <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
+              </properties>
+
+              <dependencyManagement>
+                <dependencies>
+                  <dependency>
+                    <groupId>io.cucumber</groupId>
+                    <artifactId>cucumber-bom</artifactId>
+                    <version>8.1.0</version>
+                    <type>pom</type>
+                    <scope>import</scope>
+                  </dependency>
+                  <dependency>
+                    <groupId>org.junit</groupId>
+                    <artifactId>junit-bom</artifactId>
+                    <version>6.1.3</version>
+                    <type>pom</type>
+                    <scope>import</scope>
+                  </dependency>
+                </dependencies>
+              </dependencyManagement>
+
+              <dependencies>
+                <dependency>
+                  <groupId>io.cucumber</groupId>
+                  <artifactId>cucumber-java</artifactId>
+                  <scope>test</scope>
+                </dependency>
+                <dependency>
+                  <groupId>io.cucumber</groupId>
+                  <artifactId>cucumber-junit-platform-engine</artifactId>
+                  <scope>test</scope>
+                </dependency>
+                <dependency>
+                  <groupId>org.junit.platform</groupId>
+                  <artifactId>junit-platform-suite</artifactId>
+                  <scope>test</scope>
+                </dependency>
+                <dependency>
+                  <groupId>org.junit.jupiter</groupId>
+                  <artifactId>junit-jupiter-api</artifactId>
+                  <scope>test</scope>
+                </dependency>
+                <!-- Jackson: for the default table transformer below -->
+                <dependency>
+                  <groupId>com.fasterxml.jackson.core</groupId>
+                  <artifactId>jackson-databind</artifactId>
+                  <version>2.23.0</version>
+                  <scope>test</scope>
+                </dependency>
+                <dependency>
+                  <groupId>com.fasterxml.jackson.datatype</groupId>
+                  <artifactId>jackson-datatype-jdk8</artifactId>
+                  <version>2.23.0</version>
+                  <scope>test</scope>
+                </dependency>
+              </dependencies>
+
+              <build>
+                <plugins>
+                  <plugin>
+                    <groupId>org.apache.maven.plugins</groupId>
+                    <artifactId>maven-compiler-plugin</artifactId>
+                    <version>3.16.0</version>
+                  </plugin>
+                  <plugin>
+                    <groupId>org.apache.maven.plugins</groupId>
+                    <artifactId>maven-surefire-plugin</artifactId>
+                    <version>3.6.1</version>
+                  </plugin>
+                </plugins>
+              </build>
+            </project>
+        - type: code
+          language: java
+          caption: src/test/java/com/example/library/RunCucumberTest.java
+          code: |
+            package com.example.library;
+
+            import org.junit.platform.suite.api.ConfigurationParameter;
+            import org.junit.platform.suite.api.IncludeEngines;
+            import org.junit.platform.suite.api.SelectPackages;
+            import org.junit.platform.suite.api.Suite;
+
+            import static io.cucumber.junit.platform.engine.Constants.GLUE_PROPERTY_NAME;
+            import static io.cucumber.junit.platform.engine.Constants.PLUGIN_PROPERTY_NAME;
+
+            @Suite
+            @IncludeEngines("cucumber")
+            @SelectPackages("features")   // src/test/resources/features
+            @ConfigurationParameter(key = GLUE_PROPERTY_NAME, value = "com.example.library.steps")
+            @ConfigurationParameter(key = PLUGIN_PROPERTY_NAME, value = "pretty, summary")
+            public class RunCucumberTest { }
+        - type: heading
+          text: The system under test
+        - type: code
+          language: java
+          caption: src/main/java/com/example/library/Book.java
+          code: |
+            package com.example.library;
+
+            import java.math.BigDecimal;
+
+            public record Book(String isbn, String title, String author, int copies, BigDecimal price) { }
+        - type: code
+          language: java
+          caption: src/main/java/com/example/library/Library.java
+          code: |
+            package com.example.library;
+
+            import java.math.BigDecimal;
+            import java.time.LocalDate;
+            import java.time.temporal.ChronoUnit;
+            import java.util.ArrayList;
+            import java.util.LinkedHashMap;
+            import java.util.List;
+            import java.util.Map;
+
+            /** An in-memory library: a catalogue, loans and late fees. */
+            public class Library {
+                public enum Membership { BASIC, PREMIUM }
+
+                private final Map<String, Book> catalogue = new LinkedHashMap<>();
+                private final Map<String, Integer> onLoan = new LinkedHashMap<>();
+                private final List<String> notices = new ArrayList<>();
+
+                public void add(Book book) {
+                    catalogue.put(book.isbn(), book);
+                }
+
+                public List<Book> books() {
+                    return List.copyOf(catalogue.values());
+                }
+
+                public int available(String isbn) {
+                    return catalogue.get(isbn).copies() - onLoan.getOrDefault(isbn, 0);
+                }
+
+                public void lend(String isbn, int count) {
+                    if (available(isbn) < count) {
+                        throw new IllegalStateException("Only " + available(isbn) + " copies available");
+                    }
+                    onLoan.merge(isbn, count, Integer::sum);
+                }
+
+                /** 0.50 per late day for BASIC, nothing for the first 7 late days for PREMIUM. */
+                public BigDecimal lateFee(LocalDate due, LocalDate returned, Membership membership) {
+                    long late = Math.max(0, ChronoUnit.DAYS.between(due, returned));
+                    if (membership == Membership.PREMIUM) {
+                        late = Math.max(0, late - 7);
+                    }
+                    return new BigDecimal("0.50").multiply(BigDecimal.valueOf(late));
+                }
+
+                public void notify(String text) {
+                    notices.add(text);
+                }
+
+                public List<String> notices() {
+                    return notices;
+                }
+            }
+        - type: heading
+          text: A feature file that uses every keyword
+        - type: code
+          language: gherkin
+          caption: src/test/resources/features/loans.feature
+          code: |
+            @loans
+            Feature: Lending books
+              Members borrow books while copies are available,
+              and pay a fee when they return them late.
+
+              Background:
+                Given the catalogue contains:
+                  | isbn | title           | author          | copies | price |
+                  | 111  | Clean Code      | Robert C. Martin | 2      | 39.90 |
+                  | 222  | Refactoring     | Martin Fowler   | 1      | 44.50 |
+
+              Rule: A book can only be lent while copies are available
+
+                Example: Lending the last copy
+                  When a member borrows 1 copy of "Refactoring"
+                  Then 0 copies of "Refactoring" are available
+                  But 2 copies of "Clean Code" are still available
+
+                Example: No copies left
+                  Given 2 copies of "Clean Code" are on loan
+                  When a member tries to borrow 1 copy of "Clean Code"
+                  Then the loan is refused with "Only 0 copies available"
+
+              Rule: Late returns cost a fee, premium members have 7 free days
+
+                Scenario Outline: Fee for <membership> members
+                  Given a <membership> member's book was due on 2026-03-01
+                  When it is returned on <returned>
+                  Then the fee is <fee> EUR
+
+                  @basic
+                  Examples: Basic members pay from day one
+                    | membership | returned   | fee  |
+                    | BASIC      | 2026-03-01 | 0.00 |
+                    | BASIC      | 2026-03-05 | 2.00 |
+
+                  @premium
+                  Examples: Premium members get a week
+                    | membership | returned   | fee  |
+                    | PREMIUM    | 2026-03-08 | 0.00 |
+                    | PREMIUM    | 2026-03-11 | 1.50 |
+        - type: code
+          language: gherkin
+          caption: src/test/resources/features/catalogue.feature
+          code: |
+            Feature: Catalogue tables and texts
+
+              Scenario: Tables in all shapes
+                * the catalogue contains:
+                  | isbn | title       | author        | copies | price |
+                  | 333  | Clean Agile | Robert Martin | 1      | 29.00 |
+                * these ISBNs exist:
+                  | 333 |
+                * the opening hours are:
+                  | Monday   | 09-18 |
+                  | Saturday | 10-14 |
+                * the book details are:
+                  | isbn   | 333         |
+                  | title  | Clean Agile |
+                  | author | Robert Martin |
+                  | copies | 1           |
+                  | price  | 29.00       |
+                * the catalogue shows exactly:
+                  | isbn | title       |
+                  | 333  | Clean Agile |
+
+              Scenario: Doc strings
+                When the library sends this notice:
+                  """
+                  Dear member,
+                  your book is due tomorrow.
+                  """
+                Then the last notice has 2 lines
+                And the search request is:
+                  """json
+                  {"term": "clean", "limit": 5}
+                  """
+        - type: heading
+          text: Step definitions
+        - type: code
+          language: java
+          caption: src/test/java/com/example/library/steps/LibraryContext.java
+          code: |
+            package com.example.library.steps;
+
+            import com.example.library.Library;
+
+            /** One library per scenario, shared between step classes. */
+            final class LibraryContext {
+                static final ThreadLocal<Library> LIBRARY = ThreadLocal.withInitial(Library::new);
+
+                private LibraryContext() { }
+
+                static Library library() {
+                    return LIBRARY.get();
+                }
+            }
+        - type: code
+          language: java
+          caption: src/test/java/com/example/library/steps/LoanSteps.java
+          code: |
+            package com.example.library.steps;
+
+            import com.example.library.Book;
+            import com.example.library.Library;
+            import io.cucumber.java.After;
+            import io.cucumber.java.en.Given;
+            import io.cucumber.java.en.Then;
+            import io.cucumber.java.en.When;
+
+            import java.math.BigDecimal;
+            import java.time.LocalDate;
+            import java.util.List;
+
+            import static com.example.library.steps.LibraryContext.library;
+            import static org.junit.jupiter.api.Assertions.assertEquals;
+            import static org.junit.jupiter.api.Assertions.assertThrows;
+
+            public class LoanSteps {
+                private String refusal;
+                private LocalDate due;
+                private Library.Membership membership;
+                private BigDecimal fee;
+
+                @After
+                public void freshLibrary() {
+                    LibraryContext.LIBRARY.remove();
+                }
+
+                // List<Book> works because of the @DataTableType in TableTypes
+                @Given("the catalogue contains:")
+                public void theCatalogueContains(List<Book> books) {
+                    books.forEach(library()::add);
+                }
+
+                // {string} + optional text "(s)" + alternative "borrows/takes"
+                @When("a member borrows/takes {int} cop(y)(ies) of {string}")
+                public void borrows(int count, String title) {
+                    library().lend(isbnOf(title), count);
+                }
+
+                @Given("{int} copies of {string} are on loan")
+                public void onLoan(int count, String title) {
+                    library().lend(isbnOf(title), count);
+                }
+
+                @When("a member tries to borrow {int} copy of {string}")
+                public void triesToBorrow(int count, String title) {
+                    refusal = assertThrows(IllegalStateException.class,
+                            () -> library().lend(isbnOf(title), count)).getMessage();
+                }
+
+                @Then("the loan is refused with {string}")
+                public void refusedWith(String message) {
+                    assertEquals(message, refusal);
+                }
+
+                @Then("{int} copies of {string} are (still )available")
+                public void available(int expected, String title) {
+                    assertEquals(expected, library().available(isbnOf(title)));
+                }
+
+                // {membership} and {isoDate} are custom parameter types (see ParameterTypes)
+                @Given("a {membership} member's book was due on {isoDate}")
+                public void bookWasDue(Library.Membership membership, LocalDate due) {
+                    this.membership = membership;
+                    this.due = due;
+                }
+
+                @When("it is returned on {isoDate}")
+                public void returnedOn(LocalDate returned) {
+                    fee = library().lateFee(due, returned, membership);
+                }
+
+                @Then("the fee is {bigdecimal} EUR")
+                public void feeIs(BigDecimal expected) {
+                    assertEquals(0, expected.compareTo(fee), () -> "fee was " + fee);
+                }
+
+                private static String isbnOf(String title) {
+                    return library().books().stream()
+                            .filter(b -> b.title().equals(title))
+                            .findFirst().orElseThrow().isbn();
+                }
+            }
+        - type: code
+          language: java
+          caption: src/test/java/com/example/library/steps/ParameterTypes.java
+          code: |
+            package com.example.library.steps;
+
+            import com.example.library.Library;
+            import io.cucumber.java.ParameterType;
+
+            import java.time.LocalDate;
+
+            public class ParameterTypes {
+
+                // Used in steps as {membership}; the regex decides what text matches.
+                @ParameterType("BASIC|PREMIUM")
+                public Library.Membership membership(String name) {
+                    return Library.Membership.valueOf(name);
+                }
+
+                // Method name becomes the parameter name unless name = "..." is given.
+                @ParameterType(name = "isoDate", value = "\\d{4}-\\d{2}-\\d{2}")
+                public LocalDate isoDate(String text) {
+                    return LocalDate.parse(text);
+                }
+            }
+        - type: paragraph
+          text: >-
+            Notice that the outline placeholders `<membership>`, `<returned>` and `<fee>` are replaced *before*
+            matching, so "a BASIC member's book was due on 2026-03-01" is what the expression sees. Each Examples row
+            becomes its own scenario in the report, named after the outline and the Examples block.
+    common_mistakes:
+      blocks:
+        - type: list
+          items:
+            - '**Writing scripts instead of examples.** "When I click the login button and wait 2 seconds" describes the UI, not behaviour. Keep steps at business level; put clicks in page objects.'
+            - '**Background doing too much.** Everything in it runs before every scenario; if half the scenarios do not need it, it hides intent and slows the suite. Move it into the scenarios or into a Rule''s Background.'
+            - '**Two step definitions matching one step.** Cucumber fails with an ambiguous-step error. `{word}` and `{string}` patterns that overlap are the usual cause.'
+            - '**Expecting `{string}` to match unquoted text.** "borrows Clean Code" does not match `{string}`; quote it in the feature or use `{}`/a custom type.'
+            - '**Using `List<Map<String,String>>` everywhere.** It works, but every step repeats `row.get("price")` and parsing. Define a data table type once.'
+    exercises_beginner:
+      blocks:
+        - type: exercise
+          prompt: Write one step definition that matches both "the member has 1 loan" and "the member has 3 loans".
+          solution: |
+            ```java
+            @Then("the member has {int} loan(s)")
+            public void memberHasLoans(int count) { ... }
+            ```
+        - type: exercise
+          prompt: Add an Examples block for a third membership type STUDENT (2 free days) to the outline, tagged @student. What must change in code?
+          solution: |
+            ```gherkin
+            @student
+            Examples: Students get two days
+              | membership | returned   | fee  |
+              | STUDENT    | 2026-03-04 | 0.50 |
+            ```
+            Add `STUDENT` to the enum and its rule in `lateFee`, and widen the parameter type regex to `BASIC|PREMIUM|STUDENT` — otherwise the step is reported as undefined.
+        - type: exercise
+          prompt: Write a step "the opening hours are:" that receives the two-column table in catalogue.feature as a map and checks Saturday's hours.
+          solution: |
+            ```java
+            @Given("the opening hours are:")
+            public void openingHours(Map<String, String> hours) {
+                assertEquals("10-14", hours.get("Saturday"));
+            }
+            ```
+    topic_assessment:
+      blocks:
+        - type: qa
+          items:
+            - q: What is the difference between Scenario and Example?
+              a: None — they are synonyms. Likewise Scenario Outline / Scenario Template and Examples / Scenarios.
+            - q: Does Cucumber match "But 2 copies are available" against a @Then step?
+              a: Yes. The keyword is ignored when matching; `@Given`, `@When` and `@Then` annotations are interchangeable for Cucumber.
+            - q: Which built-in parameter matches quoted text and removes the quotes?
+              a: '`{string}`.'
+  intermediate:
+    internals:
+      blocks:
+        - type: heading
+          text: How a step is matched and its arguments are built
+        - type: steps
+          items:
+            - title: Pickles
+              text: Gherkin is compiled into "pickles" — one per scenario and per Examples row — with Background steps copied in and outline placeholders replaced.
+            - title: Matching
+              text: Each step text is matched against every step definition's expression. Zero matches = undefined (Cucumber prints a snippet); more than one = ambiguous error.
+            - title: Parameter transformation
+              text: Captured groups are converted by their parameter type (built-in or `@ParameterType`). For `{}` or regex groups, Cucumber uses the declared Java type and, if none fits, a `@DefaultParameterTransformer`.
+            - title: Table and doc string transformation
+              text: A trailing table is converted to the declared parameter type through registered data table types (`@DataTableType`), then a `@DefaultDataTableEntryTransformer`/`@DefaultDataTableCellTransformer`. A doc string goes through `@DocStringType` by content type (```` """json ````) or by Java type.
+        - type: heading
+          text: The three kinds of data table type
+        - type: table
+          caption: '@DataTableType method signatures'
+          headers: [Signature, Converts, Used for]
+          rows:
+            - ['`Book book(Map<String, String> entry)`', 'One row, using the header as keys', '`List<Book>` from a table with a header']
+            - ['`Point point(List<String> row)`', 'One row without header', '`List<Point>` from header-less tables']
+            - ['`Money money(String cell)`', 'One cell', '`List<Money>`, `List<List<Money>>`, map values']
+            - ['`Catalogue catalogue(DataTable table)`', 'The whole table', 'A single parameter of that type']
+    practical_implementation:
+      blocks:
+        - type: code
+          language: java
+          caption: src/test/java/com/example/library/steps/TableTypes.java
+          code: |
+            package com.example.library.steps;
+
+            import com.example.library.Book;
+            import com.fasterxml.jackson.databind.ObjectMapper;
+            import io.cucumber.java.DataTableType;
+            import io.cucumber.java.DefaultDataTableCellTransformer;
+            import io.cucumber.java.DefaultDataTableEntryTransformer;
+            import io.cucumber.java.DefaultParameterTransformer;
+            import io.cucumber.java.DocStringType;
+
+            import java.lang.reflect.Type;
+            import java.math.BigDecimal;
+            import java.util.Map;
+
+            public class TableTypes {
+                private static final ObjectMapper JSON = new ObjectMapper();
+
+                // Explicit entry type: header row -> keys of the map.
+                @DataTableType
+                public Book book(Map<String, String> row) {
+                    return new Book(row.get("isbn"), row.get("title"), row.get("author"),
+                            Integer.parseInt(row.get("copies")), new BigDecimal(row.get("price")));
+                }
+
+                // Fallbacks for every other type: let Jackson convert map/cell -> object.
+                @DefaultDataTableEntryTransformer
+                @DefaultDataTableCellTransformer
+                @DefaultParameterTransformer
+                public Object viaJackson(Object fromValue, Type toValueType) {
+                    return JSON.convertValue(fromValue, JSON.constructType(toValueType));
+                }
+
+                // """json doc strings arrive as a Map
+                @DocStringType(contentType = "json")
+                public Map<String, Object> json(String docString) throws Exception {
+                    return JSON.readValue(docString, Map.class);
+                }
+            }
+        - type: code
+          language: java
+          caption: src/test/java/com/example/library/steps/CatalogueSteps.java
+          code: |
+            package com.example.library.steps;
+
+            import com.example.library.Book;
+            import io.cucumber.datatable.DataTable;
+            import io.cucumber.docstring.DocString;
+            import io.cucumber.java.Transpose;
+            import io.cucumber.java.en.Given;
+            import io.cucumber.java.en.Then;
+            import io.cucumber.java.en.When;
+
+            import java.util.ArrayList;
+            import java.util.List;
+            import java.util.Map;
+
+            import static com.example.library.steps.LibraryContext.library;
+            import static org.junit.jupiter.api.Assertions.assertEquals;
+            import static org.junit.jupiter.api.Assertions.assertTrue;
+
+            public class CatalogueSteps {
+
+                // A one-column table as a typed list
+                @Given("these ISBNs exist:")
+                public void isbnsExist(List<String> isbns) {
+                    isbns.forEach(isbn -> assertTrue(library().books().stream().anyMatch(b -> b.isbn().equals(isbn))));
+                }
+
+                // A two-column table without header as a map
+                @Given("the opening hours are:")
+                public void openingHours(Map<String, String> hours) {
+                    assertEquals("10-14", hours.get("Saturday"));
+                }
+
+                // A vertical table (field | value) read as ONE object: @Transpose turns it into header + row
+                @Given("the book details are:")
+                public void bookDetails(@Transpose List<Book> books) {
+                    assertEquals("Clean Agile", books.get(0).title());
+                }
+
+                // Compare the expected table with actual data; diff() fails with a readable table
+                @Then("the catalogue shows exactly:")
+                public void catalogueShows(DataTable expected) {
+                    List<List<String>> actual = new ArrayList<>();
+                    actual.add(List.of("isbn", "title"));
+                    library().books().forEach(b -> actual.add(List.of(b.isbn(), b.title())));
+                    expected.diff(DataTable.create(actual));   // unorderedDiff() ignores row order
+                }
+
+                @When("the library sends this notice:")
+                public void sendsNotice(DocString notice) {
+                    library().notify(notice.getContent());
+                }
+
+                @Then("the last notice has {int} lines")
+                public void lastNoticeLines(int lines) {
+                    List<String> notices = library().notices();
+                    assertEquals(lines, notices.get(notices.size() - 1).lines().count());
+                }
+
+                @Then("the search request is:")
+                public void searchRequest(Map<String, Object> request) {
+                    assertEquals("clean", request.get("term"));
+                    assertEquals(5, request.get("limit"));
+                }
+            }
+        - type: heading
+          text: DataTable methods
+        - type: table
+          caption: Reading a DataTable by hand
+          headers: [Method, Returns]
+          rows:
+            - ['`asLists()` / `cells()`', 'All rows as `List<List<String>>`']
+            - ['`asMaps()`', '`List<Map<String,String>>` using the first row as header']
+            - ['`asMap()`', '`Map<String,String>` from two columns']
+            - ['`asList(Book.class)`, `asLists(Integer.class)`, `asMaps(String.class, Integer.class)`', 'Typed versions using registered table types']
+            - ['`row(i)`, `column(j)`, `cell(i, j)`', 'Single rows, columns, cells']
+            - ['`subTable(fromRow, fromColumn)`', 'Skip header rows or label columns']
+            - ['`transpose()`', 'Swap rows and columns']
+            - ['`diff(other)` / `unorderedDiff(other)`', 'Throw `TableDiffException` with a marked-up table when they differ']
+        - type: callout
+          tone: tip
+          text: >-
+            Empty cells become `null` by default. To get an empty string, write a replacement such as `[blank]` in the
+            table and declare `@DataTableType(replaceWithEmptyString = "[blank]")` on the transformer.
+    scenarios:
+      blocks:
+        - type: qa
+          items:
+            - q: A product owner writes long tables with 15 columns, and every scenario changes only one value.
+              a: Keep the table to the columns that matter for the rule being illustrated and give the rest sensible defaults in the data table type (or a builder). A reader should see at a glance why this example differs from the previous one.
+            - q: The same API payload appears in many scenarios as a 40-line JSON doc string.
+              a: Store the base payload as a fixture file and describe only the differences in the scenario ("with quantity 0"), or keep a short doc string and convert it with a `@DocStringType`. Huge doc strings hide the behaviour.
+            - q: German-speaking business analysts want to write features in German.
+              a: 'Start the file with `# language: de` and use Funktionalität, Szenario, Angenommen, Wenn, Dann. Step definitions can keep English annotations — only the text has to match.'
+    common_mistakes:
+      blocks:
+        - type: list
+          items:
+            - '**Default transformers without Jackson on the class path.** The project must add `jackson-databind` itself; Cucumber 8 does not bring it.'
+            - '**A regex parameter type that is too wide.** `@ParameterType(".*")` matches everything and makes other steps ambiguous. Keep regexes tight.'
+            - '**Asserting tables row by row in loops.** `DataTable.diff` gives one readable failure that shows all differences.'
+            - '**Mixing `List<Map>` with header-less tables.** The first data row silently becomes the header. Pick the parameter type that matches the table shape.'
+    exercises_intermediate:
+      blocks:
+        - type: exercise
+          prompt: Define a parameter type {money} that matches "12.50 EUR" and converts it into a Money record (amount, currency), and use it in "the fee is {money}".
+          solution: |
+            ```java
+            @ParameterType("(\\d+\\.\\d{2}) ([A-Z]{3})")
+            public Money money(String amount, String currency) {
+                return new Money(new BigDecimal(amount), currency);
+            }
+            ```
+            With capture groups in the regex, each group becomes one method argument.
+        - type: exercise
+          prompt: Make the catalogue comparison ignore row order and explain what the failure looks like when a book is missing.
+          solution: 'Use `expected.unorderedDiff(actualTable)`. On a difference Cucumber throws a `TableDiffException` whose message prints the table with `-` before rows that are expected but missing and `+` before unexpected rows.'
+        - type: exercise
+          prompt: Write a @DataTableType that converts header-less rows "x | y" into a Point record.
+          solution: |
+            ```java
+            @DataTableType
+            public Point point(List<String> row) {
+                return new Point(Integer.parseInt(row.get(0)), Integer.parseInt(row.get(1)));
+            }
+            ```
+            A step parameter `List<Point>` then receives one Point per row.

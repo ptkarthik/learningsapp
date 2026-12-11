@@ -1,0 +1,268 @@
+slug: sql-dml-insert-update-delete
+title: 'SQL: INSERT, UPDATE, DELETE, UPSERT and TRUNCATE'
+summary: 'Change data safely for test setup and cleanup: multi-row INSERT with RETURNING, INSERT … ON CONFLICT (upsert), UPDATE
+  … FROM and DELETE … USING with joins, CREATE TABLE AS and TRUNCATE — and the identity gaps failed inserts leave.'
+baseDifficulty: beginner
+estMinutes: 30
+technologies:
+- sql
+techVersionNote: PostgreSQL 18.7 (Docker image postgres:18) with psql. Every query and output shown was run on 2026-12-07
+  against the shop schema.
+provenance:
+  authorKind: ai
+  model: claude-opus-5-5
+  promptVersion: deep-devops-1
+prerequisites:
+- slug: sql-select-and-filtering
+  strength: recommended
+objectives:
+  beginner:
+  - Insert, update and delete rows.
+  - Get generated keys with RETURNING.
+  intermediate:
+  - Upsert with ON CONFLICT.
+  - Update and delete using joins.
+references:
+- url: https://www.postgresql.org/docs/18/dml.html
+  title: Data manipulation
+  publisher: PostgreSQL
+  isOfficial: true
+- url: https://www.postgresql.org/docs/18/sql-insert.html
+  title: INSERT (ON CONFLICT)
+  publisher: PostgreSQL
+  isOfficial: true
+- url: https://www.postgresql.org/docs/18/sql-update.html
+  title: UPDATE
+  publisher: PostgreSQL
+  isOfficial: true
+- url: https://www.postgresql.org/docs/18/sql-delete.html
+  title: DELETE
+  publisher: PostgreSQL
+  isOfficial: true
+levels:
+  beginner:
+    what_is:
+      blocks:
+      - type: paragraph
+        text: 'DML statements change data: INSERT adds rows, UPDATE changes them, DELETE removes them. `RETURNING` gives back
+          the affected rows.'
+    why_exists:
+      blocks:
+      - type: paragraph
+        text: 'Tests need data in a known state: create a user, set an order to SHIPPED, remove what a test created.'
+      - type: callout
+        tone: tip
+        text: Seeding preconditions faster than the UI, cleaning up after tests, forcing edge states (expired subscription)
+          that are hard to reach through the app.
+        title: When a tester uses this
+    analogy:
+      blocks:
+      - type: paragraph
+        text: 'Editing a spreadsheet: add rows, change cells, delete rows — but with a WHERE that says exactly which ones.'
+    simple_explanation:
+      blocks:
+      - type: table
+        headers:
+        - Statement
+        - Example
+        rows:
+        - - INSERT
+          - '`INSERT INTO t (a, b) VALUES (1, ''x''), (2, ''y'') RETURNING id;`'
+        - - UPDATE
+          - '`UPDATE orders SET status = ''SHIPPED'' WHERE id = 102;`'
+        - - DELETE
+          - '`DELETE FROM orders WHERE id = 106;`'
+        - - UPSERT
+          - '`INSERT … ON CONFLICT (id) DO UPDATE SET …`'
+        - - TRUNCATE
+          - '`TRUNCATE t;` — all rows, fast'
+    practical_implementation:
+      blocks:
+      - type: callout
+        tone: note
+        text: Each worked example starts from a freshly loaded `shop-schema.sql` (from the SELECT and filtering lesson). Run
+          it again before an example if earlier statements changed data.
+      - type: heading
+        text: Worked example 1 — INSERT … RETURNING
+      - type: code
+        language: sql
+        caption: Query
+        code: |
+          INSERT INTO customers (email, name, country) VALUES ('eve@example.com', 'Eve', 'DE') RETURNING id, country, phone;
+      - type: code
+        language: text
+        caption: Output
+        code: |2
+           id | country | phone
+          ----+---------+-------
+            7 | DE      |
+          (1 row)
+
+          INSERT 0 1
+      - type: paragraph
+        text: 'The id is 7, not 5: two earlier inserts in the same script failed on constraints (constraints lesson), but
+          each had already taken a value from the identity sequence. Never assert exact generated ids in tests.'
+      - type: heading
+        text: Worked example 2 — upsert
+      - type: code
+        language: sql
+        caption: Query
+        code: |
+          INSERT INTO products VALUES (2, 'MS-01', 'Mouse', 14.00, 25)
+          ON CONFLICT (id) DO UPDATE SET price = EXCLUDED.price, stock_qty = products.stock_qty + EXCLUDED.stock_qty
+          RETURNING id, price, stock_qty;
+          INSERT INTO products VALUES (2, 'MS-01', 'Mouse', 99.00, 1) ON CONFLICT DO NOTHING;   -- INSERT 0 0
+      - type: code
+        language: text
+        caption: Output
+        code: |2
+           id | price | stock_qty
+          ----+-------+-----------
+            2 | 14.00 |        25
+          (1 row)
+
+          INSERT 0 1
+          INSERT 0 0
+      - type: heading
+        text: Worked example 3 — UPDATE … FROM
+      - type: code
+        language: sql
+        caption: Query
+        code: |
+          UPDATE orders o SET status = 'CANCELLED'
+          FROM customers c
+          WHERE o.customer_id = c.id AND c.country = 'GB' AND o.status = 'NEW'
+          RETURNING o.id, o.status;
+      - type: code
+        language: text
+        caption: Output
+        code: |2
+           id  |  status
+          -----+-----------
+           103 | CANCELLED
+          (1 row)
+
+          UPDATE 1
+      - type: heading
+        text: Worked example 4 — DELETE … USING with cascade
+      - type: code
+        language: sql
+        caption: Query
+        code: |
+          SELECT count(*) AS items_before FROM order_items;
+          DELETE FROM orders o USING customers c
+          WHERE o.customer_id = c.id AND c.email = 'ben@example.com'
+          RETURNING o.id;
+          SELECT count(*) AS items_after FROM order_items;
+      - type: code
+        language: text
+        caption: Output
+        code: |2
+           items_before
+          --------------
+                      8
+          (1 row)
+
+           id
+          -----
+           103
+          (1 row)
+
+          DELETE 1
+           items_after
+          -------------
+                     7
+          (1 row)
+      - type: heading
+        text: Worked example 5 — copy and truncate
+      - type: code
+        language: sql
+        caption: Query
+        code: |
+          CREATE TABLE legacy_orders AS SELECT * FROM orders;
+          TRUNCATE legacy_orders;
+          SELECT count(*) FROM legacy_orders;
+      - type: code
+        language: text
+        caption: Output
+        code: |
+          SELECT 5
+          TRUNCATE TABLE
+           count
+          -------
+               0
+          (1 row)
+    common_mistakes:
+      blocks:
+      - type: list
+        items:
+        - UPDATE or DELETE without WHERE (or with the wrong one) — run the same WHERE as a SELECT first.
+        - Asserting generated ids.
+        - Deleting test data in the wrong order and hitting foreign keys (or relying on CASCADE you did not know existed).
+        - TRUNCATE on a shared environment table.
+    exercises_beginner:
+      blocks:
+      - type: exercise
+        prompt: Mark order 103 as PAID and return its new status.
+        solution: '`UPDATE orders SET status = ''PAID'' WHERE id = 103 RETURNING id, status;`'
+      - type: exercise
+        prompt: Insert two products in one statement.
+        solution: '`INSERT INTO products VALUES (5,''CB-01'',''Cable'',5.00,100), (6,''DK-01'',''Dock'',90.00,3);`'
+    interview_questions:
+      blocks:
+      - type: qa
+        items:
+        - q: DELETE vs TRUNCATE?
+          a: DELETE removes chosen rows, fires row triggers and can be filtered; TRUNCATE removes all rows quickly, takes
+            a stronger lock, and (in Postgres) is transactional.
+        - q: How do you make test data setup idempotent?
+          a: Upsert with ON CONFLICT, or delete-then-insert in a transaction.
+    topic_assessment:
+      blocks:
+      - type: qa
+        items:
+        - q: What does `EXCLUDED` refer to in ON CONFLICT?
+          a: The row that was proposed for insertion.
+        - q: Why did the new customer get id 7?
+          a: Failed inserts consumed identity values; sequences are not rolled back.
+  intermediate:
+    internals:
+      blocks:
+      - type: paragraph
+        text: In PostgreSQL an UPDATE writes a new row version and marks the old one dead (MVCC); VACUUM reclaims space later
+          — which is why mass updates bloat tables in long-lived test environments. Sequences are non-transactional by design
+          so concurrent inserts never wait on each other.
+    practical_implementation:
+      blocks:
+      - type: steps
+        items:
+        - title: Preview
+          text: Run the WHERE as SELECT count(*) first.
+        - title: Wrap
+          text: BEGIN; … check …; COMMIT or ROLLBACK.
+        - title: Tag test data
+          text: Prefix emails (`qa+run123@…`) or use a test_run_id column, so cleanup deletes exactly your rows.
+    scenarios:
+      blocks:
+      - type: qa
+        items:
+        - q: Cleanup deletes data another tester created.
+          a: Cleanup selected by pattern too broadly; tag data per run and delete by that tag.
+    common_mistakes:
+      blocks:
+      - type: list
+        items:
+        - Upserting on a column without a unique constraint — ON CONFLICT needs one.
+    exercises_intermediate:
+      blocks:
+      - type: exercise
+        prompt: Restock every product that has sold more than it has in stock, setting stock to sold + 10.
+        solution: '`UPDATE products p SET stock_qty = s.sold + 10 FROM (SELECT product_id, sum(qty) sold FROM order_items
+          GROUP BY product_id) s WHERE s.product_id = p.id AND s.sold > p.stock_qty RETURNING p.sku, p.stock_qty;`'
+    interview_questions:
+      blocks:
+      - type: qa
+        items:
+        - q: How do you seed data for UI tests?
+          a: Through the API or SQL in a fixture, tagged per run, idempotent, cleaned up after; never depend on another test's
+            leftovers.

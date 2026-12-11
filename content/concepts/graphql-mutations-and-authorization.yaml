@@ -1,0 +1,189 @@
+slug: graphql-mutations-and-authorization
+title: 'GraphQL API Testing: Mutations and Authorization'
+summary: How to test GraphQL mutations — input types, returned objects, read-after-write — and how authentication and authorization show up in GraphQL errors, including why mutations must not run over GET.
+baseDifficulty: intermediate
+estMinutes: 30
+technologies:
+- api-testing
+- java
+techVersionNote: graphql 17.1.0 on Node 18+ (protocols lab); REST Assured 7.0.0 and JUnit 6.1.3 on Java 17+. Not yet run (audit pending).
+provenance:
+  authorKind: ai
+  model: claude-opus-5-5
+  promptVersion: deep-api-2
+prerequisites:
+- slug: api-practice-labs-setup
+  strength: required
+- slug: api-testing-fundamentals
+  strength: required
+objectives:
+  beginner:
+  - Test a mutation with an input object.
+  - Test unauthenticated and invalid mutations.
+  - Check mutations are refused over GET.
+references:
+- url: https://graphql.org/learn/
+  title: Learn GraphQL
+  publisher: GraphQL Foundation
+  isOfficial: true
+- url: https://spec.graphql.org/
+  title: GraphQL Specification
+  publisher: GraphQL Foundation
+  isOfficial: true
+- url: https://graphql.github.io/graphql-over-http/draft/
+  title: GraphQL over HTTP (draft)
+  publisher: GraphQL Foundation
+  isOfficial: true
+levels:
+  beginner:
+    what_is:
+      blocks:
+      - type: paragraph
+        text: 'A **mutation** is a GraphQL operation that changes data, such as `addReview(input: ReviewInput!)`. Its result is a normal selection, so you can ask for the created object''s fields. **Authentication** usually travels in an HTTP header (`Authorization: Bearer ...`), but failures usually appear as GraphQL **errors** with a code such as `UNAUTHENTICATED` or `FORBIDDEN`, often with HTTP 200.'
+    why_exists:
+      blocks:
+      - type: heading
+        text: When a tester uses this
+      - type: list
+        items:
+        - Create, update and delete operations in GraphQL APIs.
+        - Authorization per field and per operation.
+        - 'CSRF protection: state-changing operations over GET must be refused.'
+    simple_explanation:
+      blocks:
+      - type: code
+        language: text
+        caption: A mutation with variables
+        code: |+
+          mutation AddReview($input: ReviewInput!) {
+            addReview(input: $input) { id rating comment }
+          }
+          variables: { "input": { "productId": "1", "rating": 4, "comment": "Good" } }
+
+      - type: table
+        caption: What to test for a mutation
+        headers:
+        - Check
+        - How
+        rows:
+        - - Created object returned
+          - Assert fields of the mutation result
+        - - Stored
+          - Query the data afterwards
+        - - Unauthenticated
+          - No token → error code UNAUTHENTICATED, nothing stored
+        - - Invalid input
+          - Error with BAD_USER_INPUT and field details
+        - - Not found references
+          - Error NOT_FOUND
+        - - GET refused
+          - 405 for mutations over GET
+    practical_implementation:
+      blocks:
+      - type: paragraph
+        text: 'Start the protocols lab (`npm install` once, then `node protocols-lab.mjs`, port 3464) from API Practice Labs: Setup. Test classes extend `ProtocolsLabTest`, which resets the lab before each test. The lab accepts the token `lab-token` for mutations.'
+      - type: code
+        language: java
+        caption: src/test/java/com/example/api/GraphQlMutationTest.java
+        code: |
+          package com.example.api;
+
+          import static io.restassured.RestAssured.*;
+          import static org.hamcrest.Matchers.*;
+          import static org.junit.jupiter.api.Assertions.*;
+
+          import java.util.HashMap;
+          import java.util.Map;
+          import org.junit.jupiter.api.Test;
+
+          class GraphQlMutationTest extends ProtocolsLabTest {
+
+              static final String ADD = "mutation AddReview($input: ReviewInput!) { addReview(input: $input) { id rating comment } }";
+
+              static io.restassured.response.Response gql(String token, String query, Map<String, Object> variables) {
+                  Map<String, Object> body = new HashMap<>(Map.of("query", query));
+                  if (variables != null) body.put("variables", variables);
+                  var req = given().contentType("application/json").body(body);
+                  if (token != null) req.header("Authorization", "Bearer " + token);
+                  return req.post("/graphql");
+              }
+
+              static Map<String, Object> review(String productId, int rating) {
+                  return Map.of("input", Map.of("productId", productId, "rating", rating, "comment", "Good"));
+              }
+
+              @Test // Example 1: the mutation returns the created object
+              void addReview() {
+                  gql("lab-token", ADD, review("1", 4)).then().statusCode(200)
+                      .body("errors", nullValue())
+                      .body("data.addReview.id", equalTo("r2"))
+                      .body("data.addReview.rating", equalTo(4));
+              }
+
+              @Test // Example 2: read after write
+              void storedAfterMutation() {
+                  gql("lab-token", ADD, review("1", 4));
+                  gql(null, "{ product(id: \"1\") { reviews { rating } } }", null).then()
+                      .body("data.product.reviews.rating", contains(5, 4));
+              }
+
+              @Test // Example 3: no token
+              void unauthenticated() {
+                  gql(null, ADD, review("1", 4)).then().statusCode(200)
+                      .body("data", nullValue())
+                      .body("errors[0].extensions.code", equalTo("UNAUTHENTICATED"));
+                  gql(null, "{ product(id: \"1\") { reviews { id } } }", null).then().body("data.product.reviews", hasSize(1));
+              }
+
+              @Test // Example 4: business validation
+              void ratingOutOfRange() {
+                  gql("lab-token", ADD, review("1", 9)).then()
+                      .body("errors[0].extensions.code", equalTo("BAD_USER_INPUT"))
+                      .body("errors[0].extensions.field", equalTo("rating"));
+              }
+
+              @Test // Example 5: reference to a missing product
+              void productNotFound() {
+                  gql("lab-token", ADD, review("999", 3)).then().body("errors[0].extensions.code", equalTo("NOT_FOUND"));
+              }
+
+              @Test // Example 6: mutations over GET are refused (protects against CSRF via links)
+              void mutationOverGetIs405() {
+                  given().queryParam("query", "mutation { addReview(input: {productId: \"1\", rating: 3}) { id } }")
+                      .get("/graphql").then().statusCode(405).header("Allow", "POST");
+              }
+          }
+    common_mistakes:
+      blocks:
+      - type: list
+        items:
+        - '**Assuming 401/403 status codes.** Many GraphQL servers report auth failures as errors with 200; assert on the error code.'
+        - '**Not checking nothing was stored** after a failed mutation.'
+        - '**Testing authorization only at the operation level.** Sensitive fields (e.g. `email` on another user) need their own checks.'
+        - '**Allowing mutations over GET** — a CSRF risk.'
+    exercises_beginner:
+      blocks:
+      - type: exercise
+        prompt: Send the mutation with a wrong token (`Bearer wrong`). What should happen, and how do you assert nothing was stored?
+        solution: |
+          Same as no token: `errors[0].extensions.code` is `UNAUTHENTICATED`, `data` is null. Then query product 1's reviews and assert there is still exactly one.
+    interview_questions:
+      blocks:
+      - type: qa
+        items:
+        - q: How do mutations differ from queries?
+          a: Mutations change data and their top-level fields run one after another; queries only read and may run in parallel.
+        - q: How do auth errors appear in GraphQL?
+          a: Usually as entries in `errors` with an extension code such as UNAUTHENTICATED or FORBIDDEN, often with HTTP 200; some servers also use 401.
+        - q: Why refuse mutations over GET?
+          a: GET requests can be triggered by links and images from other sites (CSRF) and may be cached or logged.
+    topic_assessment:
+      blocks:
+      - type: qa
+        items:
+        - q: Keyword for write operations?
+          a: '`mutation`.'
+        - q: Error code used by the lab for missing login?
+          a: UNAUTHENTICATED.
+        - q: Status for a mutation over GET in the lab?
+          a: '405.'

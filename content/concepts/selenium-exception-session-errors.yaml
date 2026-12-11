@@ -1,0 +1,223 @@
+slug: selenium-exception-session-errors
+title: Selenium SessionNotCreatedException, NoSuchDriverException and NoSuchSessionException — Session Problems
+summary: 'Fix failures that happen before or after a test runs: capabilities the browser cannot meet, a missing browser or
+  driver (Selenium Manager), and using a driver after quit().'
+baseDifficulty: intermediate
+estMinutes: 20
+technologies:
+- selenium
+- java
+techVersionNote: Selenium 4.54.0 (Java and Python), JUnit 6.1.3, Surefire 3.6.1, Java 21 (release 17), pytest 9.2.0, Chrome
+  158 headless.
+provenance:
+  authorKind: ai
+  model: claude-opus-5-5
+  promptVersion: deep-selenium-1
+prerequisites:
+- slug: selenium-exceptions-catalogue
+  strength: recommended
+- slug: selenium-browser-options
+  strength: recommended
+- slug: selenium-practice-widgets-site
+  strength: recommended
+objectives:
+  beginner:
+  - Recognise the causes of Session Errors and fix each one.
+references:
+- url: https://www.selenium.dev/documentation/webdriver/troubleshooting/errors/
+  title: Understanding common errors
+  publisher: Selenium
+  isOfficial: true
+- url: https://www.selenium.dev/selenium/docs/api/java/org/openqa/selenium/package-summary.html
+  title: 'Selenium Java API: exceptions'
+  publisher: Selenium
+  isOfficial: true
+levels:
+  beginner:
+    what_is:
+      blocks:
+      - type: paragraph
+        text: '`SessionNotCreatedException` means the driver could not start a browser session with the requested capabilities.
+          `NoSuchDriverException` means Selenium Manager could not provide a driver (for example the browser binary is missing).
+          `NoSuchSessionException` means the session has already ended.'
+    why_exists:
+      blocks:
+      - type: paragraph
+        text: These errors break whole test runs, often only on CI agents or after browser updates, and are about the environment,
+          not the page.
+    simple_explanation:
+      blocks:
+      - type: table
+        headers:
+        - Cause
+        - How to recognise it
+        - Fix
+        rows:
+        - - Impossible capabilities
+          - platformName mac on Windows, unknown browser version
+          - Request what the machine has
+        - - Browser and driver versions do not match
+          - '"This version of ChromeDriver only supports Chrome version …"'
+          - Let Selenium Manager pick the driver; remove old drivers from PATH
+        - - Browser not installed / wrong binary path
+          - NoSuchDriverException from Selenium Manager
+          - Install the browser or fix setBinary
+        - - Driver used after quit()
+          - NoSuchSessionException
+          - Create a new driver per test; do not share across closed tests
+        - - Grid has no matching node
+          - SessionNotCreatedException from RemoteWebDriver after the queue timeout
+          - Check node stereotypes and capacity
+    practical_implementation:
+      blocks:
+      - type: callout
+        tone: note
+        text: 'Run the practice widgets site first (`node practice-widgets.mjs`, lesson selenium-practice-widgets-site). The
+          tests read its address from the `WIDGETS_URL` environment variable and default to http://localhost:3335. Java: `mvn
+          test -Dtest=ClassName`. Python: `pip install selenium pytest`, then `pytest tests/` from the project folder.'
+      - type: code
+        language: xml
+        caption: pom.xml
+        code: |
+          <?xml version="1.0" encoding="UTF-8"?>
+          <project xmlns="http://maven.apache.org/POM/4.0.0">
+            <modelVersion>4.0.0</modelVersion>
+            <groupId>com.example</groupId>
+            <artifactId>widget-tests</artifactId>
+            <version>1.0-SNAPSHOT</version>
+
+            <properties>
+              <maven.compiler.release>17</maven.compiler.release>
+              <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
+            </properties>
+
+            <dependencies>
+              <dependency>
+                <groupId>org.seleniumhq.selenium</groupId>
+                <artifactId>selenium-java</artifactId>
+                <version>4.54.0</version>
+                <scope>test</scope>
+              </dependency>
+              <dependency>
+                <groupId>org.junit.jupiter</groupId>
+                <artifactId>junit-jupiter</artifactId>
+                <version>6.1.3</version>
+                <scope>test</scope>
+              </dependency>
+            </dependencies>
+
+            <build>
+              <plugins>
+                <plugin>
+                  <groupId>org.apache.maven.plugins</groupId>
+                  <artifactId>maven-surefire-plugin</artifactId>
+                  <version>3.6.1</version>
+                </plugin>
+              </plugins>
+            </build>
+          </project>
+      - type: code
+        language: java
+        caption: src/test/java/com/example/widgets/WidgetsBase.java
+        code: |
+          package com.example.widgets;
+
+          import java.time.Duration;
+          import org.junit.jupiter.api.AfterEach;
+          import org.junit.jupiter.api.BeforeEach;
+          import org.openqa.selenium.WebDriver;
+          import org.openqa.selenium.chrome.ChromeDriver;
+          import org.openqa.selenium.chrome.ChromeOptions;
+          import org.openqa.selenium.support.ui.WebDriverWait;
+
+          /** Starts a headless Chrome for each test and points it at the practice widgets site. */
+          abstract class WidgetsBase {
+
+              static final String BASE_URL = System.getenv().getOrDefault("WIDGETS_URL", "http://localhost:3335");
+              WebDriver driver;
+              WebDriverWait wait;
+
+              ChromeOptions options() {
+                  return new ChromeOptions().addArguments("--headless=new", "--window-size=1280,900");
+              }
+
+              @BeforeEach
+              void startBrowser() {
+                  driver = new ChromeDriver(options());
+                  wait = new WebDriverWait(driver, Duration.ofSeconds(5));
+              }
+
+              @AfterEach
+              void quitBrowser() {
+                  if (driver != null) {
+                      driver.quit();
+                  }
+              }
+
+              void open(String path) {
+                  driver.get(BASE_URL + path);
+              }
+          }
+      - type: code
+        language: java
+        caption: src/test/java/com/example/widgets/SessionErrorsTest.java
+        code: |
+          package com.example.widgets;
+
+          import static org.junit.jupiter.api.Assertions.assertThrows;
+
+          import org.junit.jupiter.api.Test;
+          import org.openqa.selenium.NoSuchSessionException;
+          import org.openqa.selenium.SessionNotCreatedException;
+          import org.openqa.selenium.WebDriver;
+          import org.openqa.selenium.chrome.ChromeDriver;
+          import org.openqa.selenium.chrome.ChromeOptions;
+          import org.openqa.selenium.remote.NoSuchDriverException;
+
+          class SessionErrorsTest extends WidgetsBase {
+
+              @Test
+              void noSuchSessionAfterQuit() {
+                  WebDriver extra = new ChromeDriver(options());
+                  extra.quit();
+                  assertThrows(NoSuchSessionException.class, extra::getTitle);
+              }
+
+              @Test
+              void sessionNotCreatedAndNoSuchDriver() {
+                  ChromeOptions impossible = options();
+                  impossible.setPlatformName("mac");                                                       // we run on Windows
+                  assertThrows(SessionNotCreatedException.class, () -> new ChromeDriver(impossible));
+
+                  ChromeOptions missingBrowser = options();
+                  missingBrowser.setBinary("C:/no/such/chrome.exe");                                       // Selenium Manager gives up
+                  assertThrows(NoSuchDriverException.class, () -> new ChromeDriver(missingBrowser));
+              }
+          }
+      - type: callout
+        tone: tip
+        text: 'When a tester uses this: Read the full message: Selenium names the locator, the element or the other element
+          that got the click. Then decide whether it is a test problem (locator, wait, wrong context) or an application bug.'
+    debugging:
+      blocks:
+      - type: steps
+        items:
+        - title: Read the message
+          text: Note the locator or element in the message and the line of the test.
+        - title: Look at the page
+          text: Take a screenshot or open the page at the same step; is the element there, visible, in a frame?
+        - title: Check timing
+          text: Run the step slowly; if it passes, a wait is missing.
+        - title: Fix the cause
+          text: Change the locator, add the right wait, switch context, or report the bug.
+    common_mistakes:
+      blocks:
+      - type: list
+        items:
+        - '**Pinning an old chromedriver.exe on PATH** — it wins over Selenium Manager and breaks after the next Chrome update.'
+        - '**Quitting the driver in one test and reusing the field in the next**.'
+    exercises_beginner:
+      blocks:
+      - type: exercise
+        prompt: Which exception does Selenium 4.54 throw when ChromeOptions.setBinary points to a missing file?
+        solution: NoSuchDriverException — Selenium Manager fails before a session is requested (we saw exit code 65).

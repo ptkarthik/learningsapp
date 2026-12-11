@@ -1,0 +1,169 @@
+slug: docker-interview-scenarios-and-troubleshooting
+title: 'Docker Interview Questions: Scenarios, Troubleshooting and Docker for Test Automation'
+summary: 'Scenario-based Docker questions — a container exits immediately, port not reachable, out-of-memory kills, disk full, containers cannot talk to each other, slow builds, permission problems with mounts — plus Docker for testers: Selenium Grid and Playwright in containers, running tests in Docker, databases for tests, Testcontainers, Docker in CI pipelines and best practices.'
+baseDifficulty: intermediate
+estMinutes: 25
+technologies:
+- docker
+- ci-cd
+- selenium
+techVersionNote: Docker Engine 27+, Compose v2. Written content-first; answers not yet audited.
+provenance:
+  authorKind: ai
+  model: claude-opus-5-5
+  promptVersion: iq-1
+prerequisites:
+- slug: docker-debugging-containers
+  strength: recommended
+objectives:
+  beginner:
+  - Answer the fresher-level questions on this topic clearly, with a small example.
+  intermediate:
+  - Answer 2–5-year-experience questions, including output and coding questions.
+  advanced:
+  - 'Handle senior and scenario questions: trade-offs, internals and design.'
+references:
+- url: https://docs.docker.com/
+  title: Docker documentation
+  publisher: Docker
+  isOfficial: true
+- url: https://docs.docker.com/reference/cli/docker/
+  title: Docker CLI reference
+  publisher: Docker
+  isOfficial: true
+- url: https://docs.docker.com/reference/compose-file/
+  title: Compose file reference
+  publisher: Docker
+  isOfficial: true
+- url: https://www.selenium.dev/documentation/grid/
+  title: Selenium Grid documentation
+  publisher: Selenium project
+  isOfficial: true
+levels:
+  beginner:
+    simple_explanation:
+      blocks:
+      - type: heading
+        text: How to use this bank
+      - type: list
+        items:
+        - ★ marks the most-asked questions.
+        - 'Answer scenarios with a debugging sequence: observe (ps, logs, inspect), form a hypothesis, check, fix.'
+        - 'For SDET roles, have a ready example: "we ran Selenium Grid and the app in Compose and tests in CI".'
+        - Quote the exact command you would run — it shows hands-on experience.
+    interview_questions:
+      blocks:
+      - type: heading
+        text: Troubleshooting scenarios
+      - type: qa
+        items:
+        - q: ★ A container exits immediately after starting. How do you debug it?
+          a: |
+            `docker ps -a` to see the exit code; `docker logs <container>` for the error; `docker inspect -f '{{.State.ExitCode}} {{.State.Error}} {{.State.OOMKilled}}'`. Common causes: the main process finished (containers live only as long as PID 1 — e.g. running `bash` without `-it`, or a service started in the background), a crash due to missing configuration or environment variables, a wrong command or entrypoint (127), or missing files. Try `docker run -it --entrypoint sh image` to explore.
+        - q: ★ The app runs in a container but you cannot reach it from the browser. What do you check?
+          a: |
+            Was the port published (`docker ps` shows `0.0.0.0:8080->8080/tcp`)? Is the mapping in the right order (`host:container`)? Does the app listen on `0.0.0.0` rather than `127.0.0.1` inside the container (localhost-only apps are unreachable from outside)? Is the host port already used? Is a firewall blocking it? Check with `docker exec app curl localhost:8080` from inside first.
+        - q: ★ A container keeps restarting. How do you investigate?
+          a: |
+            `docker ps` shows "Restarting"; `docker logs --tail 100 <container>` (logs from previous runs are kept); `docker inspect` for `RestartCount`, exit code and `OOMKilled`. Common causes: crash loop due to a dependency not ready (database), bad config, failing healthcheck with an orchestrator, or exceeding the memory limit. Temporarily set `--restart no` to inspect the failure.
+        - q: ★ Your container was killed with exit code 137. What does that mean?
+          a: |
+            It received SIGKILL — usually the kernel's OOM killer because the container exceeded its memory limit (`OOMKilled: true` in inspect), or someone ran `docker kill`/the stop timeout expired. Fix by raising `-m`, fixing the memory leak, or sizing the runtime (e.g. JVM `-XX:MaxRAMPercentage`). Browser containers often need more memory and `shm_size`.
+        - q: ★ Two containers cannot communicate. What do you check?
+          a: |
+            Are they on the same user-defined network (`docker network inspect <net>`)? Are you using the service/container name, not `localhost` (inside a container, localhost is the container itself)? Is the target listening on the container port (not the published host port)? Is the target ready (healthcheck)? Test with `docker exec app ping db` or `curl http://db:5432` / `nc -zv db 5432`.
+        - q: The host is running out of disk space because of Docker. What do you do?
+          a: |
+            `docker system df -v` to see usage; remove stopped containers, dangling and unused images and build cache (`docker system prune -a`, `docker builder prune`); remove unused volumes carefully (`docker volume prune` deletes data); rotate container logs with logging options (`--log-opt max-size=10m --log-opt max-file=3`).
+        - q: '`docker: Error response from daemon: Conflict. The container name "/db" is already in use`. What does it mean?'
+          a: |
+            A container with that name exists (possibly stopped). Remove it (`docker rm -f db`), start the existing one (`docker start db`), or use a different name; in scripts, use `--rm` so test containers clean themselves up.
+        - q: '`Bind for 0.0.0.0:4444 failed: port is already allocated`. How do you fix it?'
+          a: |
+            Another container or process uses that host port. Find it (`docker ps --filter publish=4444`, or `netstat`/`lsof` for host processes), stop it, or map a different host port (`-p 4445:4444`).
+        - q: '`Cannot connect to the Docker daemon at unix:///var/run/docker.sock`. What do you check?'
+          a: |
+            Is the daemon running (`systemctl status docker`, Docker Desktop started)? Does the user have permission (member of the `docker` group, or using sudo)? Is `DOCKER_HOST` pointing somewhere wrong? In CI, is Docker available on the runner (service or Docker-in-Docker configured)?
+        - q: Files created by the container in a bind mount are owned by root. How do you fix it?
+          a: |
+            The container process runs as root (UID 0) and the files keep that UID on the host. Run the container with the host user's UID/GID (`--user $(id -u):$(id -g)`), set a non-root `USER` in the image matching expected UIDs, or fix permissions in an entrypoint.
+  intermediate:
+    interview_questions:
+      blocks:
+      - type: heading
+        text: Docker for test automation
+      - type: qa
+        items:
+        - q: ★ How do you run Selenium tests against browsers in Docker?
+          a: |
+            Start a standalone browser container or a Grid, then point `RemoteWebDriver` at it:
+            ```bash
+            docker run -d -p 4444:4444 -p 7900:7900 --shm-size=2g selenium/standalone-chrome:4.27
+            ```
+            ```java
+            WebDriver driver = new RemoteWebDriver(new URL("http://localhost:4444"), new ChromeOptions());
+            ```
+            Port 7900 provides noVNC to watch the browser (default password documented by the image). `--shm-size=2g` prevents Chrome crashes from a small `/dev/shm`. Pin the image version you actually use.
+        - q: ★ How do you run your whole test suite inside a Docker container?
+          a: |
+            Build a test image with the JDK/Maven (or Node/Python) and the code, then run it on the same network as the application and Grid, mounting a folder to collect reports:
+            ```bash
+            docker run --rm --network qa -v "$PWD/target:/tests/target" -e BASE_URL=http://app:8080 -e GRID_URL=http://selenium-hub:4444 my-tests:latest mvn -q test
+            ```
+            Or define a `tests` service in Compose and use `docker compose run --rm tests`.
+        - q: How do you run Playwright tests in Docker?
+          a: |
+            Use the official Playwright image matching your Playwright version (it contains the browsers and system dependencies):
+            ```bash
+            docker run --rm --ipc=host -v "$PWD":/work -w /work mcr.microsoft.com/playwright:v1.49.0-noble npx playwright test
+            ```
+            `--ipc=host` (or a larger shm size) avoids Chromium memory crashes. The version shown is an example — the image tag must match the `@playwright/test` version in package.json.
+        - q: ★ How would you set up a full test environment with Compose (app, database, Grid, tests)?
+          a: |
+            Services: `db` (with healthcheck and seed scripts mounted to `/docker-entrypoint-initdb.d`), `app` (depends on healthy db, with its own healthcheck), `selenium-hub` plus browser nodes, and `tests` (depends on healthy app and hub, writes reports to a bind mount). Run with `docker compose up -d db app selenium-hub chrome` then `docker compose run --rm tests`, and finally `docker compose down -v`.
+        - q: What is Testcontainers?
+          a: |
+            A library (Java, Python, Node, .NET, Go) that starts throwaway Docker containers from test code — databases, Kafka, mock servers, browsers — and removes them after the tests:
+            ```java
+            @Container
+            static PostgreSQLContainer<?> db = new PostgreSQLContainer<>("postgres:16");
+            // use db.getJdbcUrl(), db.getUsername(), db.getPassword() in the test
+            ```
+            Each run gets a fresh, real dependency instead of a shared environment or an in-memory fake.
+        - q: How do you seed a database container with test data?
+          a: |
+            Mount SQL or shell scripts into the image's init directory (`./seed:/docker-entrypoint-initdb.d` for postgres/mysql images — run only when the data directory is empty), build a custom image with the data, or seed through the application's API or migrations in a setup step.
+        - q: ★ How do you use Docker in a CI pipeline for tests?
+          a: |
+            Build the app and test images, start dependencies with Compose or CI service containers, wait for health, run tests, collect reports/screenshots as artifacts (bind mount or `docker cp`), and always tear down (`docker compose down -v` in a step that runs on failure too). Cache image layers between runs and pin image versions for reproducibility.
+        - q: How do you view the browser during a test running in a Docker container?
+          a: |
+            Selenium images include noVNC: open `http://localhost:7900` (published port) to watch. Selenium Grid can also record videos with the video sidecar container. Playwright: record traces and videos and open them after the run.
+        - q: How do you scale Selenium Grid nodes and how many sessions per node should you allow?
+          a: |
+            `docker compose up -d --scale chrome=4`, or set `SE_NODE_MAX_SESSIONS` (and `SE_NODE_OVERRIDE_MAX_SESSIONS=true`). A common guideline is one browser session per CPU core with enough memory; overloaded nodes cause timeouts and flaky tests.
+  advanced:
+    interview_questions:
+      blocks:
+      - type: heading
+        text: Best practices and design scenarios
+      - type: qa
+        items:
+        - q: ★ What are Docker best practices?
+          a: |
+            Small, pinned base images; multi-stage builds; one main process per container; exec-form CMD/ENTRYPOINT; non-root user; `.dockerignore`; ordered layers for caching; no secrets in images; healthchecks; log to stdout; configuration through environment variables; scan images for vulnerabilities; immutable tags per release; volumes for persistent data.
+        - q: A Docker build takes 15 minutes in CI. How would you speed it up?
+          a: |
+            Reorder instructions so dependency installation is cached; enable BuildKit cache mounts for package managers (`--mount=type=cache,target=/root/.m2`); use remote cache (`--cache-from/--cache-to`); shrink the build context with `.dockerignore`; use smaller base images; split independent stages so they build in parallel; avoid running tests inside the image build if they can run as a separate step.
+        - q: Tests pass locally but fail in the Docker-based CI run. How do you investigate?
+          a: |
+            Compare environments: image versions, environment variables and URLs (localhost vs service names), timezone and locale, CPU/memory limits (slow containers expose timing issues), shm size for browsers, headless mode and window size, file paths and permissions, network access to external services. Reproduce by running the same image and Compose file locally, and collect logs, screenshots and traces as CI artifacts.
+        - q: How would you make test environments isolated for parallel CI jobs on the same host?
+          a: |
+            Use a unique Compose project name per job (`docker compose -p job-$CI_JOB_ID up`), avoid fixed host ports and `container_name` (let services talk over the project network), use separate volumes per project, and always tear down with `down -v`. Testcontainers does this automatically with random ports.
+        - q: What is Docker-in-Docker and why can mounting the Docker socket be risky?
+          a: |
+            Docker-in-Docker runs a Docker daemon inside a container (privileged) — used in some CI systems to build images. Alternatively, mounting `/var/run/docker.sock` lets a container control the host's daemon; anyone with access can start privileged containers and effectively becomes root on the host. Prefer rootless builders (BuildKit, Kaniko) or isolated CI runners.
+        - q: How do you handle the JVM in containers for test or app images?
+          a: |
+            Use a container-aware JVM (Java 11+), size heap with `-XX:MaxRAMPercentage` rather than fixed `-Xmx` tied to host memory, set container memory limits, prefer JRE or jlink images for runtime, and check GC and memory with `docker stats`.

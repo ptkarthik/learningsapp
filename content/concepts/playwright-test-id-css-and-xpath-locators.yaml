@@ -1,0 +1,319 @@
+slug: playwright-test-id-css-and-xpath-locators
+title: Playwright Test Id, CSS and XPath Locators
+summary: 'When user-facing locators are not enough: getByTestId and the testIdAttribute setting, CSS selectors including Playwright''s
+  extensions (:has-text, :text-is, :visible, nth=), and XPath axes — with worked examples and the trade-offs.'
+baseDifficulty: intermediate
+estMinutes: 30
+technologies:
+- playwright
+- typescript
+techVersionNote: '@playwright/test 1.65.2 with bundled Chromium, Node.js 24, Windows 11; practice web (port 3450) and practice
+  widgets (port 3453) started by webServer. Examples run.'
+provenance:
+  authorKind: ai
+  model: claude-opus-5-5
+  promptVersion: deep-playwright-2
+prerequisites:
+- slug: playwright-role-locators
+  strength: recommended
+objectives:
+  beginner:
+  - Use getByTestId and change the attribute it reads.
+  - Write CSS and XPath locators with page.locator.
+  intermediate:
+  - Use Playwright CSS extensions.
+  - Decide when CSS or XPath is acceptable in a suite.
+references:
+- url: https://playwright.dev/docs/locators
+  title: Locators
+  publisher: Playwright
+  isOfficial: true
+- url: https://playwright.dev/docs/api/class-locator
+  title: Locator API
+  publisher: Playwright
+  isOfficial: true
+- url: https://playwright.dev/docs/other-locators
+  title: Other locators (CSS, XPath)
+  publisher: Playwright
+  isOfficial: true
+levels:
+  beginner:
+    what_is:
+      blocks:
+      - type: paragraph
+        text: '`getByTestId(id)` finds elements by a test-only attribute (`data-testid` by default). `page.locator(selector)`
+          accepts CSS (the default), XPath (`xpath=` or anything starting with `//`) and Playwright''s extended CSS. These
+          are the fallbacks when an element has no stable user-facing handle.'
+    why_exists:
+      blocks:
+      - type: paragraph
+        text: 'Some elements cannot be described by role or text: a badge with only a number, a row of data, an element whose
+          id is generated on every load. A test id is a contract between developers and testers that survives redesigns; CSS
+          and XPath cover structure that nothing else can express.'
+    analogy:
+      blocks:
+      - type: paragraph
+        text: 'A test id is a barcode on a parcel: meaningless to customers, perfect for the warehouse. CSS and XPath are
+          directions through the building — precise, but they break when the walls move.'
+    simple_explanation:
+      blocks:
+      - type: table
+        headers:
+        - Locator
+        - Example
+        - Note
+        rows:
+        - - Test id
+          - '`getByTestId(''save-dynamic'')`'
+          - 'Attribute set with `use: { testIdAttribute }`'
+        - - CSS
+          - '`locator(''input[type=radio][name=plan]'')`'
+          - Default engine; pierces open shadow DOM
+        - - CSS + text
+          - '`locator(''th:has-text("Salary")'')`, `button:text-is("Next")`'
+          - Playwright extensions
+        - - CSS + visibility
+          - '`locator(''#loading:visible'')`'
+          - Only visible matches
+        - - XPath
+          - '`locator(''//legend[text()="Plan"]/following-sibling::label'')`'
+          - Axes; does not pierce shadow DOM
+    practical_implementation:
+      blocks:
+      - type: paragraph
+        text: 'Setup for every example in this lesson: one npm project with `@playwright/test`, the practice web shop (`practice-web.mjs`,
+          from the Selenium introduction lesson) and the practice widgets site (`practice-widgets.mjs`, published with the
+          Selenium deep-dive lessons) next to this config. `webServer` starts both. Install with `npm install` and `npx playwright
+          install chromium`, run with `npx playwright test`.'
+      - type: code
+        language: json
+        caption: package.json
+        code: |
+          {
+            "name": "playwright-deep-practice",
+            "private": true,
+            "scripts": {
+              "test": "playwright test"
+            },
+            "devDependencies": {
+              "@playwright/test": "1.65.2",
+              "@types/node": "26.6.11"
+            }
+          }
+      - type: code
+        language: typescript
+        caption: playwright.config.ts
+        code: |
+          import { defineConfig, devices } from '@playwright/test';
+
+          export default defineConfig({
+            testDir: './tests',
+            fullyParallel: true,
+            reporter: 'list',
+            use: { baseURL: 'http://localhost:3450', trace: 'retain-on-failure' },
+            webServer: [
+              { command: 'node practice-web.mjs', url: 'http://localhost:3450', env: { PORT: '3450' }, reuseExistingServer: !process.env.CI },
+              { command: 'node practice-widgets.mjs', url: 'http://localhost:3453', env: { PORT: '3453' }, reuseExistingServer: !process.env.CI },
+            ],
+            projects: [{ name: 'chromium', use: { ...devices['Desktop Chrome'] } }],
+          });
+      - type: paragraph
+        text: The Save button's id is random on every load, so `#btn-…` would break each run. Its `data-testid` is stable
+          — this is what test ids are for.
+      - type: code
+        language: typescript
+        caption: Worked example 1 — getByTestId when the id changes on every load
+        code: |
+          test('getByTestId when the id changes on every load', async ({ page }) => {
+            await page.goto(`${W}/dynamic`);
+            const save = page.getByTestId('save-dynamic'); // the element's id is random, the test id is not
+            await save.click();
+            await expect(page.locator('#result')).toHaveText('dynamic save clicked');
+          });
+      - type: paragraph
+        text: A team that uses `data-qa` sets `testIdAttribute` once (here with `test.use`, usually in the config) and keeps
+          writing `getByTestId`.
+      - type: code
+        language: typescript
+        caption: Worked example 2 — a team that uses data-qa instead of data-testid
+        code: |
+          test.describe('a team that uses data-qa instead of data-testid', () => {
+            test.use({ testIdAttribute: 'data-qa' });
+            test('testIdAttribute changes what getByTestId reads', async ({ page }) => {
+              await page.goto(`${W}/forms`);
+              await expect(page.getByTestId('user-field')).toHaveValue('initial');
+            });
+          });
+      - type: paragraph
+        text: 'Plain CSS: ids, attribute selectors, `:checked`, `:disabled`, and `:has()` to select a label by what it contains.'
+      - type: code
+        language: typescript
+        caption: 'Worked example 3 — CSS: ids, attributes, descendants, pseudo-classes'
+        code: |
+          test('CSS: ids, attributes, descendants, pseudo-classes', async ({ page }) => {
+            await page.goto(`${W}/forms`);
+            await expect(page.locator('#readonly-code')).toHaveAttribute('readonly', '');
+            await expect(page.locator('input[type="radio"][name="plan"]')).toHaveCount(3);
+            await expect(page.locator('fieldset input:checked')).toHaveAttribute('value', 'free');
+            await expect(page.locator('input:disabled')).toHaveCount(2);
+            await expect(page.locator('label:has(#terms)')).toHaveText('I accept the terms');
+          });
+      - type: paragraph
+        text: 'Playwright''s CSS extensions: `:has-text()` (substring), `:text-is()` (exact), `:visible`, and `>>` with `nth=`
+          to chain inside one string.'
+      - type: code
+        language: typescript
+        caption: 'Worked example 4 — Playwright CSS extensions: :has-text, :text-is, :visible, >> chaining'
+        code: |
+          test('Playwright CSS extensions: :has-text, :text-is, :visible, >> chaining', async ({ page }) => {
+            await page.goto(`${W}/table`);
+            await expect(page.locator('th:has-text("Salary")')).toHaveCount(1);
+            await expect(page.locator('button:text-is("Next")')).toBeEnabled();
+            await expect(page.locator('#employees tbody tr >> nth=0 >> td').first()).not.toBeEmpty();
+            await page.goto(`${W}/dynamic`);
+            await expect(page.locator('#loading:visible')).toHaveCount(0);
+          });
+      - type: paragraph
+        text: XPath for relationships CSS cannot express — a parent, a following sibling, normalised text. A string starting
+          with `//` is treated as XPath without the `xpath=` prefix.
+      - type: code
+        language: typescript
+        caption: 'Worked example 5 — XPath: axes that CSS cannot express'
+        code: |
+          test('XPath: axes that CSS cannot express', async ({ page }) => {
+            await page.goto(`${W}/forms`);
+            // the label text is a sibling of the checkbox, inside the same label
+            await expect(page.locator('xpath=//input[@id="terms"]/parent::label')).toContainText('accept');
+            await expect(page.locator('//legend[text()="Plan"]/following-sibling::label')).toHaveCount(3);
+            await expect(page.locator('xpath=//button[normalize-space()="Save"]')).toHaveId('save');
+          });
+      - type: paragraph
+        text: 'The complete file, ready to run:'
+      - type: code
+        language: typescript
+        caption: tests/testid-css-xpath-locators.spec.ts
+        code: |
+          import { test, expect } from '@playwright/test';
+
+          const W = 'http://localhost:3453';
+
+          test('getByTestId when the id changes on every load', async ({ page }) => {
+            await page.goto(`${W}/dynamic`);
+            const save = page.getByTestId('save-dynamic'); // the element's id is random, the test id is not
+            await save.click();
+            await expect(page.locator('#result')).toHaveText('dynamic save clicked');
+          });
+
+          test.describe('a team that uses data-qa instead of data-testid', () => {
+            test.use({ testIdAttribute: 'data-qa' });
+            test('testIdAttribute changes what getByTestId reads', async ({ page }) => {
+              await page.goto(`${W}/forms`);
+              await expect(page.getByTestId('user-field')).toHaveValue('initial');
+            });
+          });
+
+          test('CSS: ids, attributes, descendants, pseudo-classes', async ({ page }) => {
+            await page.goto(`${W}/forms`);
+            await expect(page.locator('#readonly-code')).toHaveAttribute('readonly', '');
+            await expect(page.locator('input[type="radio"][name="plan"]')).toHaveCount(3);
+            await expect(page.locator('fieldset input:checked')).toHaveAttribute('value', 'free');
+            await expect(page.locator('input:disabled')).toHaveCount(2);
+            await expect(page.locator('label:has(#terms)')).toHaveText('I accept the terms');
+          });
+
+          test('Playwright CSS extensions: :has-text, :text-is, :visible, >> chaining', async ({ page }) => {
+            await page.goto(`${W}/table`);
+            await expect(page.locator('th:has-text("Salary")')).toHaveCount(1);
+            await expect(page.locator('button:text-is("Next")')).toBeEnabled();
+            await expect(page.locator('#employees tbody tr >> nth=0 >> td').first()).not.toBeEmpty();
+            await page.goto(`${W}/dynamic`);
+            await expect(page.locator('#loading:visible')).toHaveCount(0);
+          });
+
+          test('XPath: axes that CSS cannot express', async ({ page }) => {
+            await page.goto(`${W}/forms`);
+            // the label text is a sibling of the checkbox, inside the same label
+            await expect(page.locator('xpath=//input[@id="terms"]/parent::label')).toContainText('accept');
+            await expect(page.locator('//legend[text()="Plan"]/following-sibling::label')).toHaveCount(3);
+            await expect(page.locator('xpath=//button[normalize-space()="Save"]')).toHaveId('save');
+          });
+      - type: table
+        caption: When a tester uses these
+        headers:
+        - Locator
+        - When a tester uses it
+        - Typical failure
+        rows:
+        - - getByTestId
+          - Data rows, badges, canvases, generated ids, translated UIs
+          - Attribute removed in production builds; developers rename it without telling QA
+        - - CSS
+          - 'Structural queries: "all rows in this tbody"'
+          - Class names change in a redesign (`.btn-primary` → `.button--primary`)
+        - - XPath
+          - 'Relationships: label for a cell, sibling of a heading'
+          - Long absolute paths; no shadow DOM support
+    common_mistakes:
+      blocks:
+      - type: list
+        items:
+        - Absolute XPath copied from DevTools (`/html/body/div[2]/…`).
+        - CSS that depends on generated class names from CSS-in-JS (`.css-1x2y3z`).
+        - Adding test ids to everything instead of fixing missing labels and roles.
+        - Forgetting that `getByTestId` matches exactly (no substring).
+    exercises_beginner:
+      blocks:
+      - type: exercise
+        prompt: On `/forms`, count the disabled inputs with one CSS selector.
+        solution: '`await expect(page.locator(''input:disabled'')).toHaveCount(2);`'
+      - type: exercise
+        prompt: Make `getByTestId` read `data-qa` for one describe block.
+        solution: '`test.use({ testIdAttribute: ''data-qa'' });`'
+    topic_assessment:
+      blocks:
+      - type: qa
+        items:
+        - q: Which attribute does getByTestId read by default?
+          a: '`data-testid`.'
+        - q: Which selector engine cannot reach into open shadow DOM?
+          a: XPath.
+        - q: What is the difference between `:has-text` and `:text-is`?
+          a: Substring versus exact text.
+  intermediate:
+    internals:
+      blocks:
+      - type: paragraph
+        text: '`page.locator()` parses the string into selector parts: CSS by default, `xpath=` or a leading `//` for XPath,
+          `internal:` engines for getBy* methods, and `>>` to chain parts. Each part searches inside the previous part''s
+          matches. CSS in Playwright walks open shadow roots; XPath uses the browser''s XPath engine on the light DOM only.'
+    practical_implementation:
+      blocks:
+      - type: steps
+        items:
+        - title: Agree a convention
+          text: One attribute name for the whole product, kept in production builds, documented in the test README.
+        - title: Name by meaning
+          text: '`data-testid="cart-total"`, not `div-3`.'
+        - title: Review locators
+          text: 'In code review, question every CSS/XPath locator: is there a role or label instead?'
+    scenarios:
+      blocks:
+      - type: qa
+        items:
+        - q: After a front-end framework upgrade, 120 tests fail on CSS class selectors.
+          a: Replace them with role/label locators where possible and test ids for the rest; add a lint rule or review check
+            against class selectors.
+        - q: A product manager asks why the suite needs test ids at all.
+          a: Only where nothing user-facing is stable; they cost nothing for users and remove a whole class of false failures.
+    common_mistakes:
+      blocks:
+      - type: list
+        items:
+        - Mixing `>>` strings and locator chaining in the same suite — pick chaining for readability.
+        - Using `nth=` inside strings where `filter` by text would be meaningful.
+    exercises_intermediate:
+      blocks:
+      - type: exercise
+        prompt: Rewrite `//legend[text()="Plan"]/following-sibling::label` without XPath.
+        solution: '`page.getByRole(''group'', { name: ''Plan'' }).locator(''label'')` — the fieldset is the group named by
+          its legend.'

@@ -1,0 +1,169 @@
+slug: http-options-method
+title: HTTP OPTIONS and the Allow Header
+summary: How OPTIONS reports the methods a URL supports, how 405 responses must carry an Allow header, and how testers use OPTIONS to compare an API with its documentation and to check CORS preflight.
+baseDifficulty: intermediate
+estMinutes: 30
+technologies:
+- http
+- api-testing
+- java
+techVersionNote: HTTP/1.1 semantics per RFC 9110. Examples use curl and REST Assured 7.0.0 against the API lab (Node 18+). Not yet run (audit pending).
+provenance:
+  authorKind: ai
+  model: claude-opus-5-5
+  promptVersion: deep-api-2
+prerequisites:
+- slug: api-practice-labs-setup
+  strength: required
+- slug: http-basics
+  strength: required
+objectives:
+  beginner:
+  - Test OPTIONS and the Allow header.
+  - Test that unsupported methods get 405 with Allow.
+  intermediate:
+  - Explain CORS preflight requests.
+references:
+- url: https://www.rfc-editor.org/rfc/rfc9110
+  title: RFC 9110 — HTTP Semantics
+  publisher: IETF
+  isOfficial: true
+- url: https://developer.mozilla.org/en-US/docs/Web/HTTP
+  title: MDN — HTTP reference
+  publisher: Mozilla
+  isOfficial: false
+levels:
+  beginner:
+    what_is:
+      blocks:
+      - type: paragraph
+        text: '**OPTIONS** asks "what can I do with this URL?". The server answers, usually with **204** or 200, and lists the supported methods in the **Allow** header. When a client uses a method that is not supported, the server must answer **405 Method Not Allowed** and also include `Allow`. Browsers send OPTIONS automatically as a **CORS preflight** before cross-origin requests with custom headers or methods such as PUT and DELETE.'
+    why_exists:
+      blocks:
+      - type: heading
+        text: When a tester uses this
+      - type: list
+        items:
+        - 'Comparing the real API with the documentation: every method in `Allow` should be documented, and the reverse.'
+        - 'Negative testing: every method not in `Allow` must give 405, never 500 or 404.'
+        - 'Front-end integration problems: failing CORS preflights show up as OPTIONS errors in the browser.'
+    simple_explanation:
+      blocks:
+      - type: code
+        language: text
+        caption: OPTIONS and a 405 from the lab
+        code: |+
+          OPTIONS /products              ->  204 No Content   Allow: GET, HEAD, POST, OPTIONS
+          OPTIONS /products/1            ->  204 No Content   Allow: GET, HEAD, PUT, PATCH, DELETE, OPTIONS
+          DELETE  /products              ->  405 Method Not Allowed   Allow: GET, HEAD, POST, OPTIONS
+
+      - type: table
+        caption: CORS preflight headers
+        headers:
+        - Header
+        - Sent by
+        - Meaning
+        rows:
+        - - '`Origin`'
+          - Browser
+          - The page's origin
+        - - '`Access-Control-Request-Method`'
+          - Browser
+          - Method it wants to use
+        - - '`Access-Control-Request-Headers`'
+          - Browser
+          - Custom headers it wants to send
+        - - '`Access-Control-Allow-Origin`'
+          - Server
+          - Origins allowed (avoid `*` with credentials)
+        - - '`Access-Control-Allow-Methods`, `-Headers`'
+          - Server
+          - What is allowed
+    practical_implementation:
+      blocks:
+      - type: paragraph
+        text: 'Start the API lab first (`node api-lab.mjs`, port 3461) — see *API Practice Labs: Setup*.'
+      - type: code
+        language: java
+        caption: src/test/java/com/example/api/OptionsMethodTest.java
+        code: |+
+          package com.example.api;
+
+          import static io.restassured.RestAssured.given;
+          import static io.restassured.RestAssured.when;
+          import static org.hamcrest.Matchers.*;
+          import static org.junit.jupiter.api.Assertions.assertEquals;
+
+          import java.util.Arrays;
+          import java.util.Set;
+          import java.util.stream.Collectors;
+          import org.junit.jupiter.params.ParameterizedTest;
+          import org.junit.jupiter.params.provider.ValueSource;
+          import org.junit.jupiter.api.Test;
+
+          class OptionsMethodTest extends LabTest {
+
+              static Set<String> allowOf(String path) {
+                  String allow = when().options(path).then().statusCode(204).extract().header("Allow");
+                  return Arrays.stream(allow.split(",")).map(String::trim).collect(Collectors.toSet());
+              }
+
+              @Test // Example 1: compare with the documented methods (order does not matter)
+              void collectionMethodsMatchTheDocs() {
+                  assertEquals(Set.of("GET", "HEAD", "POST", "OPTIONS"), allowOf("/products"));
+              }
+
+              @Test // Example 2: item URL
+              void itemMethodsMatchTheDocs() {
+                  assertEquals(Set.of("GET", "HEAD", "PUT", "PATCH", "DELETE", "OPTIONS"), allowOf("/products/1"));
+              }
+
+              @ParameterizedTest // Example 3: every method missing from Allow gives 405 with Allow
+              @ValueSource(strings = {"PUT", "PATCH", "DELETE"})
+              void unsupportedMethodsOnCollectionAre405(String method) {
+                  given().contentType("application/json").body("{}")
+                      .when().request(method, "/products")
+                      .then().statusCode(405).header("Allow", containsString("GET"));
+              }
+          }
+
+    common_mistakes:
+      blocks:
+      - type: list
+        items:
+        - '**Comparing the Allow header as a string.** Order and spacing can change; compare sets.'
+        - '**Accepting 404 or 500 for an unsupported method.** It must be 405 with Allow.'
+        - '**Blocking OPTIONS in a gateway.** Browsers then fail every preflighted request — a common production incident.'
+        - '**Testing CORS only from Postman or REST Assured.** They do not enforce CORS; browsers do. Check the headers, and confirm in a browser.'
+    exercises_beginner:
+      blocks:
+      - type: exercise
+        prompt: 'Write a test that sends a CORS-style preflight (`Origin`, `Access-Control-Request-Method: PUT`) to the lab. What does the lab return, and what would you report?'
+        solution: |
+          ```java
+          given().header("Origin", "https://shop.example")
+              .header("Access-Control-Request-Method", "PUT")
+              .when().options("/products/1")
+              .then().statusCode(204).header("Access-Control-Allow-Origin", nullValue());
+          ```
+          The lab sends no CORS headers, so a browser page on another origin could not call it. For an API meant for browsers, that is a finding; for a server-to-server API, it is correct.
+    interview_questions:
+      blocks:
+      - type: qa
+        items:
+        - q: What does a 405 response need to include?
+          a: An `Allow` header listing the methods the URL does support.
+        - q: What is a CORS preflight?
+          a: An automatic OPTIONS request a browser sends before some cross-origin requests to ask which origins, methods and headers are allowed.
+        - q: How can OPTIONS help find undocumented endpoints?
+          a: Methods listed in Allow that the documentation does not mention may be unprotected or forgotten features.
+    topic_assessment:
+      blocks:
+      - type: qa
+        items:
+        - q: Which header lists supported methods?
+          a: '`Allow`.'
+        - q: Typical status for OPTIONS?
+          a: 204 or 200.
+        - q: Do API tools like REST Assured enforce CORS?
+          a: No; only browsers do.

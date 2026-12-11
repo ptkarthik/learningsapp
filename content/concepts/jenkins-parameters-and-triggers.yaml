@@ -1,0 +1,234 @@
+slug: jenkins-parameters-and-triggers
+title: 'Jenkins: Parameters and Triggers (cron, SCM, upstream)'
+summary: Build parameters testers use — choice, string, boolean, password, text — and how to read them; scheduled nightly
+  regressions with cron and H, pollSCM, upstream triggers, webhooks and triggering a parameterised build remotely.
+baseDifficulty: intermediate
+estMinutes: 30
+technologies:
+- ci-cd
+techVersionNote: Examples not yet run. Written for Jenkins 2.580.3 LTS with declarative Pipeline, JUnit, Credentials Binding,
+  Timestamper, HTML Publisher and Allure plugins.
+provenance:
+  authorKind: ai
+  model: claude-opus-5-5
+  promptVersion: deep-devops-1
+prerequisites:
+- slug: jenkins-pipelines-for-testers
+  strength: recommended
+- slug: jenkins-pipeline-syntax
+  strength: recommended
+objectives:
+  beginner:
+  - Add parameters and use them in steps and conditions.
+  - Schedule a nightly run with cron.
+  intermediate:
+  - Trigger downstream test jobs with parameters.
+  - Avoid the first-build parameter trap.
+references:
+- url: https://www.jenkins.io/doc/book/pipeline/syntax/
+  title: Pipeline Syntax
+  publisher: Jenkins
+  isOfficial: true
+- url: https://www.jenkins.io/doc/book/pipeline/syntax/#triggers
+  title: Pipeline triggers
+  publisher: Jenkins
+  isOfficial: true
+- url: https://www.jenkins.io/doc/pipeline/steps/pipeline-build-step/
+  title: build step
+  publisher: Jenkins
+  isOfficial: true
+levels:
+  beginner:
+    what_is:
+      blocks:
+      - type: paragraph
+        text: '`parameters` define the inputs shown on **Build with Parameters**; they are read as `params.NAME`. `triggers`
+          start builds automatically: `cron`, `pollSCM`, `upstream`.'
+    why_exists:
+      blocks:
+      - type: paragraph
+        text: One pipeline can run smoke or full regression, against QA or staging, on one browser or all — chosen per run,
+          scheduled, or started by another job.
+      - type: callout
+        tone: tip
+        text: Nightly full regression at 02:00, a manual re-run of one suite on staging, API tests triggered after the deploy
+          job.
+        title: When a tester uses this
+    analogy:
+      blocks:
+      - type: paragraph
+        text: 'A coffee machine: buttons for size and strength (parameters), and a timer that makes coffee at 7:00 (trigger).'
+    simple_explanation:
+      blocks:
+      - type: table
+        headers:
+        - Parameter
+        - Example
+        rows:
+        - - '`choice`'
+          - '`choice(name: ''ENV'', choices: [''qa'', ''staging''])` — first is default'
+        - - '`string`'
+          - '`string(name: ''TAGS'', defaultValue: ''@smoke'')`'
+        - - '`booleanParam`'
+          - '`booleanParam(name: ''RUN_UI'', defaultValue: false)`'
+        - - '`text`'
+          - Multi-line, e.g. a list of test ids
+        - - '`password`'
+          - Masked input (prefer credentials)
+      - type: table
+        headers:
+        - Trigger
+        - Meaning
+        rows:
+        - - '`cron(''H 2 * * 1-5'')`'
+          - Weekdays at 02:xx, minute spread by H
+        - - '`pollSCM(''H/15 * * * *'')`'
+          - Check the repo every ~15 min (prefer webhooks)
+        - - '`upstream(upstreamProjects: ''deploy-qa'', threshold: hudson.model.Result.SUCCESS)`'
+          - After another job succeeds
+    practical_implementation:
+      blocks:
+      - type: heading
+        text: Worked example 1 — parameters and a nightly trigger
+      - type: code
+        language: groovy
+        caption: Jenkinsfile
+        code: |
+          pipeline {
+              agent any
+              parameters {
+                  choice(name: 'ENV', choices: ['qa', 'staging'], description: 'Target environment')
+                  choice(name: 'SUITE', choices: ['smoke', 'regression'], description: 'Which suite')
+                  string(name: 'TAGS', defaultValue: '', description: 'Extra tag filter, e.g. @checkout')
+                  booleanParam(name: 'RUN_UI', defaultValue: false, description: 'Also run UI tests')
+              }
+              triggers {
+                  cron(env.BRANCH_NAME == 'main' ? 'H 2 * * 1-5' : '')   // nightly on main only
+              }
+              environment {
+                  BASE_URL = "https://${params.ENV}.example.test"
+              }
+              stages {
+                  stage('API tests') {
+                      steps {
+                          sh 'mvn -B verify -Dgroups=$SUITE -Dbase.url=$BASE_URL ${TAGS:+-Dcucumber.filter.tags=$TAGS}'
+                      }
+                  }
+                  stage('UI tests') {
+                      when {
+                          anyOf {
+                              expression { params.RUN_UI }
+                              triggeredBy 'TimerTrigger'               // nightly always includes UI
+                          }
+                      }
+                      steps {
+                          sh 'npx playwright test'
+                      }
+                  }
+              }
+          }
+      - type: callout
+        tone: note
+        text: Parameters are also exported as environment variables, so `$SUITE` works inside `sh`. Use `params.X` in Groovy
+          (it keeps booleans as booleans; `env.X` is always a string).
+      - type: callout
+        tone: warning
+        text: Jenkins learns the parameters from the Jenkinsfile during the first build. The first run uses the defaults and
+          only afterwards does the job show "Build with Parameters".
+      - type: heading
+        text: Worked example 2 — trigger a test job from a deploy job
+      - type: code
+        language: groovy
+        caption: In the deploy pipeline
+        code: |
+          stage('Trigger API regression') {
+              steps {
+                  build job: 'api-tests/main',
+                        wait: true,                 // wait and fail this build if the tests fail
+                        propagate: true,
+                        parameters: [
+                            string(name: 'ENV', value: 'staging'),
+                            string(name: 'SUITE', value: 'regression'),
+                            booleanParam(name: 'RUN_UI', value: true)
+                        ]
+              }
+          }
+      - type: code
+        language: bash
+        caption: Trigger remotely with an API token
+        code: |
+          curl -X POST -u "$JENKINS_USER:$JENKINS_TOKEN" \
+            "$JENKINS_URL/job/api-tests/job/main/buildWithParameters?ENV=staging&SUITE=smoke"
+    common_mistakes:
+      blocks:
+      - type: list
+        items:
+        - Cron with a fixed minute (`0 2 * * *`) on every job — all start at once. Use `H`.
+        - Comparing `params.RUN_UI == 'true'` — it is a boolean.
+        - Using `password` parameters for real secrets; they end up in build records. Use credentials.
+        - Expecting `cron` to run on PR branches in multibranch jobs — make it conditional.
+    exercises_beginner:
+      blocks:
+      - type: exercise
+        prompt: Add a parameter BROWSER with chrome, firefox, edge and pass it to Maven.
+        solution: '`choice(name: ''BROWSER'', choices: [''chrome'', ''firefox'', ''edge''])` and `sh ''mvn test -Dbrowser=$BROWSER''`.'
+      - type: exercise
+        prompt: Cron for every 4 hours on weekdays.
+        solution: '`H H/4 * * 1-5`.'
+    interview_questions:
+      blocks:
+      - type: qa
+        items:
+        - q: How do you schedule a nightly regression in Jenkins?
+          a: '`triggers { cron(''H 2 * * *'') }` in the Jenkinsfile, limited to main in multibranch, with the full suite selected
+            by `triggeredBy` or a parameter default.'
+    topic_assessment:
+      blocks:
+      - type: qa
+        items:
+        - q: What does H mean in Jenkins cron?
+          a: A hash-based value per job, spreading load while staying stable for that job.
+        - q: How do you read a parameter in Groovy?
+          a: '`params.NAME`.'
+  intermediate:
+    internals:
+      blocks:
+      - type: paragraph
+        text: The `parameters` and `triggers` directives are applied to the job configuration when the pipeline runs (the
+          `properties` step under the hood), which explains the first-build behaviour and why removing a parameter from the
+          Jenkinsfile removes it from the job after the next build. Webhooks (GitHub/GitLab plugins) are preferred over `pollSCM`,
+          which costs a git call per interval.
+    practical_implementation:
+      blocks:
+      - type: steps
+        items:
+        - title: Defaults for automation
+          text: Defaults should be what the nightly/webhook run needs; humans change them.
+        - title: Validate input
+          text: Fail fast in a first stage if TAGS has an invalid syntax.
+        - title: Show parameters in the build name
+          text: '`currentBuild.displayName = "#${BUILD_NUMBER} ${params.ENV}/${params.SUITE}"` inside `script {}`.'
+    scenarios:
+      blocks:
+      - type: qa
+        items:
+        - q: A tester re-runs a failed nightly with Build Now and it runs smoke instead of regression.
+          a: Nightly selection relied on the trigger; the manual run used defaults. Show the suite in the display name and
+            use `triggeredBy` or explicit parameters consistently.
+    common_mistakes:
+      blocks:
+      - type: list
+        items:
+        - 'Triggering downstream jobs with `wait: false` and reporting the deploy as green while tests are still running or
+          failing.'
+    exercises_intermediate:
+      blocks:
+      - type: exercise
+        prompt: Set the build description to the parameter values.
+        solution: '`script { currentBuild.description = "${params.ENV} ${params.SUITE}" }` in the first stage.'
+    interview_questions:
+      blocks:
+      - type: qa
+        items:
+        - q: Webhook vs pollSCM?
+          a: Webhooks push events instantly and cost nothing between changes; polling runs a git query on a schedule.

@@ -1,0 +1,239 @@
+slug: sql-constraints
+title: 'SQL: Constraints — PRIMARY KEY, FOREIGN KEY, UNIQUE, CHECK, NOT NULL, DEFAULT'
+summary: 'Define and test database rules: primary and composite keys, foreign keys with ON DELETE actions, UNIQUE, CHECK,
+  NOT NULL and DEFAULT; adding constraints with ALTER TABLE; and a negative test for each with the exact error PostgreSQL
+  returns.'
+baseDifficulty: intermediate
+estMinutes: 30
+technologies:
+- sql
+techVersionNote: PostgreSQL 18.7 (Docker image postgres:18) with psql. Every query and output shown was run on 2026-12-07
+  against the shop schema.
+provenance:
+  authorKind: ai
+  model: claude-opus-5-5
+  promptVersion: deep-devops-1
+prerequisites:
+- slug: sql-select-and-filtering
+  strength: recommended
+objectives:
+  beginner:
+  - Create tables with every common constraint.
+  - Read constraint violation errors.
+  intermediate:
+  - Choose ON DELETE behaviour.
+  - Write negative tests that prove constraints exist.
+references:
+- url: https://www.postgresql.org/docs/18/ddl-constraints.html
+  title: Constraints
+  publisher: PostgreSQL
+  isOfficial: true
+- url: https://www.postgresql.org/docs/18/sql-createtable.html
+  title: CREATE TABLE
+  publisher: PostgreSQL
+  isOfficial: true
+- url: https://www.postgresql.org/docs/18/sql-altertable.html
+  title: ALTER TABLE
+  publisher: PostgreSQL
+  isOfficial: true
+levels:
+  beginner:
+    what_is:
+      blocks:
+      - type: paragraph
+        text: Constraints are rules the database enforces on every write, whatever application or script does the writing.
+    why_exists:
+      blocks:
+      - type: paragraph
+        text: Application validation can be bypassed (imports, admin tools, bugs). Constraints are the last line of defence
+          — and testers should verify they exist.
+      - type: callout
+        tone: tip
+        text: 'Negative database tests in a migration test suite: duplicate email, negative price, order for a missing customer.'
+        title: When a tester uses this
+    analogy:
+      blocks:
+      - type: paragraph
+        text: Building regulations enforced by the inspector, no matter which builder does the work.
+    simple_explanation:
+      blocks:
+      - type: table
+        headers:
+        - Constraint
+        - Rule
+        rows:
+        - - PRIMARY KEY
+          - Unique + not null identifier (can be composite)
+        - - FOREIGN KEY … REFERENCES
+          - Value must exist in the parent
+        - - ON DELETE RESTRICT / CASCADE / SET NULL
+          - What happens to children when the parent is deleted
+        - - UNIQUE
+          - No duplicates (NULLs allowed unless NULLS NOT DISTINCT)
+        - - CHECK (expr)
+          - Row must satisfy the expression
+        - - NOT NULL
+          - Value required
+        - - DEFAULT
+          - Value used when none is given
+    practical_implementation:
+      blocks:
+      - type: callout
+        tone: note
+        text: Each worked example starts from a freshly loaded `shop-schema.sql` (from the SELECT and filtering lesson). Run
+          it again before an example if earlier statements changed data.
+      - type: heading
+        text: The constraints in shop-schema.sql
+      - type: code
+        language: sql
+        caption: Excerpt from shop-schema.sql
+        code: |
+          CREATE TABLE orders (
+            id          int PRIMARY KEY,
+            customer_id int REFERENCES customers(id) ON DELETE RESTRICT,
+            status      text NOT NULL CHECK (status IN ('NEW','PAID','SHIPPED','CANCELLED')),
+            ordered_on  date NOT NULL,
+            coupon      text                                      -- NULL = no coupon
+          );
+
+          CREATE TABLE order_items (
+            order_id   int REFERENCES orders(id) ON DELETE CASCADE,
+            product_id int REFERENCES products(id),
+            qty        int NOT NULL CHECK (qty > 0),
+            unit_price numeric(10,2) NOT NULL,
+            PRIMARY KEY (order_id, product_id)                    -- composite key: one line per product per order
+          );
+
+          ALTER TABLE customers ADD COLUMN phone text;
+          ALTER TABLE customers ADD CONSTRAINT phone_digits CHECK (phone ~ '^[0-9+ ]+$');
+          ALTER TABLE products RENAME COLUMN stock TO stock_qty;
+      - type: code
+        language: text
+        caption: 'psql: \d order_items'
+        code: |2
+                           Table "public.order_items"
+             Column   |     Type      | Collation | Nullable | Default
+          ------------+---------------+-----------+----------+---------
+           order_id   | integer       |           | not null |
+           product_id | integer       |           | not null |
+           qty        | integer       |           | not null |
+           unit_price | numeric(10,2) |           | not null |
+          Indexes:
+              "order_items_pkey" PRIMARY KEY, btree (order_id, product_id)
+          Check constraints:
+              "order_items_qty_check" CHECK (qty > 0)
+          Foreign-key constraints:
+              "order_items_order_id_fkey" FOREIGN KEY (order_id) REFERENCES orders(id) ON DELETE CASCADE
+              "order_items_product_id_fkey" FOREIGN KEY (product_id) REFERENCES products(id)
+      - type: heading
+        text: Worked example — one negative test per constraint
+      - type: code
+        language: sql
+        caption: Query
+        code: |
+          INSERT INTO customers (email, name) VALUES ('asha@example.com', 'Asha 2');          -- UNIQUE
+          INSERT INTO customers (email) VALUES ('x@example.com');                             -- NOT NULL
+          INSERT INTO products VALUES (9, 'ZZ-9', 'Free thing', 0, 1);                        -- CHECK price > 0
+          INSERT INTO orders VALUES (200, 42, 'NEW', '2026-12-05', NULL);                     -- FOREIGN KEY
+          INSERT INTO orders VALUES (201, 1, 'LOST', '2026-12-05', NULL);                     -- CHECK status list
+          DELETE FROM customers WHERE id = 1;                                                  -- RESTRICT: has orders
+          UPDATE customers SET phone = 'call me' WHERE id = 2;                                 -- CHECK phone_digits
+      - type: code
+        language: text
+        caption: Output
+        code: |
+          ERROR:  duplicate key value violates unique constraint "customers_email_key"
+          DETAIL:  Key (email)=(asha@example.com) already exists.
+          ERROR:  null value in column "name" of relation "customers" violates not-null constraint
+          DETAIL:  Failing row contains (6, x@example.com, null, IN, 2026-12-07 17:32:29.390359+00, null).
+          ERROR:  new row for relation "products" violates check constraint "products_price_check"
+          DETAIL:  Failing row contains (9, ZZ-9, Free thing, 0.00, 1).
+          ERROR:  insert or update on table "orders" violates foreign key constraint "orders_customer_id_fkey"
+          DETAIL:  Key (customer_id)=(42) is not present in table "customers".
+          ERROR:  new row for relation "orders" violates check constraint "orders_status_check"
+          DETAIL:  Failing row contains (201, 1, LOST, 2026-12-05, null).
+          ERROR:  update or delete on table "customers" violates RESTRICT setting of foreign key constraint "orders_customer_id_fkey" on table "orders"
+          DETAIL:  Key (id)=(1) is referenced from table "orders".
+          ERROR:  new row for relation "customers" violates check constraint "phone_digits"
+          DETAIL:  Failing row contains (2, ben@example.com, Ben, GB, 2026-12-07 17:32:28.595421+00, call me).
+      - type: callout
+        tone: note
+        text: '`payments.order_id` deliberately has no foreign key, which is why the orphan payment for order 999 could be
+          inserted. The validation-queries lesson finds it.'
+    common_mistakes:
+      blocks:
+      - type: list
+        items:
+        - Relying only on application validation.
+        - CASCADE where RESTRICT was intended — deleting a customer silently deletes their orders.
+        - CHECK constraints that allow NULL because the column is nullable.
+        - Asserting the full error text in tests; assert the SQLSTATE (23505 unique, 23503 FK, 23514 check, 23502 not null)
+          or the constraint name.
+    exercises_beginner:
+      blocks:
+      - type: exercise
+        prompt: Add a rule that payment amounts must be positive.
+        solution: '`ALTER TABLE payments ADD CONSTRAINT amount_positive CHECK (amount > 0);`'
+      - type: exercise
+        prompt: Which constraint stops two lines for the same product in one order?
+        solution: The composite primary key (order_id, product_id).
+    interview_questions:
+      blocks:
+      - type: qa
+        items:
+        - q: How do you test database constraints?
+          a: Negative inserts/updates/deletes for each rule, asserting the error code or constraint name, plus positive cases
+            at the boundaries.
+    topic_assessment:
+      blocks:
+      - type: qa
+        items:
+        - q: What does ON DELETE CASCADE do?
+          a: Deletes child rows when the parent is deleted.
+        - q: SQLSTATE for a unique violation?
+          a: '23505.'
+  intermediate:
+    internals:
+      blocks:
+      - type: paragraph
+        text: UNIQUE and PRIMARY KEY create unique B-tree indexes. Foreign keys are checked with internal triggers; the referencing
+          column is not indexed automatically — add an index or parent deletes scan the child table. Constraints can be `DEFERRABLE
+          INITIALLY DEFERRED` to check at COMMIT; `ADD CONSTRAINT … NOT VALID` then `VALIDATE CONSTRAINT` adds a rule to a
+          big table without a long lock.
+    practical_implementation:
+      blocks:
+      - type: code
+        language: python
+        caption: 'pytest: asserting a constraint by SQLSTATE (psycopg 3)'
+        code: |
+          import psycopg
+          import pytest
+          from psycopg import errors
+
+          def test_duplicate_email_is_rejected(conn):
+              with pytest.raises(errors.UniqueViolation) as exc:
+                  conn.execute("INSERT INTO customers (email, name) VALUES ('asha@example.com', 'Copy')")
+              assert exc.value.diag.constraint_name == "customers_email_key"
+    scenarios:
+      blocks:
+      - type: qa
+        items:
+        - q: A migration adds NOT NULL to `phone` and fails in production but not in QA.
+          a: Production has NULL phones; QA data was too clean. Test migrations on production-like (anonymised) data and backfill
+            before adding the constraint.
+    common_mistakes:
+      blocks:
+      - type: list
+        items:
+        - Missing index on foreign key columns used for joins and cascades.
+    exercises_intermediate:
+      blocks:
+      - type: exercise
+        prompt: Make customer emails unique regardless of case.
+        solution: '`CREATE UNIQUE INDEX customers_email_lower_key ON customers (lower(email));`'
+    interview_questions:
+      blocks:
+      - type: qa
+        items:
+        - q: Why check constraints in tests if the app validates?
+          a: Other writers (imports, scripts, other services) bypass the app; constraints are the guarantee.

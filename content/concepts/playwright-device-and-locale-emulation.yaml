@@ -1,0 +1,420 @@
+slug: playwright-device-and-locale-emulation
+title: Emulating Devices, Locales, Location and Network in Playwright
+summary: 'Make the browser pretend: geolocation and permissions, locale, time zone and Accept-Language, colour scheme and
+  reduced motion, phones from the devices registry, viewport changes mid-test, and offline mode — with the surprises found
+  while running them.'
+baseDifficulty: intermediate
+estMinutes: 35
+technologies:
+- playwright
+- typescript
+techVersionNote: '@playwright/test 1.65.2 with bundled Chromium, Node.js 24, Windows 11; practice web (port 3450) and practice
+  widgets (port 3453) started by webServer. Examples run.'
+provenance:
+  authorKind: ai
+  model: claude-opus-5-5
+  promptVersion: deep-playwright-2
+prerequisites:
+- slug: playwright-configuration-and-projects
+  strength: recommended
+objectives:
+  beginner:
+  - Set location, locale, time zone and colour scheme.
+  - Emulate a phone and go offline.
+  intermediate:
+  - Know which options need a new worker.
+  - Know what emulation does not prove.
+references:
+- url: https://playwright.dev/docs/emulation
+  title: Emulation
+  publisher: Playwright
+  isOfficial: true
+- url: https://playwright.dev/docs/api/class-browsercontext#browser-context-set-geolocation
+  title: setGeolocation
+  publisher: Playwright
+  isOfficial: true
+levels:
+  beginner:
+    what_is:
+      blocks:
+      - type: paragraph
+        text: 'Emulation options change what the page believes about the user: where they are, their language and zone, their
+          colour preference, their device and screen, and whether they are online. Most are set in `use` (config, project
+          or `test.use`); some can change during a test.'
+    why_exists:
+      blocks:
+      - type: paragraph
+        text: Formatting, date and location bugs only appear for some users. Emulation reaches German number formats, Indian
+          time zones, dark mode, phones and offline users in seconds, on every run.
+    analogy:
+      blocks:
+      - type: paragraph
+        text: 'A film set: the sign says Berlin and the actor holds a phone — none of it is real, but the scene plays exactly
+          as written.'
+    simple_explanation:
+      blocks:
+      - type: table
+        headers:
+        - Option
+        - Set in use
+        - Change during a test
+        rows:
+        - - Location
+          - '`geolocation` + `permissions: [''geolocation'']`'
+          - '`context.setGeolocation`'
+        - - Permissions
+          - '`permissions`'
+          - '`grantPermissions`, `clearPermissions`'
+        - - Language/region
+          - '`locale: ''de-DE''`'
+          - —
+        - - Time zone
+          - '`timezoneId: ''Asia/Kolkata''`'
+          - —
+        - - Colour, motion
+          - '`colorScheme`, `reducedMotion`'
+          - '`page.emulateMedia`'
+        - - Device
+          - '`...devices[''Pixel 7'']`'
+          - '`page.setViewportSize`'
+        - - Network
+          - '`offline: true`'
+          - '`context.setOffline`'
+      - type: callout
+        tone: warning
+        text: '`defaultBrowserType` (inside every devices entry), `video` and `trace` cannot be set inside a describe block
+          — Playwright refuses because they need a new worker. Drop `defaultBrowserType` as the example does, or set them
+          at file, project or config level.'
+    practical_implementation:
+      blocks:
+      - type: paragraph
+        text: 'Setup for every example in this lesson: one npm project with `@playwright/test`, the practice web shop (`practice-web.mjs`,
+          from the Selenium introduction lesson) and the practice widgets site (`practice-widgets.mjs`, published with the
+          Selenium deep-dive lessons) next to this config. `webServer` starts both. Install with `npm install` and `npx playwright
+          install chromium`, run with `npx playwright test`.'
+      - type: code
+        language: json
+        caption: package.json
+        code: |
+          {
+            "name": "playwright-deep-practice",
+            "private": true,
+            "scripts": {
+              "test": "playwright test"
+            },
+            "devDependencies": {
+              "@playwright/test": "1.65.2",
+              "@types/node": "26.6.11"
+            }
+          }
+      - type: code
+        language: typescript
+        caption: playwright.config.ts
+        code: |
+          import { defineConfig, devices } from '@playwright/test';
+
+          export default defineConfig({
+            testDir: './tests',
+            fullyParallel: true,
+            reporter: 'list',
+            use: { baseURL: 'http://localhost:3450', trace: 'retain-on-failure' },
+            webServer: [
+              { command: 'node practice-web.mjs', url: 'http://localhost:3450', env: { PORT: '3450' }, reuseExistingServer: !process.env.CI },
+              { command: 'node practice-widgets.mjs', url: 'http://localhost:3453', env: { PORT: '3453' }, reuseExistingServer: !process.env.CI },
+            ],
+            projects: [{ name: 'chromium', use: { ...devices['Desktop Chrome'] } }],
+          });
+      - type: paragraph
+        text: 'Geolocation with permission: the page reads the fake coordinates; then the user "moves"; then the permission
+          is cleared and the state goes back to `prompt` (not `denied`).'
+      - type: code
+        language: typescript
+        caption: Worked example 1 — geolocation and permissions
+        code: |
+          test.describe('geolocation and permissions', () => {
+            test.use({ geolocation: { latitude: 12.9716, longitude: 77.5946 }, permissions: ['geolocation'] });
+
+            test('the page reads the fake position', async ({ page }) => {
+              await page.goto(`${W}/geolocation`);
+              await page.getByRole('button', { name: 'Where am I?' }).click();
+              await expect(page.locator('#coords')).toHaveText('12.9716,77.5946');
+            });
+
+            test('the user moves', async ({ page, context }) => {
+              await page.goto(`${W}/geolocation`);
+              await context.setGeolocation({ latitude: 51.5072, longitude: -0.1276 });
+              await page.getByRole('button', { name: 'Where am I?' }).click();
+              await expect(page.locator('#coords')).toHaveText('51.5072,-0.1276');
+            });
+
+            test('permission taken away', async ({ page, context }) => {
+              await context.clearPermissions();
+              await page.goto('/');
+              const state = await page.evaluate(async () => (await navigator.permissions.query({ name: 'geolocation' })).state);
+              expect(state).toBe('prompt');
+            });
+          });
+      - type: paragraph
+        text: 'Locale and time zone. Two surprises from the run: the euro amount uses a no-break space, and Chromium reports
+          `Asia/Calcutta` even though `Asia/Kolkata` was set. The Accept-Language header follows the locale too.'
+      - type: code
+        language: typescript
+        caption: Worked example 2 — locale and time zone
+        code: |
+          test.describe('locale and time zone', () => {
+            test.use({ locale: 'de-DE', timezoneId: 'Asia/Kolkata' });
+            test('number, currency, zone and language', async ({ page }) => {
+              await page.goto('/');
+              const info = await page.evaluate(() => ({
+                price: new Intl.NumberFormat(undefined, { style: 'currency', currency: 'EUR' }).format(1234.5),
+                zone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+                offset: new Date('2026-12-07T00:00:00Z').getTimezoneOffset(),
+                lang: navigator.language,
+              }));
+              expect(info.price).toMatch(/^1\.234,50\s€$/);               // the gap is a no-break space
+              expect(['Asia/Kolkata', 'Asia/Calcutta']).toContain(info.zone); // Chromium may report the older ICU name
+              expect(info.offset).toBe(-330);                                 // UTC+5:30
+              expect(info.lang).toBe('de-DE');
+            });
+            test('the Accept-Language header follows the locale', async ({ page }) => {
+              await page.goto(`${W}/headers`);
+              await expect(page.locator('[data-header="accept-language"]')).toContainText('de-DE');
+            });
+          });
+      - type: paragraph
+        text: Dark mode and reduced motion as media features, switched mid-test with `emulateMedia`.
+      - type: code
+        language: typescript
+        caption: Worked example 3 — colour scheme and reduced motion
+        code: |
+          test.describe('colour scheme and reduced motion', () => {
+            test.use({ colorScheme: 'dark', reducedMotion: 'reduce' });
+            test('media features, and switching mid-test', async ({ page }) => {
+              await page.goto('/');
+              expect(await page.evaluate(() => matchMedia('(prefers-color-scheme: dark)').matches)).toBe(true);
+              await page.emulateMedia({ colorScheme: 'light' });
+              expect(await page.evaluate(() => matchMedia('(prefers-color-scheme: dark)').matches)).toBe(false);
+              expect(await page.evaluate(() => matchMedia('(prefers-reduced-motion: reduce)').matches)).toBe(true);
+            });
+          });
+      - type: paragraph
+        text: 'A phone: viewport, Android user agent, touch points and the page''s mobile layout.'
+      - type: code
+        language: typescript
+        caption: Worked example 4 — device emulation
+        code: |
+          test.describe('device emulation', () => {
+            test.use(pixel7); // without defaultBrowserType, so it can live inside a describe
+            test('viewport, user agent, touch, layout', async ({ page, isMobile }) => {
+              await page.goto(`${W}/device`);
+              expect(isMobile).toBe(true);
+              await expect(page.locator('#layout')).toHaveText('mobile');
+              await expect(page.locator('#ua')).toContainText('Android');
+              await expect(page.locator('#touch')).not.toHaveText('0');
+            });
+          });
+      - type: paragraph
+        text: A viewport change mid-test flips the responsive layout.
+      - type: code
+        language: typescript
+        caption: Worked example 5 — resize the viewport mid-test
+        code: |
+          test('resize the viewport mid-test', async ({ page }) => {
+            await page.goto(`${W}/device`);
+            await expect(page.locator('#layout')).toHaveText('desktop');
+            await page.setViewportSize({ width: 390, height: 800 });
+            await expect(page.locator('#layout')).toHaveText('mobile');
+          });
+      - type: paragraph
+        text: 'Offline: the search fails with the page''s error message; back online, Retry works.'
+      - type: code
+        language: typescript
+        caption: Worked example 6 — offline and back online
+        code: |
+          test('offline and back online', async ({ page, context }) => {
+            await page.goto('/catalog');
+            await expect(page.getByRole('status')).toHaveText('3 products');
+            await context.setOffline(true);
+            await page.getByLabel('Search').fill('mug');
+            await expect(page.getByRole('status')).toHaveText('Could not load products');
+            await context.setOffline(false);
+            await page.getByRole('button', { name: 'Retry' }).click();
+            await expect(page.getByRole('status')).toHaveText('1 products');
+          });
+      - type: paragraph
+        text: 'The complete file, ready to run:'
+      - type: code
+        language: typescript
+        caption: tests/device-and-locale-emulation.spec.ts
+        code: |
+          import { test, expect, devices } from '@playwright/test';
+
+          const W = 'http://localhost:3453';
+
+          test.describe('geolocation and permissions', () => {
+            test.use({ geolocation: { latitude: 12.9716, longitude: 77.5946 }, permissions: ['geolocation'] });
+
+            test('the page reads the fake position', async ({ page }) => {
+              await page.goto(`${W}/geolocation`);
+              await page.getByRole('button', { name: 'Where am I?' }).click();
+              await expect(page.locator('#coords')).toHaveText('12.9716,77.5946');
+            });
+
+            test('the user moves', async ({ page, context }) => {
+              await page.goto(`${W}/geolocation`);
+              await context.setGeolocation({ latitude: 51.5072, longitude: -0.1276 });
+              await page.getByRole('button', { name: 'Where am I?' }).click();
+              await expect(page.locator('#coords')).toHaveText('51.5072,-0.1276');
+            });
+
+            test('permission taken away', async ({ page, context }) => {
+              await context.clearPermissions();
+              await page.goto('/');
+              const state = await page.evaluate(async () => (await navigator.permissions.query({ name: 'geolocation' })).state);
+              expect(state).toBe('prompt');
+            });
+          });
+
+          test.describe('locale and time zone', () => {
+            test.use({ locale: 'de-DE', timezoneId: 'Asia/Kolkata' });
+            test('number, currency, zone and language', async ({ page }) => {
+              await page.goto('/');
+              const info = await page.evaluate(() => ({
+                price: new Intl.NumberFormat(undefined, { style: 'currency', currency: 'EUR' }).format(1234.5),
+                zone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+                offset: new Date('2026-12-07T00:00:00Z').getTimezoneOffset(),
+                lang: navigator.language,
+              }));
+              expect(info.price).toMatch(/^1\.234,50\s€$/);               // the gap is a no-break space
+              expect(['Asia/Kolkata', 'Asia/Calcutta']).toContain(info.zone); // Chromium may report the older ICU name
+              expect(info.offset).toBe(-330);                                 // UTC+5:30
+              expect(info.lang).toBe('de-DE');
+            });
+            test('the Accept-Language header follows the locale', async ({ page }) => {
+              await page.goto(`${W}/headers`);
+              await expect(page.locator('[data-header="accept-language"]')).toContainText('de-DE');
+            });
+          });
+
+          test.describe('colour scheme and reduced motion', () => {
+            test.use({ colorScheme: 'dark', reducedMotion: 'reduce' });
+            test('media features, and switching mid-test', async ({ page }) => {
+              await page.goto('/');
+              expect(await page.evaluate(() => matchMedia('(prefers-color-scheme: dark)').matches)).toBe(true);
+              await page.emulateMedia({ colorScheme: 'light' });
+              expect(await page.evaluate(() => matchMedia('(prefers-color-scheme: dark)').matches)).toBe(false);
+              expect(await page.evaluate(() => matchMedia('(prefers-reduced-motion: reduce)').matches)).toBe(true);
+            });
+          });
+
+          const { defaultBrowserType, ...pixel7 } = devices['Pixel 7'];
+
+          test.describe('device emulation', () => {
+            test.use(pixel7); // without defaultBrowserType, so it can live inside a describe
+            test('viewport, user agent, touch, layout', async ({ page, isMobile }) => {
+              await page.goto(`${W}/device`);
+              expect(isMobile).toBe(true);
+              await expect(page.locator('#layout')).toHaveText('mobile');
+              await expect(page.locator('#ua')).toContainText('Android');
+              await expect(page.locator('#touch')).not.toHaveText('0');
+            });
+          });
+
+          test('resize the viewport mid-test', async ({ page }) => {
+            await page.goto(`${W}/device`);
+            await expect(page.locator('#layout')).toHaveText('desktop');
+            await page.setViewportSize({ width: 390, height: 800 });
+            await expect(page.locator('#layout')).toHaveText('mobile');
+          });
+
+          test('offline and back online', async ({ page, context }) => {
+            await page.goto('/catalog');
+            await expect(page.getByRole('status')).toHaveText('3 products');
+            await context.setOffline(true);
+            await page.getByLabel('Search').fill('mug');
+            await expect(page.getByRole('status')).toHaveText('Could not load products');
+            await context.setOffline(false);
+            await page.getByRole('button', { name: 'Retry' }).click();
+            await expect(page.getByRole('status')).toHaveText('1 products');
+          });
+      - type: table
+        caption: When a tester uses these
+        headers:
+        - Option
+        - When a tester uses it
+        - Typical failure
+        rows:
+        - - geolocation
+          - Store finders, delivery zones
+          - Permission missing → page gets an error
+        - - locale / timezoneId
+          - Formats, dates, translations
+          - Expecting exact strings; engines use special spaces and aliases
+        - - colorScheme
+          - Dark-mode styling
+          - Site uses its own theme toggle and ignores the media query
+        - - devices
+          - Responsive layouts, touch menus
+          - Believing it is a real phone
+        - - offline
+          - Offline banners, retry logic
+          - Going offline before the page loaded
+    common_mistakes:
+      blocks:
+      - type: list
+        items:
+        - Hard-coding formatted strings instead of allowing for no-break spaces.
+        - Spreading a whole devices entry inside a describe.
+        - Expecting `clearPermissions` to produce `denied`.
+    exercises_beginner:
+      blocks:
+      - type: exercise
+        prompt: Run one test as a French user in Paris.
+        solution: '`test.use({ locale: ''fr-FR'', timezoneId: ''Europe/Paris'' })`.'
+      - type: exercise
+        prompt: Open the widgets `/device` page as an iPhone 15 and assert the layout.
+        solution: '`const { defaultBrowserType, ...iphone } = devices[''iPhone 15'']; test.use(iphone);` then `toHaveText(''mobile'')`
+          on `#layout`.'
+    topic_assessment:
+      blocks:
+      - type: qa
+        items:
+        - q: What else do you need with geolocation?
+          a: '`permissions: [''geolocation'']`.'
+        - q: Which call switches the network off mid-test?
+          a: '`context.setOffline(true)`.'
+        - q: Is a devices entry a real phone?
+          a: No — the desktop engine with phone viewport, user agent and touch.
+  intermediate:
+    internals:
+      blocks:
+      - type: paragraph
+        text: 'Context-level options are applied when the context is created; that is why most live in `use`. `devices[''iPhone
+          15'']` sets viewport, screen, user agent, device scale factor, `isMobile`, `hasTouch` and `defaultBrowserType: ''webkit''`
+          — the last one is what forces a new worker.'
+    practical_implementation:
+      blocks:
+      - type: steps
+        items:
+        - title: Projects per market
+          text: '`de-DE / Europe/Berlin` and `en-IN / Asia/Kolkata` projects run the same specs with market data.'
+        - title: Mobile project
+          text: A Pixel or iPhone project running only `@mobile`-tagged tests.
+    scenarios:
+      blocks:
+      - type: qa
+        items:
+        - q: Users in India see yesterday's date on orders placed after midnight IST.
+          a: 'Run the order flow with `timezoneId: ''Asia/Kolkata''` and a fixed clock just after 18:30 UTC; assert the displayed
+            date.'
+    common_mistakes:
+      blocks:
+      - type: list
+        items:
+        - Testing every page in every locale — choose the screens with formatting.
+    exercises_intermediate:
+      blocks:
+      - type: exercise
+        prompt: Create two projects that run this spec as de-DE and en-IN users. What must change in the tests?
+        solution: Projects with different `use.locale`/`timezoneId`; expectations from project data (option fixtures), not
+          hard-coded strings.

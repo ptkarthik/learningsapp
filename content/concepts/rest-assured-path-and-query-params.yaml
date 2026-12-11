@@ -1,0 +1,167 @@
+slug: rest-assured-path-and-query-params
+title: 'REST Assured: Path Parameters and Query Parameters'
+summary: How to send path parameters (named and unnamed), query parameters (single, many, lists, maps), how REST Assured encodes them, and when to switch encoding off.
+baseDifficulty: intermediate
+estMinutes: 30
+technologies:
+- api-testing
+- java
+techVersionNote: REST Assured 7.0.0 (json-path-gpath, xml-path-gpath), Jackson 2.23.0, JUnit 6.1.3, Java 17+. Written for the API labs; not yet run (audit pending).
+provenance:
+  authorKind: ai
+  model: claude-opus-5-5
+  promptVersion: deep-api-2
+prerequisites:
+- slug: api-practice-labs-setup
+  strength: required
+- slug: rest-assured-api-testing
+  strength: recommended
+objectives:
+  beginner:
+  - Use named and unnamed path parameters.
+  - Send single, repeated and map query parameters.
+  - Test encoding of spaces and special characters.
+references:
+- url: https://github.com/rest-assured/rest-assured/wiki/Usage
+  title: REST Assured — Usage guide
+  publisher: REST Assured
+  isOfficial: true
+- url: https://www.rfc-editor.org/rfc/rfc9110
+  title: RFC 9110 — HTTP Semantics
+  publisher: IETF
+  isOfficial: true
+levels:
+  beginner:
+    what_is:
+      blocks:
+      - type: paragraph
+        text: 'A **path parameter** is part of the URL path that identifies a resource: the `7` in `/products/7`. A **query parameter** comes after `?` and filters or modifies the request: `/products?category=office&page=2`. REST Assured builds both for you and **URL-encodes** them, so a value like `Desk lamp & co` is sent safely.'
+    why_exists:
+      blocks:
+      - type: heading
+        text: When a tester uses this
+      - type: list
+        items:
+        - Calling a specific resource by id.
+        - Filtering, sorting and paging lists.
+        - Testing special characters, spaces and Unicode in search terms.
+        - Data-driven tests that loop over ids or filter values.
+    simple_explanation:
+      blocks:
+      - type: table
+        caption: Ways to set parameters
+        headers:
+        - Code
+        - Sends
+        rows:
+        - - '`get("/products/{id}", 7)`'
+          - '`/products/7` (unnamed, by position)'
+        - - '`pathParam("id", 7).get("/products/{id}")`'
+          - '`/products/7` (named)'
+        - - '`queryParam("page", 2)`'
+          - '`?page=2`'
+        - - '`queryParam("tag", "a", "b")`'
+          - '`?tag=a&tag=b`'
+        - - '`queryParams(Map.of(...))`'
+          - Several at once
+        - - '`param("x", 1)`'
+          - Query for GET, form field for POST — avoid; be explicit
+        - - '`urlEncodingEnabled(false)`'
+          - Sends values exactly as given (for already-encoded values)
+    practical_implementation:
+      blocks:
+      - type: paragraph
+        text: 'Start the API lab first (`node api-lab.mjs`, port 3461) — see *API Practice Labs: Setup*. `/echo` returns the query string it received, which makes encoding visible.'
+      - type: code
+        language: java
+        caption: src/test/java/com/example/api/ParamsTest.java
+        code: |
+          package com.example.api;
+
+          import static io.restassured.RestAssured.*;
+          import static org.hamcrest.Matchers.*;
+          import static org.junit.jupiter.api.Assertions.*;
+
+          import java.util.Map;
+          import org.junit.jupiter.api.Test;
+
+          class ParamsTest extends LabTest {
+
+              @Test // Example 1: unnamed path parameter
+              void unnamedPathParam() {
+                  get("/products/{id}", 4).then().statusCode(200).body("name", equalTo("Headphones"));
+              }
+
+              @Test // Example 2: named path parameters
+              void namedPathParam() {
+                  given().pathParam("id", 5)
+                      .when().get("/products/{id}")
+                      .then().body("name", equalTo("Stapler"));
+              }
+
+              @Test // Example 3: query parameters for filtering, sorting and paging
+              void queryParams() {
+                  given().queryParams(Map.of("category", "home", "sort", "price", "size", 10))
+                      .when().get("/products")
+                      .then().body("items.name", contains("Plant pot", "Desk lamp"));
+              }
+
+              @Test // Example 4: repeated parameters and encoding
+              void encodingIsAutomatic() {
+                  given().queryParam("q", "desk lamp & co").queryParam("tag", "a", "b")
+                      .when().get("/echo")
+                      .then()
+                      .body("query.q", equalTo("desk lamp & co"))   // the server decoded it back
+                      .body("path", equalTo("/echo"));
+              }
+
+              @Test // Example 5: an invalid query value must be a 400, not a 500
+              void invalidPageIs400() {
+                  given().queryParam("page", -1).when().get("/products").then().statusCode(400);
+              }
+          }
+    common_mistakes:
+      blocks:
+      - type: list
+        items:
+        - '**Concatenating values into the URL** (`"/products?q=" + term`) — spaces, `&` and `#` break the request.'
+        - '**Using `param()`** and being surprised it became a form field on POST.'
+        - '**Double encoding.** Passing an already-encoded value (`%20`) with encoding on sends `%2520`. Switch encoding off for that request.'
+        - '**Not testing missing, empty, repeated and invalid parameters.**'
+    exercises_beginner:
+      blocks:
+      - type: exercise
+        prompt: Write a parameterized test over ids 1 to 6 that checks each product has a positive price.
+        solution: |
+          ```java
+          @ParameterizedTest
+          @ValueSource(ints = {1, 2, 3, 4, 5, 6})
+          void everyProductHasAPrice(int id) {
+              get("/products/{id}", id).then().statusCode(200).body("price", greaterThan(0f));
+          }
+          ```
+          (Use `greaterThan(0f)` because JSON decimals are read as Float; for whole-number prices REST Assured returns Integer — see the Hamcrest lesson for `Number` comparisons.)
+      - type: exercise
+        prompt: Send `?size=0`, `?size=abc` and `?size=1000` to `/products`. What should each give?
+        solution: |
+          All three are invalid paging values and should give 400 with a clear message (or be clamped if the API documents that). Never 500.
+    interview_questions:
+      blocks:
+      - type: qa
+        items:
+        - q: Path parameter versus query parameter?
+          a: A path parameter identifies the resource (`/users/7`); query parameters filter, sort, page or modify the representation.
+        - q: Why should you not build URLs by concatenation?
+          a: Values are not encoded, so special characters break the URL or change its meaning, and it hides injection-style problems.
+        - q: When would you disable URL encoding?
+          a: When the value is already encoded (for example a signed URL) and must be sent exactly as is.
+    topic_assessment:
+      blocks:
+      - type: qa
+        items:
+        - q: How do you send `?tag=a&tag=b`?
+          a: '`queryParam("tag", "a", "b")`.'
+        - q: Which method sets a named path parameter?
+          a: '`pathParam(name, value)`.'
+        - q: What happens to a space in a query value?
+          a: REST Assured encodes it.

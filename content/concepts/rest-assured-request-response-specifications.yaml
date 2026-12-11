@@ -1,0 +1,179 @@
+slug: rest-assured-request-response-specifications
+title: 'REST Assured: Request and Response Specifications'
+summary: 'How RequestSpecBuilder and ResponseSpecBuilder remove repetition: shared base URI, headers, auth, filters and common response checks, merging specs, and per-environment specs for frameworks.'
+baseDifficulty: intermediate
+estMinutes: 30
+technologies:
+- api-testing
+- java
+techVersionNote: REST Assured 7.0.0 (json-path-gpath, xml-path-gpath), Jackson 2.23.0, JUnit 6.1.3, Java 17+. Written for the API labs; not yet run (audit pending).
+provenance:
+  authorKind: ai
+  model: claude-opus-5-5
+  promptVersion: deep-api-2
+prerequisites:
+- slug: api-practice-labs-setup
+  strength: required
+- slug: rest-assured-api-testing
+  strength: recommended
+objectives:
+  beginner:
+  - Build and reuse request and response specifications.
+  - Combine and override specs.
+  - Design specs for a framework (per service, per role).
+references:
+- url: https://rest-assured.io/docs/usage/specification-reuse/
+  title: REST Assured — Specification re-use
+  publisher: REST Assured
+  isOfficial: true
+- url: https://github.com/rest-assured/rest-assured/wiki/Usage
+  title: REST Assured — Usage guide
+  publisher: REST Assured
+  isOfficial: true
+levels:
+  beginner:
+    what_is:
+      blocks:
+      - type: paragraph
+        text: 'A **RequestSpecification** bundles request settings — base URI, port, base path, headers, content type, auth, filters — so each test writes only what is special about it. A **ResponseSpecification** bundles checks shared by many responses — status, content type, max response time. Specs are plain objects: you can create one per service, per user role or per environment, and they are safer than static global settings when tests run in parallel.'
+    why_exists:
+      blocks:
+      - type: heading
+        text: When a tester uses this
+      - type: list
+        items:
+        - Every framework with more than a handful of tests.
+        - Several services or base URLs in one suite.
+        - Different users (admin, customer) with different auth.
+        - Shared response rules (JSON, security headers, response time).
+    simple_explanation:
+      blocks:
+      - type: table
+        caption: Spec usage
+        headers:
+        - Code
+        - Effect
+        rows:
+        - - '`given().spec(reqSpec)`'
+          - Apply a request spec
+        - - '`then().spec(respSpec)`'
+          - Apply shared response checks
+        - - '`given(reqSpec, respSpec)`'
+          - Both at once
+        - - '`new RequestSpecBuilder().addRequestSpecification(base)`'
+          - Extend another spec
+        - - Settings after `.spec(...)`
+          - Override or add to the spec for this request
+    practical_implementation:
+      blocks:
+      - type: paragraph
+        text: 'Start the API lab first (`node api-lab.mjs`, port 3461) — see *API Practice Labs: Setup*. These specs do not need LabTest''s static settings.'
+      - type: code
+        language: java
+        caption: src/test/java/com/example/api/SpecificationsTest.java
+        code: |
+          package com.example.api;
+
+          import static io.restassured.RestAssured.*;
+          import static org.hamcrest.Matchers.*;
+          import static org.junit.jupiter.api.Assertions.*;
+
+          import io.restassured.builder.RequestSpecBuilder;
+          import io.restassured.builder.ResponseSpecBuilder;
+          import io.restassured.filter.log.LogDetail;
+          import io.restassured.http.ContentType;
+          import io.restassured.specification.RequestSpecification;
+          import io.restassured.specification.ResponseSpecification;
+          import java.util.Map;
+          import org.junit.jupiter.api.Test;
+
+          class SpecificationsTest extends LabTest {
+
+              // Example 1: a base request spec for the API lab
+              static final RequestSpecification LAB = new RequestSpecBuilder()
+                  .setBaseUri("http://localhost").setPort(Integer.getInteger("lab.port", 3461))
+                  .setAccept(ContentType.JSON)
+                  .addHeader("X-Correlation-Id", "spec-lesson")
+                  .log(LogDetail.URI)
+                  .build();
+
+              // Example 2: a spec that extends the base one for JSON writes
+              static final RequestSpecification LAB_JSON = new RequestSpecBuilder()
+                  .addRequestSpecification(LAB).setContentType(ContentType.JSON).build();
+
+              // Example 3: shared response checks
+              static final ResponseSpecification OK_JSON = new ResponseSpecBuilder()
+                  .expectStatusCode(200).expectContentType(ContentType.JSON)
+                  .expectResponseTime(lessThan(2000L))
+                  .build();
+
+              static final ResponseSpecification PROBLEM = new ResponseSpecBuilder()
+                  .expectContentType("application/problem+json").expectBody("title", notNullValue()).build();
+
+              @Test
+              void readWithSpecs() {
+                  given().spec(LAB).when().get("/products/1").then().spec(OK_JSON).body("name", equalTo("Desk lamp"));
+              }
+
+              @Test
+              void writeWithExtendedSpec() {
+                  given().spec(LAB_JSON).body(Map.of("name", "Mug", "category", "home", "price", 4.5, "stock", 2))
+                      .when().post("/products").then().statusCode(201);
+              }
+
+              @Test // Example 4: per-request override on top of a spec
+              void overrideAccept() {
+                  given().spec(LAB).accept(ContentType.XML).when().get("/products/1")
+                      .then().statusCode(200).contentType(startsWith("application/xml"));
+              }
+
+              @Test // Example 5: error spec
+              void errorSpec() {
+                  given().spec(LAB).when().get("/products/999").then().statusCode(404).spec(PROBLEM);
+              }
+
+              @Test // Example 6: the spec's header really is sent
+              void headerFromSpec() {
+                  given().spec(LAB).get("/echo").then().body("headers.'x-correlation-id'", equalTo("spec-lesson"));
+              }
+          }
+    common_mistakes:
+      blocks:
+      - type: list
+        items:
+        - '**Putting everything in static `RestAssured.*` fields.** Shared across threads; use specs.'
+        - '**One giant spec for all services.** Create one per service or role.'
+        - '**Response specs with very specific body checks.** Keep them for shared rules; put test-specific checks in the test.'
+        - '**Forgetting that later settings override spec settings** (e.g. content type).'
+    exercises_beginner:
+      blocks:
+      - type: exercise
+        prompt: Create an `ADMIN` spec for the practice books API that logs in once and adds the bearer token.
+        solution: |
+          ```java
+          static RequestSpecification adminSpec() {
+              String token = BooksApiTest.tokenFor("admin", "admin-pass");
+              return new RequestSpecBuilder().setBaseUri("http://localhost").setPort(3333)
+                  .addHeader("Authorization", "Bearer " + token).setContentType(ContentType.JSON).build();
+          }
+          ```
+    interview_questions:
+      blocks:
+      - type: qa
+        items:
+        - q: Why use specifications instead of static RestAssured settings?
+          a: Specs are reusable objects you pass explicitly, can differ per service or role, and are safe in parallel runs, unlike global static state.
+        - q: Can a spec be extended?
+          a: Yes — `addRequestSpecification(base)` in a new builder, or add settings after `given().spec(...)` for one request.
+        - q: What belongs in a response specification?
+          a: 'Checks shared by many responses: status, content type, security headers, response time limits.'
+    topic_assessment:
+      blocks:
+      - type: qa
+        items:
+        - q: Builder for request specs?
+          a: RequestSpecBuilder.
+        - q: How do you apply a response spec?
+          a: '`then().spec(responseSpec)`.'
+        - q: Why are static settings risky in parallel runs?
+          a: All threads share them.

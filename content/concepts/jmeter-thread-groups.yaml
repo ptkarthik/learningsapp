@@ -1,0 +1,379 @@
+slug: jmeter-thread-groups
+title: 'JMeter: Thread Groups — Users, Ramp-up, Loops, setUp/tearDown and the Open Model'
+summary: 'Model load in JMeter: threads, ramp-up, loop count and duration in the classic Thread Group; setUp and tearDown
+  thread groups for data preparation; on-error behaviour; and the Open Model Thread Group for arrival-rate load.'
+baseDifficulty: intermediate
+estMinutes: 35
+technologies:
+- performance-testing
+- java
+techVersionNote: JMeter 5.6.3 (Java 21, eclipse-temurin:21-jre) in Docker 29.10.1, non-GUI mode against the practice API;
+  plans run on 2026-12-07.
+provenance:
+  authorKind: ai
+  model: claude-opus-5-5
+  promptVersion: deep-devops-1
+prerequisites:
+- slug: load-testing-with-jmeter
+  strength: recommended
+objectives:
+  beginner:
+  - Configure threads, ramp-up and loops.
+  - Use setUp and tearDown thread groups.
+  intermediate:
+  - Choose closed vs open workload models.
+  - Write an Open Model schedule.
+references:
+- url: https://jmeter.apache.org/usermanual/test_plan.html#thread_group
+  title: 'Elements of a test plan: Thread Group'
+  publisher: Apache JMeter
+  isOfficial: true
+- url: https://jmeter.apache.org/usermanual/component_reference.html#Open_Model_Thread_Group
+  title: Open Model Thread Group
+  publisher: Apache JMeter
+  isOfficial: true
+- url: https://jmeter.apache.org/usermanual/component_reference.html#setUp_Thread_Group
+  title: setUp Thread Group
+  publisher: Apache JMeter
+  isOfficial: true
+levels:
+  beginner:
+    what_is:
+      blocks:
+      - type: paragraph
+        text: 'A **Thread Group** is where a JMeter test starts: each **thread** is one virtual user that runs the samplers
+          under the group from top to bottom, repeatedly. The group decides how many threads, how fast they start (**ramp-up**),
+          and how long they keep going (**loop count** or **duration**).'
+    why_exists:
+      blocks:
+      - type: paragraph
+        text: Load is defined by how many users act at once and how they arrive. Thread groups turn that into numbers JMeter
+          can execute, and setUp/tearDown groups keep data preparation out of the measured part.
+      - type: callout
+        tone: tip
+        text: 'Every JMeter test: a smoke run with 1 thread, a load test at expected peak, a soak test with a long duration,
+          and a setUp group that resets or seeds test data before users start.'
+        title: When a tester uses this
+    analogy:
+      blocks:
+      - type: paragraph
+        text: 'A thread group is a shift at a call centre: how many agents (threads), how quickly they clock in (ramp-up),
+          and how many calls each takes before going home (loops).'
+    simple_explanation:
+      blocks:
+      - type: table
+        headers:
+        - Setting
+        - Meaning
+        - Example
+        rows:
+        - - Number of threads
+          - Concurrent virtual users
+          - '50'
+        - - Ramp-up period (s)
+          - Time to start all threads; 50 threads over 100 s = one new user every 2 s
+          - '100'
+        - - Loop count / Infinite
+          - How many times each thread runs the group's children
+          - '10'
+        - - Same user on each iteration
+          - Reset cookies/cache per iteration or not
+          - 'on'
+        - - Specify thread lifetime
+          - Duration and startup delay instead of loops
+          - 600 s
+        - - Action after sampler error
+          - Continue, Start next thread loop, Stop thread, Stop test, Stop test now
+          - Continue
+      - type: table
+        headers:
+        - Group
+        - Runs
+        rows:
+        - - setUp Thread Group
+          - Before all normal thread groups
+        - - Thread Group
+          - The load
+        - - tearDown Thread Group
+          - After normal thread groups finish
+    practical_implementation:
+      blocks:
+      - type: paragraph
+        text: All examples use one test plan, `books-journey.jmx`, against the practice books API from the API testing lessons
+          (running in a container named `ddo-api` on port 3480, on a Docker network `ddo-perf`). JMeter itself runs from a
+          small image so every reader gets the same version.
+      - type: code
+        language: dockerfile
+        caption: Dockerfile
+        code: |
+          FROM eclipse-temurin:21-jre
+          ARG JMETER_VERSION=5.6.3
+          # dlcdn.apache.org serves the current release fast; archive.apache.org keeps every release but is slow
+          RUN apt-get update && apt-get install -y --no-install-recommends curl \
+           && (curl -fsSL https://dlcdn.apache.org/jmeter/binaries/apache-jmeter-${JMETER_VERSION}.tgz \
+               || curl -fsSL https://archive.apache.org/dist/jmeter/binaries/apache-jmeter-${JMETER_VERSION}.tgz) \
+              | tar -xz -C /opt \
+           && ln -s /opt/apache-jmeter-${JMETER_VERSION} /opt/jmeter \
+           && rm -rf /var/lib/apt/lists/*
+          ENV PATH=/opt/jmeter/bin:$PATH
+          WORKDIR /work
+          ENTRYPOINT ["jmeter"]
+      - type: heading
+        text: Worked example 1 — a parameterised Thread Group
+      - type: paragraph
+        text: Threads and loops are read from JMeter properties with `__P(name,default)`, so the same plan runs 1 user locally
+          and 50 in CI without editing the file.
+      - type: code
+        language: xml
+        caption: Thread Group in books-journey.jmx
+        code: |
+          <ThreadGroup guiclass="ThreadGroupGui" testclass="ThreadGroup" testname="Users">
+            <stringProp name="ThreadGroup.num_threads">${__P(users,3)}</stringProp>
+            <stringProp name="ThreadGroup.ramp_time">3</stringProp>
+            <stringProp name="ThreadGroup.on_sample_error">continue</stringProp>
+            <elementProp name="ThreadGroup.main_controller" elementType="LoopController" guiclass="LoopControlPanel" testclass="LoopController">
+              <stringProp name="LoopController.loops">${__P(loops,4)}</stringProp>
+              <boolProp name="LoopController.continue_forever">false</boolProp>
+            </elementProp>
+          </ThreadGroup>
+            <!-- elementProp ThreadGroup.main_controller (LoopController) follows -->
+      - type: code
+        language: xml
+        caption: The loop controller inside the Thread Group
+        code: |
+          <elementProp name="ThreadGroup.main_controller" elementType="LoopController" guiclass="LoopControlPanel" testclass="LoopController">
+            <stringProp name="LoopController.loops">${__P(loops,4)}</stringProp>
+            <boolProp name="LoopController.continue_forever">false</boolProp>
+          </elementProp>
+      - type: code
+        language: bash
+        caption: Run the plan in non-GUI mode, write results and the HTML dashboard
+        code: |
+          docker build -t ddo-jmeter:5.6.3 .
+          docker run --rm --network ddo-perf -v "$PWD:/work" ddo-jmeter:5.6.3 \
+            -n -t books-journey.jmx -Jhost=ddo-api -Jport=3480 -Jusers=3 -Jloops=4 \
+            -l results.jtl -e -o report
+      - type: code
+        language: text
+        caption: Last summariser line of the run
+        code: |
+          summary =     91 in 00:00:04 =   21.6/s Avg:     3 Min:     1 Max:   105 Err:     0 (0.00%)
+      - type: heading
+        text: Worked example 2 — setUp and tearDown
+      - type: paragraph
+        text: The setUp group resets the API data once; it stops the whole test if the reset fails (`on_sample_error = stoptest`),
+          because results from a dirty data set are worthless. The tearDown group checks that the run cleaned up after itself.
+      - type: code
+        language: xml
+        caption: setUp Thread Group
+        code: |
+          <SetupThreadGroup guiclass="SetupThreadGroupGui" testclass="SetupThreadGroup" testname="setUp: reset data">
+            <stringProp name="ThreadGroup.num_threads">1</stringProp>
+            <stringProp name="ThreadGroup.ramp_time">1</stringProp>
+            <stringProp name="ThreadGroup.on_sample_error">stoptest</stringProp>
+            <elementProp name="ThreadGroup.main_controller" elementType="LoopController" guiclass="LoopControlPanel" testclass="LoopController">
+              <stringProp name="LoopController.loops">1</stringProp>
+              <boolProp name="LoopController.continue_forever">false</boolProp>
+            </elementProp>
+          </SetupThreadGroup>
+          <hashTree>
+            <HTTPSamplerProxy guiclass="HttpTestSampleGui" testclass="HTTPSamplerProxy" testname="POST /reset">
+              <stringProp name="HTTPSampler.path">/reset</stringProp>
+              <stringProp name="HTTPSampler.method">POST</stringProp>
+              <elementProp name="HTTPsampler.Arguments" elementType="Arguments" guiclass="HTTPArgumentsPanel" testclass="Arguments">
+                <collectionProp name="Arguments.arguments"/>
+              </elementProp>
+            </HTTPSamplerProxy>
+            <hashTree>
+              <ResponseAssertion guiclass="AssertionGui" testclass="ResponseAssertion" testname="Status 204">
+                <collectionProp name="Asserion.test_strings">
+                  <stringProp name="0">204</stringProp>
+                </collectionProp>
+                <stringProp name="Assertion.test_field">Assertion.response_code</stringProp>
+                <intProp name="Assertion.test_type">8</intProp>
+              </ResponseAssertion>
+              <hashTree/>
+            </hashTree>
+          </hashTree>
+      - type: heading
+        text: Worked example 3 — the Open Model Thread Group
+      - type: paragraph
+        text: 'The classic group is a **closed model**: a fixed number of users, and a new iteration only starts when the
+          previous one finishes, so if the server slows down the request rate drops too. The **Open Model Thread Group** (JMeter
+          5.5+) is an **open model**: you describe arrivals per second and JMeter starts a new thread for each arrival, whether
+          earlier ones have finished or not.'
+      - type: code
+        language: xml
+        caption: open-model.jmx (thread group part)
+        code: |2
+                <OpenModelThreadGroup guiclass="OpenModelThreadGroupGui" testclass="OpenModelThreadGroup" testname="20 arrivals per second">
+                  <stringProp name="OpenModelThreadGroup.schedule">rate(1/sec) random_arrivals(10 sec) rate(20/sec) random_arrivals(5 sec)</stringProp>
+                  <stringProp name="OpenModelThreadGroup.random_seed">42</stringProp>
+                  <elementProp name="ThreadGroup.main_controller" elementType="OpenModelThreadGroupController"/>
+                </OpenModelThreadGroup>
+      - type: code
+        language: text
+        caption: 'Result: 1/s for 10 s, then 20/s for 5 s'
+        code: |
+          summary =    205 in 00:00:15 =   13.7/s Avg:     2 Min:     1 Max:    41 Err:     0 (0.00%)
+      - type: paragraph
+        text: 10 × 1 + 5 × 20 = 110 is the planned average, but `random_arrivals` with `rate(1/sec)` then `rate(20/sec)` ramps
+          linearly between rate steps, so the arrival count was 205 (with seed 42 the run is repeatable). Always read the
+          actual sample count, not your mental arithmetic.
+      - type: callout
+        tone: warning
+        text: The schedule's thread group must use `elementType="OpenModelThreadGroupController"` for its main controller.
+          When we hand-wrote the XML with a generic controller, each thread looped forever and the run produced 47 617 samples
+          instead of 205. Create the element in the GUI or copy a known-good XML.
+    common_mistakes:
+      blocks:
+      - type: list
+        items:
+        - 'Ramp-up of 0 with many threads: every user hits the server in the same millisecond, which tests your load generator
+          more than the system.'
+        - Using loop count for a soak test — the test ends when the fastest threads finish; use duration.
+        - 'Measuring with a closed model and reporting it as "requests per second the system handles": when the system slows
+          down, the closed model politely sends less.'
+        - Putting data reset inside the main Thread Group, so every user resets the data mid-test.
+        - Forgetting that each thread group runs in parallel with the others unless "Run Thread Groups consecutively" is ticked
+          on the Test Plan.
+    exercises_beginner:
+      blocks:
+      - type: exercise
+        prompt: You need 120 users, all active within 2 minutes, each running the journey 5 times. Fill in the Thread Group.
+        solution: Threads 120, ramp-up 120 s (one user per second), loop count 5. Use `${__P(users,120)}` etc. so CI can override.
+      - type: exercise
+        prompt: Your test data reset must happen once before load. Where do you put it?
+        solution: In a setUp Thread Group with 1 thread and 1 loop, action on error "Stop Test", so a failed reset stops the
+          run.
+    interview_questions:
+      blocks:
+      - type: qa
+        items:
+        - q: What is ramp-up?
+          a: The time JMeter takes to start all threads. With 100 threads and 50 s ramp-up, it starts about 2 threads per
+            second. It avoids an unrealistic thundering herd at t=0.
+        - q: Difference between loop count and duration?
+          a: Loop count ends each thread after N iterations; duration (thread lifetime) ends threads after a time. Soak and
+            endurance tests use duration so the load is steady for the whole period.
+        - q: What are setUp and tearDown thread groups?
+          a: Special groups that run before and after the normal thread groups — for seeding/resetting data, logging in a
+            service account, or verifying clean-up. They are not part of the load.
+        - q: Closed vs open workload model?
+          a: 'Closed: fixed users, next request after the previous response — throughput falls when the system slows. Open:
+            fixed arrival rate regardless of responses — queues build up and show the real impact. Use open for public-facing
+            traffic.'
+    topic_assessment:
+      blocks:
+      - type: qa
+        items:
+        - q: 50 threads, ramp-up 25 s. How many threads start per second?
+          a: 2 threads per second.
+        - q: Which JMeter element gives an arrival-rate (open) model without plugins?
+          a: The Open Model Thread Group (JMeter 5.5 and later).
+        - q: Your setUp reset fails. What should the test do and how?
+          a: Stop — set "Action to be taken after a Sampler error" to Stop Test on the setUp group.
+  intermediate:
+    internals:
+      blocks:
+      - type: paragraph
+        text: Each thread is a Java thread with its own copy of the test tree's variables (`vars`). Properties (`props`, `-J`,
+          `__P`) are shared across all threads. At start, JMeter clones the tree per thread, so element state (counters, extractors'
+          results) is per user unless explicitly shared.
+      - type: paragraph
+        text: With "Same user on each iteration" ticked, the Cookie and Cache managers keep state across iterations; unticked,
+          each iteration behaves like a new user. Our plan also sets `clearEachIteration` on the Cookie Manager.
+      - type: table
+        headers:
+        - Model
+        - Element
+        - Driven by
+        rows:
+        - - Closed
+          - Thread Group
+          - Users × loops/duration
+        - - Open
+          - Open Model Thread Group
+          - 'Schedule: `rate()`, `random_arrivals()`, `pause()`, `even_arrivals()`'
+        - - Plugins
+          - Concurrency / Arrivals / Ultimate Thread Group
+          - JMeter Plugins (not covered here, not run)
+    practical_implementation:
+      blocks:
+      - type: heading
+        text: Open Model schedule language
+      - type: table
+        headers:
+        - Function
+        - Meaning
+        rows:
+        - - '`rate(10/sec)`'
+          - Target arrival rate from this point
+        - - '`random_arrivals(60 sec)`'
+          - Poisson-like arrivals for 60 s, moving linearly towards the next `rate`
+        - - '`even_arrivals(60 sec)`'
+          - Evenly spaced arrivals
+        - - '`pause(10 sec)`'
+          - No arrivals
+        - - '`/* comment */`'
+          - Comments are allowed
+      - type: code
+        language: text
+        caption: A typical stepped load-test schedule (not run)
+        code: |
+          rate(0/sec) random_arrivals(60 sec) rate(50/sec)   /* ramp to 50/s */
+          random_arrivals(10 min)                               /* hold */
+          rate(50/sec) random_arrivals(30 sec) rate(0/sec)     /* ramp down */
+      - type: paragraph
+        text: Set `random_seed` when you want two runs to produce the same arrival pattern — useful for comparing builds.
+      - type: heading
+        text: Overriding from the command line
+      - type: code
+        language: bash
+        caption: One plan, three sizes
+        code: |
+          jmeter -n -t books-journey.jmx -Jusers=1  -Jloops=1      # smoke
+          jmeter -n -t books-journey.jmx -Jusers=50 -Jloops=20     # load
+          jmeter -n -t books-journey.jmx -Jusers=50 -Jloops=-1 ... # -1 = forever, combine with a duration
+    scenarios:
+      blocks:
+      - type: steps
+        items:
+        - title: Throughput flat while response time doubles
+          text: 'Classic closed-model effect: users wait longer, so they send fewer requests. Rerun with an Open Model group
+            to see queues and errors at the target rate.'
+        - title: Last arrivals fail at the end of an open-model run
+          text: 'When the schedule ends JMeter stops threads; an in-flight request can be interrupted. In our distributed
+            run 1 of 410 samples failed with `InterruptedIOException: Connection has been shut down` for exactly this reason.
+            Add a short `pause()` at the end or ignore the final second.'
+        - title: Load generator at 100% CPU
+          text: Too many threads per machine, or heavy listeners. Run non-GUI, remove View Results Tree, or distribute (see
+            the distributed testing lesson).
+    common_mistakes:
+      blocks:
+      - type: list
+        items:
+        - Sizing threads from "number of users in the system" instead of concurrent users or arrival rate.
+        - Copying an open-model XML with the wrong main controller type (see the warning above).
+        - Letting ramp-up be shorter than the time the system needs to warm caches and JIT, then blaming the first minute's
+          results.
+    exercises_intermediate:
+      blocks:
+      - type: exercise
+        prompt: 'Write an Open Model schedule: ramp 0 → 30/s in 2 minutes, hold 5 minutes, then stop.'
+        solution: '`rate(0/sec) random_arrivals(2 min) rate(30/sec) random_arrivals(5 min)` (JMeter stops when the schedule
+          ends; add `rate(0/sec) random_arrivals(30 sec)` for a ramp-down).'
+      - type: exercise
+        prompt: Why did 1/s for 10 s then 20/s for 5 s produce 205 arrivals, not 110?
+        solution: Between `rate()` steps the rate changes linearly over the `random_arrivals` period, so the first 10 s ramp
+          from 1/s towards 20/s; the area under that ramp plus 5 s at 20/s ≈ 205.
+    interview_questions:
+      blocks:
+      - type: qa
+        items:
+        - q: How do you convert "10 000 users per hour, each session 3 minutes" into JMeter settings?
+          a: Arrival rate ≈ 10 000 / 3600 ≈ 2.8 sessions per second. Concurrent users (Little's Law) ≈ 2.8 × 180 s ≈ 500.
+            Either Open Model at 2.8/s or a Thread Group of ~500 users with think time matching 3-minute sessions.
+        - q: How do you stop a test when error rate is too high?
+          a: Thread group on-error actions only react to single samples. For rates use an Auto Stop listener (plugin) or JSR223
+            logic, or let CI fail on the dashboard statistics afterwards.

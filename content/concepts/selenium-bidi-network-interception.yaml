@@ -1,0 +1,295 @@
+slug: selenium-bidi-network-interception
+title: Selenium Network Interception — Record Failing Calls, Mock and Block Responses, Basic Authentication
+summary: Use WebDriver BiDi's network module to watch every request and response, fail on API errors, return mocked responses,
+  block a service to test error handling, and log in to HTTP Basic-auth pages without the browser dialog.
+baseDifficulty: intermediate
+estMinutes: 40
+technologies:
+- selenium
+- java
+- python
+techVersionNote: Selenium 4.54.0 (Java and Python), JUnit 6.1.3, Surefire 3.6.1, Java 21 (release 17), pytest 9.2.0, Chrome
+  158 headless.
+provenance:
+  authorKind: ai
+  model: claude-opus-5-5
+  promptVersion: deep-selenium-1
+prerequisites:
+- slug: selenium-bidi-console-logs
+  strength: recommended
+- slug: selenium-practice-widgets-site
+  strength: recommended
+objectives:
+  beginner:
+  - Record failing API calls during a UI test.
+  intermediate:
+  - Mock, block and authenticate requests with BiDi and CDP.
+references:
+- url: https://www.selenium.dev/documentation/webdriver/bidi/network/
+  title: BiDi network
+  publisher: Selenium
+  isOfficial: true
+- url: https://www.selenium.dev/documentation/webdriver/bidi/cdp/network/
+  title: Network features through CDP
+  publisher: Selenium
+  isOfficial: true
+levels:
+  beginner:
+    what_is:
+      blocks:
+      - type: paragraph
+        text: The BiDi `Network` module reports network events (`onBeforeRequestSent`, `onResponseStarted`, `onResponseCompleted`,
+          `onAuthRequired`) and, with an **intercept**, pauses matching requests so the test can continue, fail or answer
+          them (`continueRequest`, `failRequest`, `provideResponse`).
+    why_exists:
+      blocks:
+      - type: paragraph
+        text: 'UI tests usually check only what is on screen. Network control adds two powers: seeing hidden API failures
+          behind a working-looking page, and creating situations that are hard to arrange for real — a price service that
+          is down, an empty stock list, an exact price for a screenshot.'
+    simple_explanation:
+      blocks:
+      - type: table
+        headers:
+        - Goal
+        - How (Java)
+        rows:
+        - - Record statuses
+          - '`network.onResponseStarted(r -> ... r.getResponseData().getStatus())`'
+        - - Pause matching requests
+          - '`network.addIntercept(new AddInterceptParameters(InterceptPhase.BEFORE_REQUEST_SENT).urlStringPatterns(List.of(url)))`'
+        - - Answer with fake data
+          - '`network.provideResponse(new ProvideResponseParameters(id).statusCode(200).body(...))`'
+        - - Simulate an outage
+          - '`network.failRequest(id)`'
+        - - Let it through
+          - '`network.continueRequest(new ContinueRequestParameters(id))`'
+        - - Basic auth (Chromium)
+          - '`((HasAuthentication) driver).register(UsernameAndPassword.of(user, pass))`'
+    practical_implementation:
+      blocks:
+      - type: callout
+        tone: note
+        text: 'Run the practice widgets site first (`node practice-widgets.mjs`, lesson selenium-practice-widgets-site). The
+          tests read its address from the `WIDGETS_URL` environment variable and default to http://localhost:3335. Java: `mvn
+          test -Dtest=ClassName`. Python: `pip install selenium pytest`, then `pytest tests/` from the project folder.'
+      - type: code
+        language: xml
+        caption: pom.xml
+        code: |
+          <?xml version="1.0" encoding="UTF-8"?>
+          <project xmlns="http://maven.apache.org/POM/4.0.0">
+            <modelVersion>4.0.0</modelVersion>
+            <groupId>com.example</groupId>
+            <artifactId>widget-tests</artifactId>
+            <version>1.0-SNAPSHOT</version>
+
+            <properties>
+              <maven.compiler.release>17</maven.compiler.release>
+              <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
+            </properties>
+
+            <dependencies>
+              <dependency>
+                <groupId>org.seleniumhq.selenium</groupId>
+                <artifactId>selenium-java</artifactId>
+                <version>4.54.0</version>
+                <scope>test</scope>
+              </dependency>
+              <dependency>
+                <groupId>org.junit.jupiter</groupId>
+                <artifactId>junit-jupiter</artifactId>
+                <version>6.1.3</version>
+                <scope>test</scope>
+              </dependency>
+            </dependencies>
+
+            <build>
+              <plugins>
+                <plugin>
+                  <groupId>org.apache.maven.plugins</groupId>
+                  <artifactId>maven-surefire-plugin</artifactId>
+                  <version>3.6.1</version>
+                </plugin>
+              </plugins>
+            </build>
+          </project>
+      - type: code
+        language: java
+        caption: src/test/java/com/example/widgets/WidgetsBase.java
+        code: |
+          package com.example.widgets;
+
+          import java.time.Duration;
+          import org.junit.jupiter.api.AfterEach;
+          import org.junit.jupiter.api.BeforeEach;
+          import org.openqa.selenium.WebDriver;
+          import org.openqa.selenium.chrome.ChromeDriver;
+          import org.openqa.selenium.chrome.ChromeOptions;
+          import org.openqa.selenium.support.ui.WebDriverWait;
+
+          /** Starts a headless Chrome for each test and points it at the practice widgets site. */
+          abstract class WidgetsBase {
+
+              static final String BASE_URL = System.getenv().getOrDefault("WIDGETS_URL", "http://localhost:3335");
+              WebDriver driver;
+              WebDriverWait wait;
+
+              ChromeOptions options() {
+                  return new ChromeOptions().addArguments("--headless=new", "--window-size=1280,900");
+              }
+
+              @BeforeEach
+              void startBrowser() {
+                  driver = new ChromeDriver(options());
+                  wait = new WebDriverWait(driver, Duration.ofSeconds(5));
+              }
+
+              @AfterEach
+              void quitBrowser() {
+                  if (driver != null) {
+                      driver.quit();
+                  }
+              }
+
+              void open(String path) {
+                  driver.get(BASE_URL + path);
+              }
+          }
+      - type: code
+        language: java
+        caption: src/test/java/com/example/widgets/NetworkInterceptionTest.java
+        code: |
+          package com.example.widgets;
+
+          import static org.junit.jupiter.api.Assertions.assertEquals;
+
+          import java.net.URI;
+          import java.util.List;
+          import java.util.concurrent.CopyOnWriteArrayList;
+          import org.junit.jupiter.api.Test;
+          import org.openqa.selenium.By;
+          import org.openqa.selenium.HasAuthentication;
+          import org.openqa.selenium.UsernameAndPassword;
+          import org.openqa.selenium.WebDriver;
+          import org.openqa.selenium.bidi.module.Network;
+          import org.openqa.selenium.bidi.network.AddInterceptParameters;
+          import org.openqa.selenium.bidi.network.BytesValue;
+          import org.openqa.selenium.bidi.network.Header;
+          import org.openqa.selenium.bidi.network.InterceptPhase;
+          import org.openqa.selenium.bidi.network.ProvideResponseParameters;
+          import org.openqa.selenium.chrome.ChromeOptions;
+
+          class NetworkInterceptionTest extends WidgetsBase {
+
+              @Override
+              ChromeOptions options() {
+                  ChromeOptions options = super.options();
+                  options.enableBiDi();                                         // opens the WebDriver BiDi connection
+                  return options;
+              }
+
+              @Test
+              void recordFailingApiCallsDuringAUiTest() {
+                  List<String> failures = new CopyOnWriteArrayList<>();
+                  try (Network network = new Network(driver)) {
+                      network.onResponseStarted(r -> {                          // status and headers are known here
+                          if (r.getResponseData().getStatus() >= 400) {
+                              failures.add(r.getResponseData().getStatus() + " " + URI.create(r.getRequest().getUrl()).getPath());
+                          }
+                      });
+                      open("/console-errors");
+                      driver.findElement(By.id("failing-fetch")).click();
+                      wait.until(d -> !failures.isEmpty());
+                  }
+                  assertEquals(List.of("404 /api/missing"), failures);
+                  assertEquals("HTTP 404", driver.findElement(By.id("result")).getText());
+              }
+
+              @Test
+              void mockOneResponseAndBlockAnother() {
+                  try (Network network = new Network(driver)) {
+                      network.addIntercept(new AddInterceptParameters(InterceptPhase.BEFORE_REQUEST_SENT)
+                          .urlStringPatterns(List.of(BASE_URL + "/api/price", BASE_URL + "/api/stock")));
+                      network.onBeforeRequestSent(request -> {
+                          if (!request.isBlocked()) {
+                              return;                                           // the event fires for every request
+                          }
+                          String id = request.getRequest().getRequestId();
+                          if (request.getRequest().getUrl().endsWith("/api/price")) {
+                              network.provideResponse(new ProvideResponseParameters(id)
+                                  .statusCode(200)
+                                  .headers(List.of(new Header("Content-Type", new BytesValue(BytesValue.Type.STRING, "application/json"))))
+                                  .body(new BytesValue(BytesValue.Type.STRING, "{\"price\":\"FREE\"}")));
+                          } else {
+                              network.failRequest(id);                          // as if the stock service were down
+                          }
+                      });
+
+                      open("/network");
+                      wait.until(d -> !d.findElement(By.id("stock")).getText().equals("…"));
+                      assertEquals("FREE", driver.findElement(By.id("price")).getText());
+                      assertEquals("unavailable", driver.findElement(By.id("stock")).getText());
+                  }
+              }
+
+              @Test
+              void basicAuthenticationWithoutTheBrowserDialog() {
+                  ((HasAuthentication) driver).register(UsernameAndPassword.of("admin", "admin-pass")); // Chrome DevTools
+                  open("/basic-auth");
+                  assertEquals("Welcome, admin", driver.findElement(By.id("auth-result")).getText());
+              }
+          }
+      - type: callout
+        tone: tip
+        text: 'When a tester uses this: Record API errors (status 400+) in every UI test and report them with the failure.
+          Mock responses to test empty, huge, slow-to-arrive or broken data in the UI without changing the back end; block
+          a single service to check the page shows a helpful message (here: "unavailable").'
+      - type: callout
+        tone: warning
+        text: onBeforeRequestSent fires for every request, intercepted or not. Check `request.isBlocked()` before calling
+          provideResponse or failRequest — otherwise the browser answers "no such request" for the page's own document request,
+          as it did in our first run.
+    common_mistakes:
+      blocks:
+      - type: list
+        items:
+        - '**Calling failRequest or provideResponse for a request that is not paused** → BiDiException "no such request".'
+        - '**Waiting for onResponseCompleted for a fetch whose body the page never reads** — in our Chrome 158 run that event
+          did not arrive; onResponseStarted did.'
+        - '**Forgetting to close the Network object** (try-with-resources) — listeners keep running in later steps.'
+        - '**Intercepting everything** — the page''s HTML, CSS and images all pause too; use URL patterns.'
+        - '**Mocking so much that the test no longer tests the system** — keep at least one end-to-end path unmocked.'
+    exercises_beginner:
+      blocks:
+      - type: exercise
+        prompt: Change the mock so /api/price answers status 500 and assert what the page shows.
+        solution: Use `.statusCode(500)` with an empty JSON body; the page's fetch cannot parse a price and `#price` shows
+          `unavailable` (the catch branch).
+    topic_assessment:
+      blocks:
+      - type: qa
+        items:
+        - q: What is the difference between a listener and an intercept?
+          a: A listener only observes events; an intercept pauses matching requests until the test continues, fails or answers
+            them.
+  intermediate:
+    internals:
+      blocks:
+      - type: paragraph
+        text: An intercept is registered for a phase (beforeRequestSent, responseStarted, authRequired) and URL patterns.
+          Paused requests appear with `isBlocked=true` and a request id; the browser waits until a command references that
+          id. Event handlers run on the BiDi thread. In our run, calling the BiDi `continueWithAuth` from inside an auth handler
+          timed out, so the example uses Selenium's HasAuthentication, which works through the Chrome DevTools Protocol.
+    scenarios:
+      blocks:
+      - type: paragraph
+        text: A product page looked fine in tests, but the recommendations API returned 500 in the test environment for weeks;
+          the widget simply hid itself. After adding response recording to the base class, the suite reported "500 /api/recommendations"
+          on every product test and the broken deployment was fixed.
+    exercises_intermediate:
+      blocks:
+      - type: exercise
+        prompt: Write a test that blocks /img/banner.png on /network and checks the image's naturalWidth is 0.
+        solution: Add an intercept for `BASE_URL + "/img/banner.png"`, call failRequest for blocked requests, open /network
+          and evaluate `return document.getElementById('banner').naturalWidth` → 0.

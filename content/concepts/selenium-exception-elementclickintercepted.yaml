@@ -1,0 +1,273 @@
+slug: selenium-exception-elementclickintercepted
+title: Selenium ElementClickInterceptedException — Overlays, Sticky Headers and Spinners
+summary: Why a click lands on another element — overlays, spinners, cookie banners, sticky headers — and how to fix the test
+  or report the bug instead of hiding it.
+baseDifficulty: intermediate
+estMinutes: 20
+technologies:
+- selenium
+- java
+- python
+techVersionNote: Selenium 4.54.0 (Java and Python), JUnit 6.1.3, Surefire 3.6.1, Java 21 (release 17), pytest 9.2.0, Chrome
+  158 headless.
+provenance:
+  authorKind: ai
+  model: claude-opus-5-5
+  promptVersion: deep-selenium-1
+prerequisites:
+- slug: selenium-exceptions-catalogue
+  strength: recommended
+- slug: selenium-scrolling
+  strength: recommended
+- slug: selenium-practice-widgets-site
+  strength: recommended
+objectives:
+  beginner:
+  - Recognise the causes of Element Click Intercepted and fix each one.
+references:
+- url: https://www.selenium.dev/documentation/webdriver/troubleshooting/errors/
+  title: Understanding common errors
+  publisher: Selenium
+  isOfficial: true
+- url: https://www.selenium.dev/selenium/docs/api/java/org/openqa/selenium/package-summary.html
+  title: 'Selenium Java API: exceptions'
+  publisher: Selenium
+  isOfficial: true
+levels:
+  beginner:
+    what_is:
+      blocks:
+      - type: paragraph
+        text: '`ElementClickInterceptedException` means the element exists and is visible, but another element covers the
+          point WebDriver would click. The message names that element: "Other element would receive the click: <div id=\"overlay\">".'
+    why_exists:
+      blocks:
+      - type: paragraph
+        text: 'This is the exception that most often hides a real defect: if WebDriver cannot click the button, a user may
+          not be able to either.'
+    simple_explanation:
+      blocks:
+      - type: table
+        headers:
+        - Cause
+        - How to recognise it
+        - Fix
+        rows:
+        - - Loading overlay or spinner
+          - Message names an overlay/spinner
+          - Wait for invisibilityOf(overlay), then click
+        - - Cookie banner or chat widget
+          - Message names the banner
+          - Accept/close it first (a real user would)
+        - - Sticky header after scrolling
+          - Message names the header
+          - 'scrollIntoView({block: ''center''}) before clicking'
+        - - Animation still running
+          - Passes when slowed down
+          - Wait for the final state (class, attribute, clickable)
+        - - Real layout bug
+          - Covering element should not be there
+          - Report it — do not switch to a JavaScript click
+    practical_implementation:
+      blocks:
+      - type: callout
+        tone: note
+        text: 'Run the practice widgets site first (`node practice-widgets.mjs`, lesson selenium-practice-widgets-site). The
+          tests read its address from the `WIDGETS_URL` environment variable and default to http://localhost:3335. Java: `mvn
+          test -Dtest=ClassName`. Python: `pip install selenium pytest`, then `pytest tests/` from the project folder.'
+      - type: code
+        language: xml
+        caption: pom.xml
+        code: |
+          <?xml version="1.0" encoding="UTF-8"?>
+          <project xmlns="http://maven.apache.org/POM/4.0.0">
+            <modelVersion>4.0.0</modelVersion>
+            <groupId>com.example</groupId>
+            <artifactId>widget-tests</artifactId>
+            <version>1.0-SNAPSHOT</version>
+
+            <properties>
+              <maven.compiler.release>17</maven.compiler.release>
+              <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
+            </properties>
+
+            <dependencies>
+              <dependency>
+                <groupId>org.seleniumhq.selenium</groupId>
+                <artifactId>selenium-java</artifactId>
+                <version>4.54.0</version>
+                <scope>test</scope>
+              </dependency>
+              <dependency>
+                <groupId>org.junit.jupiter</groupId>
+                <artifactId>junit-jupiter</artifactId>
+                <version>6.1.3</version>
+                <scope>test</scope>
+              </dependency>
+            </dependencies>
+
+            <build>
+              <plugins>
+                <plugin>
+                  <groupId>org.apache.maven.plugins</groupId>
+                  <artifactId>maven-surefire-plugin</artifactId>
+                  <version>3.6.1</version>
+                </plugin>
+              </plugins>
+            </build>
+          </project>
+      - type: code
+        language: java
+        caption: src/test/java/com/example/widgets/WidgetsBase.java
+        code: |
+          package com.example.widgets;
+
+          import java.time.Duration;
+          import org.junit.jupiter.api.AfterEach;
+          import org.junit.jupiter.api.BeforeEach;
+          import org.openqa.selenium.WebDriver;
+          import org.openqa.selenium.chrome.ChromeDriver;
+          import org.openqa.selenium.chrome.ChromeOptions;
+          import org.openqa.selenium.support.ui.WebDriverWait;
+
+          /** Starts a headless Chrome for each test and points it at the practice widgets site. */
+          abstract class WidgetsBase {
+
+              static final String BASE_URL = System.getenv().getOrDefault("WIDGETS_URL", "http://localhost:3335");
+              WebDriver driver;
+              WebDriverWait wait;
+
+              ChromeOptions options() {
+                  return new ChromeOptions().addArguments("--headless=new", "--window-size=1280,900");
+              }
+
+              @BeforeEach
+              void startBrowser() {
+                  driver = new ChromeDriver(options());
+                  wait = new WebDriverWait(driver, Duration.ofSeconds(5));
+              }
+
+              @AfterEach
+              void quitBrowser() {
+                  if (driver != null) {
+                      driver.quit();
+                  }
+              }
+
+              void open(String path) {
+                  driver.get(BASE_URL + path);
+              }
+          }
+      - type: code
+        language: python
+        caption: tests/conftest.py
+        code: |
+          import os
+
+          import pytest
+          from selenium import webdriver
+          from selenium.webdriver.support.ui import WebDriverWait
+
+          BASE_URL = os.environ.get("WIDGETS_URL", "http://localhost:3335")
+
+
+          @pytest.fixture
+          def driver():
+              options = webdriver.ChromeOptions()
+              options.add_argument("--headless=new")
+              options.add_argument("--window-size=1280,900")
+              driver = webdriver.Chrome(options=options)
+              yield driver
+              driver.quit()
+
+
+          @pytest.fixture
+          def wait(driver):
+              return WebDriverWait(driver, 5)
+
+
+          @pytest.fixture
+          def open_page(driver):
+              return lambda path: driver.get(BASE_URL + path)
+      - type: code
+        language: java
+        caption: src/test/java/com/example/widgets/ElementClickInterceptedTest.java
+        code: |
+          package com.example.widgets;
+
+          import static org.junit.jupiter.api.Assertions.assertEquals;
+          import static org.junit.jupiter.api.Assertions.assertThrows;
+
+          import org.junit.jupiter.api.Test;
+          import org.openqa.selenium.By;
+          import org.openqa.selenium.ElementClickInterceptedException;
+
+          class ElementClickInterceptedTest extends WidgetsBase {
+
+              @Test
+              void elementClickIntercepted() {
+                  open("/dynamic");
+                  assertThrows(ElementClickInterceptedException.class, () -> driver.findElement(By.id("covered-button")).click());
+                  driver.findElement(By.id("remove-overlay")).click();                                     // fix: remove the cover
+                  driver.findElement(By.id("covered-button")).click();
+                  assertEquals("covered button clicked", driver.findElement(By.id("result")).getText());
+              }
+          }
+      - type: code
+        language: python
+        caption: tests/test_elementclickintercepted.py
+        code: |
+          import pytest
+          from selenium.common.exceptions import ElementClickInterceptedException
+          from selenium.webdriver.common.by import By
+
+
+          def test_click_intercepted_and_the_fix(driver, open_page):
+              open_page("/dynamic")
+              with pytest.raises(ElementClickInterceptedException) as error:
+                  driver.find_element(By.ID, "covered-button").click()
+              assert "overlay" in str(error.value)  # the message names the covering element
+              driver.find_element(By.ID, "remove-overlay").click()
+              driver.find_element(By.ID, "covered-button").click()
+              assert driver.find_element(By.ID, "result").text == "covered button clicked"
+      - type: callout
+        tone: tip
+        text: 'When a tester uses this: Read the full message: Selenium names the locator, the element or the other element
+          that got the click. Then decide whether it is a test problem (locator, wait, wrong context) or an application bug.'
+    debugging:
+      blocks:
+      - type: steps
+        items:
+        - title: Read the message
+          text: Note the locator or element in the message and the line of the test.
+        - title: Look at the page
+          text: Take a screenshot or open the page at the same step; is the element there, visible, in a frame?
+        - title: Check timing
+          text: Run the step slowly; if it passes, a wait is missing.
+        - title: Fix the cause
+          text: Change the locator, add the right wait, switch context, or report the bug.
+    common_mistakes:
+      blocks:
+      - type: list
+        items:
+        - '**Replacing the click with a JavaScript click** — the test passes and the overlap bug ships.'
+        - '**Maximizing the window to make it go away** — the bug is still there on small screens.'
+        - '**Adding sleeps for spinners** — wait for the spinner''s invisibility.'
+    exercises_beginner:
+      blocks:
+      - type: exercise
+        prompt: The message says the click went to `<header id="sticky-header">`. What do you change?
+        solution: 'Scroll the element to the centre before clicking (scrollIntoView({block: ''center''})) — see selenium-scrolling
+          — and consider whether users hit the same problem.'
+  intermediate:
+    internals:
+      blocks:
+      - type: paragraph
+        text: Element Click scrolls the element into view, computes its in-view centre point and runs a hit test at that point.
+          If the topmost element there is not the target or its descendant, the driver returns "element click intercepted"
+          instead of clicking.
+    scenarios:
+      blocks:
+      - type: paragraph
+        text: A Place Order test failed with an intercepted click on small CI windows. The cookie banner covered the button.
+          The team fixed the banner layout rather than the test, and the same test now guards against it.

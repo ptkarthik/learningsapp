@@ -1,0 +1,180 @@
+slug: git-bisect
+title: 'Git: Bisect — Finding the Commit That Broke a Test'
+summary: Binary search through history with git bisect by hand and with bisect run and a test script; exit codes, skipping
+  untestable commits, and writing a good check script.
+baseDifficulty: intermediate
+estMinutes: 30
+technologies:
+- git
+techVersionNote: Git 2.45.2. Every command was run in a scratch repository on 2026-12-07; commit hashes will differ on your
+  machine.
+provenance:
+  authorKind: ai
+  model: claude-opus-5-5
+  promptVersion: deep-devops-1
+prerequisites:
+- slug: git-basics
+  strength: recommended
+objectives:
+  beginner:
+  - Run a manual bisect with good/bad.
+  - Automate it with git bisect run.
+  intermediate:
+  - Write a reliable check script with the right exit codes, including skip (125).
+  - Bisect flaky failures.
+references:
+- url: https://git-scm.com/docs/git-bisect
+  title: git-bisect
+  publisher: git-scm.com
+  isOfficial: true
+- url: https://git-scm.com/docs/git-bisect-lk2009
+  title: Fighting regressions with git bisect
+  publisher: git-scm.com
+  isOfficial: true
+levels:
+  beginner:
+    what_is:
+      blocks:
+      - type: paragraph
+        text: '`git bisect` finds the first bad commit between a known good and a known bad commit by halving the range each
+          step. 1 000 commits need about 10 test runs.'
+    why_exists:
+      blocks:
+      - type: paragraph
+        text: '"It passed last week" is the most common regression report. Naming the exact commit gets a fix much faster
+          than a vague report.'
+      - type: callout
+        tone: tip
+        text: A test that passed on the last release tag and fails on main; a performance threshold that started failing;
+          a flaky-looking failure you suspect is real.
+        title: When a tester uses this
+    analogy:
+      blocks:
+      - type: paragraph
+        text: Guessing a number between 1 and 1000 with "higher/lower" hints — never more than 10 guesses.
+    simple_explanation:
+      blocks:
+      - type: table
+        headers:
+        - Command
+        - Use
+        rows:
+        - - '`git bisect start BAD GOOD`'
+          - Begin with the range
+        - - '`git bisect good` / `bad`'
+          - Mark the commit Git checked out
+        - - '`git bisect skip`'
+          - This commit cannot be tested
+        - - '`git bisect run cmd`'
+          - 'Automate: exit 0 good, 1–127 bad (except 125), 125 skip'
+        - - '`git bisect log`'
+          - What you have marked
+        - - '`git bisect reset`'
+          - Return to where you started
+    practical_implementation:
+      blocks:
+      - type: heading
+        text: Worked example — eight commits, one sets TIMEOUT to 0
+      - type: code
+        language: bash
+        caption: bisect run with a Python check
+        code: |
+          git switch -q main
+          for i in 1 2 3 4 5 6 7 8; do
+            if [ $i -eq 6 ]; then echo 'TIMEOUT = 0' >> config.py; else echo "# tweak $i" >> config.py; fi
+            git commit -qam "Change $i"
+          done
+          printf 'import config\nassert config.TIMEOUT > 0, "timeout must be positive"\n' > check_timeout.py
+          git bisect start HEAD HEAD~8 > /dev/null
+          git bisect run python check_timeout.py 2>&1 | grep -E 'is the first bad commit|^    Change'
+          git bisect reset > /dev/null 2>&1; rm check_timeout.py
+      - type: code
+        language: text
+        caption: Output
+        code: |
+          d36b41d1ffb3030a42671626761160333ac5b870 is the first bad commit
+              Change 6
+      - type: callout
+        tone: tip
+        text: 'The check script lives outside Git''s history (untracked), so it stays the same while bisect checks out old
+          commits. With pytest: `git bisect run pytest -x tests/test_cart.py::test_total`.'
+    common_mistakes:
+      blocks:
+      - type: list
+        items:
+        - Marking a commit bad because the build failed for an unrelated reason — use `skip`.
+        - A check script whose exit code does not reflect the test (e.g. piping through `tee` hides it).
+        - Forgetting `git bisect reset` and continuing work in detached HEAD.
+    exercises_beginner:
+      blocks:
+      - type: exercise
+        prompt: Bisect between tag v2.3.0 (good) and main (bad) using `npm test -- cart`.
+        solution: '`git bisect start main v2.3.0` then `git bisect run npm test -- cart`; finish with `git bisect reset`.'
+      - type: exercise
+        prompt: How many steps for 500 commits?
+        solution: About 9 (2^9 = 512).
+    interview_questions:
+      blocks:
+      - type: qa
+        items:
+        - q: How do you find which commit broke a test?
+          a: '`git bisect` between a good tag and the bad commit, ideally automated with `bisect run` and the failing test.'
+    topic_assessment:
+      blocks:
+      - type: qa
+        items:
+        - q: Which exit code means skip in bisect run?
+          a: '125.'
+        - q: What does `bisect reset` do?
+          a: Ends the session and checks out the branch you started on.
+  intermediate:
+    internals:
+      blocks:
+      - type: paragraph
+        text: Bisect stores its state in `.git/BISECT_*` files and uses refs `refs/bisect/bad` and `refs/bisect/good-*`. It
+          chooses the commit that best splits the remaining graph, also across merges. Exit codes above 127 (or a crash of
+          the script) abort the run.
+    practical_implementation:
+      blocks:
+      - type: code
+        language: bash
+        caption: check.sh — a robust bisect script
+        code: |
+          #!/usr/bin/env bash
+          # build failures are not the bug we are hunting: skip those commits
+          mvn -q -DskipTests package || exit 125
+          # run the failing test 3 times; one failure = bad (helps with flaky tests)
+          for i in 1 2 3; do
+            mvn -q -Dtest=CartTotalTest test || exit 1
+          done
+          exit 0
+      - type: steps
+        items:
+        - title: Pick a narrow test
+          text: One test, not the whole suite.
+        - title: Make old commits runnable
+          text: Dependencies and test data may differ — script setup that works across the range.
+        - title: Report
+          text: Attach `git bisect log` to the bug.
+    scenarios:
+      blocks:
+      - type: qa
+        items:
+        - q: The failure is flaky (fails 1 in 5).
+          a: Repeat the test several times in the script and mark bad on any failure; accept a longer run.
+    common_mistakes:
+      blocks:
+      - type: list
+        items:
+        - Bisecting across a schema migration without resetting the test database each step.
+    exercises_intermediate:
+      blocks:
+      - type: exercise
+        prompt: Make bisect ignore commits that only touch docs.
+        solution: '`git bisect start BAD GOOD -- src/ tests/` limits candidates to commits touching those paths.'
+    interview_questions:
+      blocks:
+      - type: qa
+        items:
+        - q: What makes a good bisect script?
+          a: Deterministic, tests only the symptom, skips (125) commits that cannot build, and leaves the working tree clean.

@@ -1,0 +1,363 @@
+slug: playwright-custom-fixtures
+title: Writing Custom Fixtures in Playwright Test
+summary: 'Build your own fixtures with test.extend: page-object fixtures, fixtures that log in, worker-scoped data, auto fixtures
+  that guard every test, option fixtures overridden per project or group, teardown after use, and boxed fixtures.'
+baseDifficulty: intermediate
+estMinutes: 40
+technologies:
+- playwright
+- typescript
+techVersionNote: '@playwright/test 1.65.2 with bundled Chromium, Node.js 24, Windows 11; practice web (port 3450) and practice
+  widgets (port 3453) started by webServer. Examples run.'
+provenance:
+  authorKind: ai
+  model: claude-opus-5-5
+  promptVersion: deep-playwright-2
+prerequisites:
+- slug: playwright-page-object-model
+  strength: recommended
+objectives:
+  beginner:
+  - Explain what a fixture is and how a test asks for one.
+  - Write a test-scoped fixture with setup and teardown.
+  intermediate:
+  - Choose between test, worker, auto and option fixtures.
+  - Design a fixtures file a whole team can share.
+references:
+- url: https://playwright.dev/docs/test-fixtures
+  title: Fixtures
+  publisher: Playwright
+  isOfficial: true
+- url: https://playwright.dev/docs/api/class-test#test-extend
+  title: test.extend
+  publisher: Playwright
+  isOfficial: true
+levels:
+  beginner:
+    what_is:
+      blocks:
+      - type: paragraph
+        text: 'A **fixture** is something a test needs — a page, a logged-in user, test data, a page object — prepared by
+          Playwright and handed to the test by name: `async ({ page, shop }) => …`. Built-in fixtures include `page`, `context`,
+          `browser`, `request` and `browserName`. `test.extend({...})` adds your own.'
+      - type: paragraph
+        text: 'Each fixture is a function: code before `await use(value)` is setup, code after it is teardown. Playwright
+          only builds the fixtures a test asks for (and those they depend on).'
+    why_exists:
+      blocks:
+      - type: paragraph
+        text: '`beforeEach` hooks spread setup across files and run even for tests that do not need it. Fixtures are reusable,
+          composable, lazy and typed, and their teardown always runs — even when the test fails. A team''s fixtures file becomes
+          the vocabulary of its tests: `loggedInPage`, `adminApi`, `cartWithThreeItems`.'
+    analogy:
+      blocks:
+      - type: paragraph
+        text: 'A theatre''s stage crew: the actor (test) calls for "a table and two chairs"; the crew sets them before the
+          scene and clears them after, whether the scene went well or not.'
+    simple_explanation:
+      blocks:
+      - type: table
+        headers:
+        - Kind
+        - Declared as
+        - Lives for
+        - Use for
+        rows:
+        - - Test fixture
+          - '`name: async ({ page }, use) => {...}`'
+          - One test
+          - Page objects, logged-in pages, data a test changes
+        - - Worker fixture
+          - '`[fn, { scope: ''worker'' }]`'
+          - One worker process
+          - Expensive read-only data, a shared API client
+        - - Auto fixture
+          - '`[fn, { auto: true }]`'
+          - Every test, unasked
+          - 'Guards: fail on page errors, collect logs'
+        - - Option fixture
+          - '`[default, { option: true }]`'
+          - Configurable value
+          - Currency, role, market — set per project or `test.use`
+      - type: callout
+        tone: tip
+        text: Fixtures are passed by destructuring the first argument. A test that does not name a fixture does not build
+          it (auto fixtures excepted).
+    practical_implementation:
+      blocks:
+      - type: paragraph
+        text: 'Setup for every example in this lesson: one npm project with `@playwright/test`, the practice web shop (`practice-web.mjs`,
+          from the Selenium introduction lesson) and the practice widgets site (`practice-widgets.mjs`, published with the
+          Selenium deep-dive lessons) next to this config. `webServer` starts both. Install with `npm install` and `npx playwright
+          install chromium`, run with `npx playwright test`.'
+      - type: code
+        language: json
+        caption: package.json
+        code: |
+          {
+            "name": "playwright-deep-practice",
+            "private": true,
+            "scripts": {
+              "test": "playwright test"
+            },
+            "devDependencies": {
+              "@playwright/test": "1.65.2",
+              "@types/node": "26.6.11"
+            }
+          }
+      - type: code
+        language: typescript
+        caption: playwright.config.ts
+        code: |
+          import { defineConfig, devices } from '@playwright/test';
+
+          export default defineConfig({
+            testDir: './tests',
+            fullyParallel: true,
+            reporter: 'list',
+            use: { baseURL: 'http://localhost:3450', trace: 'retain-on-failure' },
+            webServer: [
+              { command: 'node practice-web.mjs', url: 'http://localhost:3450', env: { PORT: '3450' }, reuseExistingServer: !process.env.CI },
+              { command: 'node practice-widgets.mjs', url: 'http://localhost:3453', env: { PORT: '3453' }, reuseExistingServer: !process.env.CI },
+            ],
+            projects: [{ name: 'chromium', use: { ...devices['Desktop Chrome'] } }],
+          });
+      - type: paragraph
+        text: The fixtures file defines a small page object and four kinds of fixture. Read the comments on the types — they
+          say which kind each one is.
+      - type: code
+        language: typescript
+        caption: tests/fixtures/fixtures.ts
+        code: |
+          import { test as base, expect, type Page } from '@playwright/test';
+
+          type Product = { id: number; name: string; price: number };
+
+          class ShopPage {
+            constructor(readonly page: Page) {}
+            async open() { await this.page.goto('/shop'); }
+            async add(name: string) {
+              await this.page.getByTestId('product').filter({ hasText: name }).getByRole('button', { name: 'Add to cart' }).click();
+            }
+            cartCount() { return this.page.locator('#cart-count'); }
+          }
+
+          type TestFixtures = {
+            shop: ShopPage;               // test-scoped: new for every test
+            loggedInPage: Page;           // builds on the built-in page fixture
+            failOnConsoleErrors: void;    // auto fixture: runs for every test without being asked for
+            currency: string;             // option fixture: set per project or with test.use
+          };
+          type WorkerFixtures = {
+            catalogue: Product[];         // worker-scoped: fetched once per worker process
+          };
+
+          export const test = base.extend<TestFixtures, WorkerFixtures>({
+            currency: ['£', { option: true }],
+
+            catalogue: [async ({}, use, workerInfo) => {
+              const res = await fetch('http://localhost:3450/api/products');
+              const products = (await res.json()) as Product[];
+              console.log(`worker ${workerInfo.workerIndex} loaded ${products.length} products`);
+              await use(products);
+            }, { scope: 'worker' }],
+
+            shop: async ({ page }, use) => {
+              const shop = new ShopPage(page);
+              await shop.open();
+              await use(shop);
+              await page.evaluate(() => localStorage.clear()); // teardown runs after the test
+            },
+
+            loggedInPage: async ({ page }, use) => {
+              await page.goto('/login');
+              await page.getByLabel('Username').fill('alice');
+              await page.getByLabel('Password').fill('alice-pass');
+              await page.getByRole('button', { name: 'Log in' }).click();
+              await expect(page.getByRole('status')).toHaveText('Welcome, alice!');
+              await use(page);
+            },
+
+            failOnConsoleErrors: [async ({ page }, use) => {
+              const errors: string[] = [];
+              page.on('pageerror', (e) => errors.push(e.message));
+              await use();
+              expect(errors, 'uncaught errors in the page').toEqual([]);
+            }, { auto: true, box: true }],
+          });
+
+          export { expect };
+      - type: paragraph
+        text: 'Notes on the file: `catalogue` fetches the product list once per worker and logs which worker loaded it; `shop`
+          opens the page in setup and clears localStorage in teardown; `failOnConsoleErrors` is `auto` (every test gets it)
+          and `box: true` (its steps are hidden in reports, so failures point at the test, not the fixture).'
+      - type: paragraph
+        text: Tests import `test` and `expect` from the fixtures file, not from `@playwright/test`.
+      - type: paragraph
+        text: The test asks for `shop` and gets a page object already on the shop page — no `goto` in the test.
+      - type: code
+        language: typescript
+        caption: Worked example 1 — page object from a fixture
+        code: |
+          test('page object from a fixture', async ({ shop }) => {
+            await shop.add('Testing Mug');
+            await expect(shop.cartCount()).toHaveText('1');
+          });
+      - type: paragraph
+        text: The test asks for `loggedInPage` and starts on `/secure`. Login is in one place; when the login form changes,
+          one fixture changes.
+      - type: code
+        language: typescript
+        caption: Worked example 2 — a fixture that logs in first
+        code: |
+          test('a fixture that logs in first', async ({ loggedInPage }) => {
+            await expect(loggedInPage).toHaveURL('/secure');
+          });
+      - type: paragraph
+        text: 'Worker data drives the check: every product from the API must appear with the price in the option currency.'
+      - type: code
+        language: typescript
+        caption: Worked example 3 — worker fixture data drives the check
+        code: |
+          test('worker fixture data drives the check', async ({ page, catalogue, currency }) => {
+            await page.goto('/shop');
+            for (const product of catalogue) {
+              await expect(page.getByTestId('product').filter({ hasText: product.name }))
+                .toContainText(`${currency}${product.price.toFixed(2)}`);
+            }
+          });
+      - type: paragraph
+        text: An option fixture overridden for one group with `test.use` — the same mechanism a project uses in config.
+      - type: code
+        language: typescript
+        caption: Worked example 4 — override an option fixture
+        code: |
+          test.describe('override an option fixture', () => {
+            test.use({ currency: '€' });
+            test('option value is visible to the test', async ({ currency }) => {
+              expect(currency).toBe('€');
+            });
+          });
+      - type: paragraph
+        text: 'The complete file, ready to run:'
+      - type: code
+        language: typescript
+        caption: tests/fixtures/fixtures.spec.ts
+        code: |
+          import { test, expect } from './fixtures';
+
+          test('page object from a fixture', async ({ shop }) => {
+            await shop.add('Testing Mug');
+            await expect(shop.cartCount()).toHaveText('1');
+          });
+
+          test('a fixture that logs in first', async ({ loggedInPage }) => {
+            await expect(loggedInPage).toHaveURL('/secure');
+          });
+
+          test('worker fixture data drives the check', async ({ page, catalogue, currency }) => {
+            await page.goto('/shop');
+            for (const product of catalogue) {
+              await expect(page.getByTestId('product').filter({ hasText: product.name }))
+                .toContainText(`${currency}${product.price.toFixed(2)}`);
+            }
+          });
+
+          test.describe('override an option fixture', () => {
+            test.use({ currency: '€' });
+            test('option value is visible to the test', async ({ currency }) => {
+              expect(currency).toBe('€');
+            });
+          });
+      - type: table
+        caption: When a tester uses these
+        headers:
+        - Fixture kind
+        - When a tester uses it
+        - Typical failure
+        rows:
+        - - Test fixture
+          - Anything a test changes
+          - Doing slow work here that could be worker-scoped
+        - - Worker fixture
+          - Read-only reference data
+          - Tests mutating shared worker data → order-dependent failures
+        - - Auto fixture
+          - Global guards and evidence
+          - Hidden slow work in every test
+        - - Option fixture
+          - Per-project values
+          - 'Forgetting `{ option: true }` → cannot be set in config'
+      - type: table
+        caption: In other languages
+        headers:
+        - Language
+        - Closest equivalent
+        rows:
+        - - Java (JUnit 5)
+          - Extensions with `ParameterResolver`, or `@BeforeEach` in a base class
+        - - Python (pytest-playwright)
+          - pytest fixtures with `yield` — the same idea, scopes `function`/`session`
+    common_mistakes:
+      blocks:
+      - type: list
+        items:
+        - Forgetting `await use(...)` — the test never starts (it times out).
+        - Worker fixtures that depend on test fixtures — not allowed; Playwright reports an error.
+        - Importing `test` from `@playwright/test` in a spec that needs custom fixtures.
+        - Putting assertions about the feature under test inside fixtures.
+    exercises_beginner:
+      blocks:
+      - type: exercise
+        prompt: Write a `cartWithMug` fixture that opens the shop and adds the Testing Mug.
+        solution: '`cartWithMug: async ({ shop }, use) => { await shop.add(''Testing Mug''); await use(shop); }`'
+      - type: exercise
+        prompt: Which kind of fixture should hold the product list read from the API?
+        solution: Worker-scoped — it is read-only and expensive to fetch.
+    topic_assessment:
+      blocks:
+      - type: qa
+        items:
+        - q: What separates setup from teardown in a fixture?
+          a: The `await use(value)` call.
+        - q: How do you set an option fixture for one project?
+          a: 'In the project''s `use: { currency: ''€'' }`.'
+        - q: 'What does `box: true` do?'
+          a: Hides the fixture's steps in reports so errors point to the test.
+  intermediate:
+    internals:
+      blocks:
+      - type: paragraph
+        text: Before each test Playwright resolves the fixture graph from the names in the test's argument list, sets up in
+          dependency order and tears down in reverse. Worker fixtures are set up once per worker and torn down when the worker
+          exits; a failed test restarts the worker, so worker fixtures are rebuilt then. Fixture timeouts count toward the
+          test timeout unless given their own `timeout` option.
+    practical_implementation:
+      blocks:
+      - type: steps
+        items:
+        - title: One fixtures file per area
+          text: '`fixtures/shop.ts`, `fixtures/api.ts`; merge with `mergeTests` if needed.'
+        - title: Page objects as fixtures
+          text: Tests never call `new ShopPage(page)`.
+        - title: Guards as auto fixtures
+          text: Page errors, 5xx responses, console errors.
+        - title: Options for environments
+          text: Market, role and currency as option fixtures set per project.
+    scenarios:
+      blocks:
+      - type: qa
+        items:
+        - q: Test data created in setup sometimes stays behind after failures.
+          a: Move creation into a fixture and delete after `use` — teardown runs even when the test fails.
+    common_mistakes:
+      blocks:
+      - type: list
+        items:
+        - A fixture graph so deep nobody knows what a test really sets up; keep it shallow and named clearly.
+    exercises_intermediate:
+      blocks:
+      - type: exercise
+        prompt: Add an auto fixture that fails a test if any response had status ≥ 500.
+        solution: 'Listen to `page.on(''response'')`, push statuses ≥ 500, `await use()`, then `expect(errors).toEqual([])`;
+          mark `{ auto: true }`.'

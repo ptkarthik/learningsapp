@@ -1,0 +1,231 @@
+slug: playwright-interview-advanced-and-framework
+title: 'Playwright Interview Questions: Config, Fixtures, Network, Auth, Debugging, CI and Framework Design'
+summary: Advanced Playwright questions — playwright.config options and projects, hooks and fixtures (custom, worker-scoped, auto), page object model, authentication with storageState and setup projects, network interception and mocking, API testing with APIRequestContext, tracing, UI mode and debugging, retries and flakiness, parallelism and sharding, visual testing, reporters, Docker/CI, and framework design scenarios.
+baseDifficulty: intermediate
+estMinutes: 28
+technologies:
+- playwright
+- typescript
+- ci-cd
+techVersionNote: Playwright Test 1.4x+ (TypeScript). Written content-first; answers not yet audited.
+provenance:
+  authorKind: ai
+  model: claude-opus-5-5
+  promptVersion: iq-1
+prerequisites:
+- slug: playwright-configuration-and-projects
+  strength: recommended
+objectives:
+  beginner:
+  - Answer the fresher-level questions on this topic clearly, with a small example.
+  intermediate:
+  - Answer 2–5-year-experience questions, including output and coding questions.
+  advanced:
+  - 'Handle senior and scenario questions: trade-offs, internals and design.'
+references:
+- url: https://playwright.dev/docs/intro
+  title: Playwright documentation
+  publisher: Microsoft
+  isOfficial: true
+- url: https://playwright.dev/docs/test-configuration
+  title: Playwright Test configuration
+  publisher: Microsoft
+  isOfficial: true
+- url: https://playwright.dev/docs/api/class-playwright
+  title: Playwright API reference
+  publisher: Microsoft
+  isOfficial: true
+levels:
+  beginner:
+    simple_explanation:
+      blocks:
+      - type: heading
+        text: How to use this bank
+      - type: list
+        items:
+        - ★ marks the most-asked questions.
+        - Fixtures, storageState authentication, network mocking and the trace viewer are the senior-level favourites.
+        - Be ready to explain how you made a flaky Playwright test stable.
+        - Know how workers, fullyParallel and sharding interact.
+    interview_questions:
+      blocks:
+      - type: heading
+        text: Configuration, hooks and fixtures
+      - type: qa
+        items:
+        - q: ★ What is `playwright.config.ts`? Name key options.
+          a: |
+            The test runner configuration created with `defineConfig`: `testDir`, `timeout`, `expect.timeout`, `fullyParallel`, `workers`, `retries`, `reporter`, `use` (baseURL, headless, viewport, trace, screenshot, video, actionTimeout, storageState, locale), `projects`, `webServer` (start the app before tests), `globalSetup`/`globalTeardown`, `outputDir`, `forbidOnly`.
+            ```ts
+            export default defineConfig({
+              testDir: "./tests",
+              fullyParallel: true,
+              retries: process.env.CI ? 2 : 0,
+              reporter: [["html"], ["junit", { outputFile: "results.xml" }]],
+              use: { baseURL: "https://qa.example.test", trace: "on-first-retry", screenshot: "only-on-failure" },
+              projects: [
+                { name: "chromium", use: { ...devices["Desktop Chrome"] } },
+                { name: "firefox", use: { ...devices["Desktop Firefox"] } },
+              ],
+            });
+            ```
+        - q: ★ What are projects in Playwright?
+          a: |
+            Named configurations that run the same (or different) tests with different settings — browsers, devices, environments, or setup steps. Run one with `--project=firefox`. Projects can depend on others (`dependencies: ["setup"]`).
+        - q: ★ What hooks does Playwright Test provide?
+          a: |
+            `test.beforeAll`, `test.afterAll` (once per worker per file/describe), `test.beforeEach`, `test.afterEach` (around every test). `test.describe` groups tests; `test.describe.serial` runs them in order (one failure skips the rest); `test.describe.configure({ mode: "parallel" })`.
+        - q: ★ What are fixtures?
+          a: |
+            Reusable setup/teardown units injected into tests by name: built-ins are `page`, `context`, `browser`, `request`, `browserName`. Each test receives only the fixtures it asks for; fixtures are created on demand and torn down after use.
+        - q: How do you annotate, tag, skip and focus tests?
+          a: |
+            `test.skip(condition, reason)`, `test.fixme()`, `test.fail()` (expected to fail), `test.slow()` (triples timeout), `test.only()` (focus — block in CI with `forbidOnly`), tags in the title or details: `test("checkout", { tag: "@smoke" }, async () => {})` and run with `--grep @smoke`.
+        - q: What is `webServer` in the config?
+          a: |
+            It starts your application (e.g. `npm run start`) before tests and waits for a URL or port to be ready, then stops it afterwards: `webServer: { command: "npm run start", url: "http://localhost:3000", reuseExistingServer: !process.env.CI }`.
+  intermediate:
+    interview_questions:
+      blocks:
+      - type: heading
+        text: Fixtures, POM, authentication and network
+      - type: qa
+        items:
+        - q: ★ How do you create custom fixtures? What is a worker-scoped fixture?
+          a: |
+            Extend `test`:
+            ```ts
+            type Pages = { cartPage: CartPage };
+            type Workers = { apiToken: string };
+            export const test = base.extend<Pages, Workers>({
+              apiToken: [async ({}, use) => { await use(await fetchToken()); }, { scope: "worker" }],
+              cartPage: async ({ page }, use) => { await use(new CartPage(page)); },
+            });
+            ```
+            Test-scoped fixtures run per test; worker-scoped fixtures run once per worker process (expensive shared setup). `{ auto: true }` runs a fixture for every test without requesting it.
+        - q: ★ How do you implement the Page Object Model in Playwright?
+          a: |
+            Classes holding a `Page` and `Locator` fields defined in the constructor, with async methods for user actions; expose them through fixtures so tests receive ready page objects. Keep assertions in tests (or explicit `expect...` helper methods), and use components for shared parts (header, modals).
+        - q: ★ How do you reuse authentication across tests?
+          a: |
+            Log in once in a setup project and save the storage state (cookies + localStorage), then load it in other projects:
+            ```ts
+            // auth.setup.ts
+            setup("authenticate", async ({ page }) => {
+              await page.goto("/login");
+              await page.getByLabel("Username").fill(process.env.QA_USER!);
+              await page.getByLabel("Password").fill(process.env.QA_PASS!);
+              await page.getByRole("button", { name: "Sign in" }).click();
+              await page.waitForURL("**/dashboard");
+              await page.context().storageState({ path: "playwright/.auth/user.json" });
+            });
+            // config: projects: [{ name: "setup", testMatch: /.*\.setup\.ts/ },
+            //   { name: "chromium", use: { storageState: "playwright/.auth/user.json" }, dependencies: ["setup"] }]
+            ```
+            Faster: authenticate via API and save the state. Keep the auth file out of version control.
+        - q: ★ How do you mock or intercept network requests?
+          a: |
+            `page.route(urlPattern, handler)` intercepts requests:
+            ```ts
+            await page.route("**/api/products", route =>
+              route.fulfill({ status: 200, json: [{ id: 1, name: "Mock product" }] }));
+            await page.route("**/api/orders", route => route.fulfill({ status: 500 }));   // error state
+            await page.route("**/*.{png,jpg}", route => route.abort());                   // block images
+            await page.route("**/api/user", async route => {                              // modify a real response
+              const response = await route.fetch();
+              const json = await response.json();
+              await route.fulfill({ response, json: { ...json, plan: "pro" } });
+            });
+            ```
+        - q: How do you wait for and assert on network calls made by the UI?
+          a: |
+            ```ts
+            const responsePromise = page.waitForResponse(r => r.url().includes("/api/orders") && r.request().method() === "POST");
+            await page.getByRole("button", { name: "Place order" }).click();
+            const response = await responsePromise;
+            expect(response.status()).toBe(201);
+            expect(await response.json()).toMatchObject({ status: "CREATED" });
+            ```
+            Start waiting before the action to avoid missing a fast response.
+        - q: ★ How do you do API testing with Playwright?
+          a: |
+            Use the `request` fixture (`APIRequestContext`), which shares `baseURL` and can share cookies with the browser context:
+            ```ts
+            test("create user via API", async ({ request }) => {
+              const res = await request.post("/api/users", { data: { name: "ann" } });
+              expect(res.status()).toBe(201);
+              const body = await res.json();
+              expect(body).toEqual(expect.objectContaining({ name: "ann" }));
+            });
+            ```
+            Common pattern: create test data through the API, then verify it in the UI.
+        - q: What is HAR record and replay?
+          a: |
+            Record real traffic to a HAR file (`page.routeFromHAR("data.har", { update: true })`) and replay it later so tests run against recorded responses — useful for stable tests against unstable or slow backends.
+        - q: How do you control time in tests?
+          a: |
+            The Clock API: `await page.clock.install({ time: new Date("2026-01-01T10:00:00") })`, `page.clock.fastForward("01:00")`, `page.clock.setFixedTime(...)` — for testing timers, countdowns and session expiry without waiting.
+      - type: heading
+        text: Debugging and reporting
+      - type: qa
+        items:
+        - q: ★ What is the Trace Viewer?
+          a: |
+            A tool showing a recorded trace of a test: every action with before/after DOM snapshots, the console, network requests, source code and timing. Enable with `use: { trace: "on-first-retry" }` (or `retain-on-failure`) and open with `npx playwright show-trace trace.zip` or from the HTML report. It is the main tool for debugging CI failures.
+        - q: How do you debug Playwright tests locally?
+          a: |
+            `npx playwright test --debug` (Playwright Inspector, step through actions), `--ui` (UI mode with time-travel and watch mode), `await page.pause()`, `--headed` with `slowMo`, VS Code extension breakpoints, and `DEBUG=pw:api` logs.
+        - q: Which reporters does Playwright support?
+          a: |
+            `list`, `line`, `dot`, `html`, `json`, `junit`, `github` (annotations in GitHub Actions), `blob` (for merging sharded reports), plus third-party reporters like Allure (`allure-playwright`). Multiple reporters can run together.
+        - q: How do you take screenshots and record videos?
+          a: |
+            Config: `screenshot: "only-on-failure"`, `video: "retain-on-failure"`. Manual: `await page.screenshot({ path: "home.png", fullPage: true })`, `await locator.screenshot()`. Attach to reports with `testInfo.attach`.
+  advanced:
+    interview_questions:
+      blocks:
+      - type: heading
+        text: Parallelism, CI and framework design
+      - type: qa
+        items:
+        - q: ★ How does parallel execution work in Playwright?
+          a: |
+            Tests run in worker processes (`workers` option; default about half the CPU cores). By default, files run in parallel and tests within a file run in order in the same worker; `fullyParallel: true` parallelises individual tests too. Each worker has its own browser; each test gets a new context. Tests must be independent; worker-scoped fixtures and `testInfo.workerIndex` help separate data.
+        - q: ★ What is sharding and how do you merge reports?
+          a: |
+            Splitting the suite across machines: `npx playwright test --shard=1/4` on four CI jobs. Use the `blob` reporter on each shard, collect the blob reports, then `npx playwright merge-reports --reporter html ./all-blob-reports` to produce one report.
+        - q: ★ How do you handle flaky tests in Playwright?
+          a: |
+            Find the cause with traces (`trace: "on-first-retry"`) and fix it: replace manual waits with web-first assertions, use resilient locators, wait for network responses or readiness signals, isolate test data, mock unstable third parties, avoid shared state between tests. Use `retries` in CI as a safety net and track tests reported as "flaky" (passed on retry) — do not just increase timeouts.
+        - q: How do you run Playwright in CI (e.g. GitHub Actions)?
+          a: |
+            Install dependencies (`npm ci`), install browsers with system dependencies (`npx playwright install --with-deps`) or use the official Docker image, run `npx playwright test` (optionally sharded in a matrix), and always upload `playwright-report` and test results as artifacts. Set `forbidOnly` and retries for CI.
+        - q: How do you do visual regression testing?
+          a: |
+            `await expect(page).toHaveScreenshot("home.png", { maxDiffPixelRatio: 0.01, mask: [page.locator(".timestamp")] })`. The first run creates baselines; later runs compare. Generate baselines in the same OS/browser as CI (often in Docker) because font rendering differs; update with `--update-snapshots`.
+        - q: How do you do accessibility testing with Playwright?
+          a: |
+            Use `@axe-core/playwright`: `const results = await new AxeBuilder({ page }).withTags(["wcag2a", "wcag2aa"]).analyze(); expect(results.violations).toEqual([]);`. Role-based locators and `toHaveAccessibleName`, `toMatchAriaSnapshot` also catch accessibility regressions.
+        - q: ★ Explain how you would structure a Playwright framework for a large team.
+          a: |
+            TypeScript with strict mode and ESLint (no-floating-promises); `playwright.config.ts` with projects per browser and environment, setup project for auth; `pages/` and `components/` as typed page objects; `fixtures/` extending `test` with pages, API clients, test data and auth; `api/` helpers with schemas; `data/` factories; tests grouped by feature with tags (@smoke, @regression); network mocks for third parties; trace and screenshot on failure; HTML + JUnit/Allure reports; CI with sharding and merged reports; Docker image pinned to the Playwright version.
+        - q: How do you run tests against multiple environments?
+          a: |
+            Read the environment from an env variable (`ENV=staging npx playwright test`) and select baseURL and credentials in the config, or define one project per environment with different `use.baseURL`; keep secrets in CI variables, not in the repository.
+        - q: How do you test multiple users interacting (e.g. chat between two users)?
+          a: |
+            Create two browser contexts in one test, each with its own storage state:
+            ```ts
+            test("users chat", async ({ browser }) => {
+              const alice = await browser.newContext({ storageState: "auth/alice.json" });
+              const bob = await browser.newContext({ storageState: "auth/bob.json" });
+              const a = await alice.newPage(), b = await bob.newPage();
+              await a.goto("/chat"); await b.goto("/chat");
+              await a.getByRole("textbox").fill("hi bob"); await a.keyboard.press("Enter");
+              await expect(b.getByText("hi bob")).toBeVisible();
+              await alice.close(); await bob.close();
+            });
+            ```
+        - q: When would you choose Playwright over Selenium for a new project, and when not?
+          a: |
+            Choose Playwright for modern web apps needing fast, reliable tests, network mocking, tracing and parallelism with little framework code, especially in TypeScript/Python teams. Choose or keep Selenium when you need the W3C standard across many languages, specific real browsers and versions via Grid/cloud vendors, an existing large Selenium investment, or integration with tools that only support WebDriver (e.g. some mobile setups through Appium).

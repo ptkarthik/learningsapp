@@ -1,0 +1,1137 @@
+slug: rest-assured-coding-negative-test-programs
+title: 'REST Assured Coding Programs: Negative, Boundary and Error-Handling Tests'
+summary: 'Complete REST Assured 5 negative-test programs: 404, 400, 409, 415, 422, 401 vs 403, 405, 429 and 5xx; missing, null and wrong-type fields; malformed JSON; length and quantity boundaries with DataProviders; Unicode and injection-style input; state conflicts; a table-driven negative suite and a consistent error shape — full code, one-line explanation and real output.'
+baseDifficulty: intermediate
+estMinutes: 38
+technologies:
+- api-testing
+- testng
+- java
+techVersionNote: REST Assured 5.5, TestNG 7.10, Java 17+. Outputs are real runs against the DemoApi practice server.
+provenance:
+  authorKind: ai
+  model: claude-opus-5-5
+  promptVersion: iq-1
+prerequisites:
+- slug: api-negative-field-validation
+  strength: recommended
+objectives:
+  beginner:
+  - Answer the fresher-level questions on this topic clearly, with a small example.
+  intermediate:
+  - Answer 2–5-year-experience questions, including output and coding questions.
+  advanced:
+  - 'Handle senior and scenario questions: trade-offs, internals and design.'
+references:
+- url: https://github.com/rest-assured/rest-assured/wiki/Usage
+  title: REST Assured usage guide
+  publisher: REST Assured project
+  isOfficial: true
+- url: https://www.rfc-editor.org/rfc/rfc9110
+  title: 'RFC 9110: HTTP Semantics'
+  publisher: IETF
+  isOfficial: true
+- url: https://hamcrest.org/JavaHamcrest/tutorial
+  title: Java Hamcrest tutorial
+  publisher: Hamcrest
+  isOfficial: true
+levels:
+  beginner:
+    simple_explanation:
+      blocks:
+      - type: heading
+        text: How to use this bank
+      - type: list
+        items:
+        - ★ marks the most-asked programs.
+        - Run the DemoApi stub from the HTTP-methods bank first (port 3460).
+        - 'A negative test asserts three things: the status code, the error message, and that nothing changed on the server.'
+        - 'Know the status codes cold: 400 bad input, 401 not authenticated, 403 not allowed, 404 not found, 405 wrong method, 409 conflict, 415 wrong media type, 422 rule violation, 429 too many requests.'
+    interview_questions:
+      blocks:
+      - type: heading
+        text: Not found and bad input
+      - type: qa
+        items:
+        - q: '★ Program: 404 for a user that does not exist'
+          a: |
+            Assert the status and the error body.
+            ```java
+            import static io.restassured.RestAssured.*;
+            import static org.hamcrest.Matchers.*;
+
+            public class NotFound {
+                public static void main(String[] args) {
+                    baseURI = "http://localhost:3460";
+                    String msg = given().pathParam("id", 999).when().get("/api/users/{id}")
+                            .then().statusCode(404).body("error", equalTo("User not found"))
+                            .extract().path("error");
+                    System.out.println("GET /api/users/999 -> 404 " + msg);
+                }
+            }
+            ```
+            Output:
+            ```text
+            GET /api/users/999 -> 404 User not found
+            ```
+            Why: also check the body — a 404 with an HTML error page means the request never reached the API.
+        - q: '★ Program: 400 for a non-numeric id'
+          a: |
+            Type errors in path params should be client errors, not 500s.
+            ```java
+            import static io.restassured.RestAssured.*;
+            import static org.hamcrest.Matchers.*;
+
+            public class BadIdFormat {
+                public static void main(String[] args) {
+                    baseURI = "http://localhost:3460";
+                    for (String id : new String[]{"abc", "1.5", "1e3"}) {
+                        given().get("/api/users/" + id).then().statusCode(400).body("error", equalTo("id must be a number"));
+                        System.out.println("GET /api/users/" + id + " -> 400");
+                    }
+                }
+            }
+            ```
+            Output:
+            ```text
+            GET /api/users/abc -> 400
+            GET /api/users/1.5 -> 400
+            GET /api/users/1e3 -> 400
+            ```
+            Why: a 500 here would mean an unhandled NumberFormatException — a common real bug.
+        - q: '★ Program: Negative and zero ids return 404'
+          a: |
+            Out-of-range ids are valid numbers but not existing records.
+            ```java
+            import static io.restassured.RestAssured.*;
+
+            public class ZeroAndNegativeIds {
+                public static void main(String[] args) {
+                    baseURI = "http://localhost:3460";
+                    for (int id : new int[]{0, -1, Integer.MAX_VALUE}) {
+                        System.out.println("GET /api/users/" + id + " -> " + get("/api/users/" + id).statusCode());
+                    }
+                    System.out.println("GET /api/users/99999999999 -> " + get("/api/users/99999999999").statusCode());
+                }
+            }
+            ```
+            Output:
+            ```text
+            GET /api/users/0 -> 404
+            GET /api/users/-1 -> 404
+            GET /api/users/2147483647 -> 404
+            GET /api/users/99999999999 -> 400
+            ```
+            Why: a number bigger than int range fails parsing, so the stub answers 400 — both answers are defensible, the contract must say which.
+        - q: '★ Program: 400 when a required field is missing'
+          a: |
+            POST without name.
+            ```java
+            import static io.restassured.RestAssured.*;
+            import static org.hamcrest.Matchers.*;
+
+            import io.restassured.http.ContentType;
+
+            public class MissingRequiredField {
+                public static void main(String[] args) {
+                    baseURI = "http://localhost:3460";
+                    given().contentType(ContentType.JSON).body("{\"email\":\"nobody@demo.test\"}")
+                        .when().post("/api/users")
+                        .then().statusCode(400).body("error", equalTo("name is required"));
+                    System.out.println("missing name -> 400 name is required");
+                    System.out.println("users still 3: " + get("/api/users").path("total"));
+                }
+            }
+            ```
+            Output:
+            ```text
+            missing name -> 400 name is required
+            users still 3: 3
+            ```
+            Why: confirm nothing was created — a 400 that still inserts a half-filled row is a serious bug.
+        - q: '★ Program: Invalid email formats with a DataProvider'
+          a: |
+            Each bad email must be rejected with 400.
+            ```java
+            import static io.restassured.RestAssured.*;
+            import static org.hamcrest.Matchers.*;
+
+            import io.restassured.http.ContentType;
+            import java.util.Map;
+            import org.testng.annotations.BeforeClass;
+            import org.testng.annotations.DataProvider;
+            import org.testng.annotations.Test;
+
+            public class InvalidEmails {
+                @BeforeClass public void base() { baseURI = "http://localhost:3460"; }
+
+                @DataProvider
+                public Object[][] emails() {
+                    return new Object[][]{{"plainaddress"}, {"@no-user.test"}, {"user@"}, {"user@domain"}, {"two@@demo.test"}, {"space in@demo.test"}, {""}};
+                }
+
+                @Test(dataProvider = "emails")
+                public void rejectsBadEmail(String email) {
+                    given().contentType(ContentType.JSON).body(Map.of("name", "X", "email", email))
+                        .post("/api/users").then().statusCode(400).body("error", equalTo("email is invalid"));
+                    System.out.println("rejected '" + email + "'");
+                }
+            }
+            ```
+            Output:
+            ```text
+            rejected 'plainaddress'
+            rejected '@no-user.test'
+            rejected 'user@'
+            rejected 'user@domain'
+            rejected 'two@@demo.test'
+            rejected 'space in@demo.test'
+            rejected ''
+
+            ===============================================
+            Command line suite
+            Total tests run: 7, Passes: 7, Failures: 0, Skips: 0
+            ===============================================
+            ```
+            Why: one table covers the classic email partitions — missing @, missing parts, double @, whitespace and empty.
+        - q: '★ Program: 409 Conflict for a duplicate email'
+          a: |
+            Create the same user twice.
+            ```java
+            import static io.restassured.RestAssured.*;
+            import static org.hamcrest.Matchers.*;
+
+            import io.restassured.http.ContentType;
+
+            public class DuplicateEmail {
+                public static void main(String[] args) {
+                    baseURI = "http://localhost:3460";
+                    String body = "{\"name\":\"Copy\",\"email\":\"ben@demo.test\"}";
+                    given().contentType(ContentType.JSON).body(body).post("/api/users")
+                        .then().statusCode(409).body("error", equalTo("email already exists"));
+                    System.out.println("existing email -> 409");
+                    String upper = "{\"name\":\"Copy\",\"email\":\"BEN@demo.test\"}";
+                    System.out.println("same email in capitals -> " + given().contentType(ContentType.JSON).body(upper).post("/api/users").statusCode());
+                }
+            }
+            ```
+            Output:
+            ```text
+            existing email -> 409
+            same email in capitals -> 201
+            ```
+            Why: the capitals case is accepted here — emails are case-insensitive in practice, so that 201 is a bug worth reporting.
+        - q: '★ Program: 415 when the Content-Type is not JSON'
+          a: |
+            Send JSON text as text/plain.
+            ```java
+            import static io.restassured.RestAssured.*;
+            import static org.hamcrest.Matchers.*;
+
+            import io.restassured.http.ContentType;
+
+            public class WrongContentType {
+                public static void main(String[] args) {
+                    baseURI = "http://localhost:3460";
+                    given().contentType(ContentType.TEXT).body("{\"name\":\"T\",\"email\":\"t@demo.test\"}")
+                        .post("/api/users").then().statusCode(415).body("error", containsString("application/json"));
+                    System.out.println("text/plain -> 415");
+                    System.out.println("form params -> " + given().formParam("name", "T").post("/api/users").statusCode());
+                }
+            }
+            ```
+            Output:
+            ```text
+            text/plain -> 415
+            form params -> 415
+            ```
+            Why: 415 is the right code for an unsupported body format; 400 is a common but weaker answer.
+        - q: '★ Program: 400 for malformed JSON'
+          a: |
+            Broken syntax must not cause a 500.
+            ```java
+            import static io.restassured.RestAssured.*;
+            import static org.hamcrest.Matchers.*;
+
+            import io.restassured.http.ContentType;
+
+            public class MalformedJson {
+                public static void main(String[] args) {
+                    baseURI = "http://localhost:3460";
+                    String[] bodies = {"{\"name\": \"A\", ", "{name: 'A'}", "[1,2,3]", "null", "not json"};
+                    for (String b : bodies) {
+                        int s = given().contentType(ContentType.JSON).body(b).post("/api/users").then().body("error", equalTo("malformed JSON")).extract().statusCode();
+                        System.out.println(s + " for " + b);
+                    }
+                }
+            }
+            ```
+            Output:
+            ```text
+            400 for {"name": "A",
+            400 for {name: 'A'}
+            400 for [1,2,3]
+            400 for null
+            400 for not json
+            ```
+            Why: arrays and null are valid JSON but not a valid object for this endpoint — the stub groups them with syntax errors.
+        - q: 'Program: Empty body and empty object'
+          a: |
+            Both should fail validation, not crash.
+            ```java
+            import static io.restassured.RestAssured.*;
+
+            import io.restassured.http.ContentType;
+
+            public class EmptyBodies {
+                public static void main(String[] args) {
+                    baseURI = "http://localhost:3460";
+                    var empty = given().contentType(ContentType.JSON).body("").post("/api/users");
+                    System.out.println("empty body -> " + empty.statusCode() + " " + empty.path("error"));
+                    var obj = given().contentType(ContentType.JSON).body("{}").post("/api/users");
+                    System.out.println("{} -> " + obj.statusCode() + " " + obj.path("error"));
+                }
+            }
+            ```
+            Output:
+            ```text
+            empty body -> 400 malformed JSON
+            {} -> 400 name is required
+            ```
+            Why: the two cases hit different code paths (parser vs validator), so test both.
+        - q: '★ Program: null and wrong-type values'
+          a: |
+            name null, name as a number, qty as a string.
+            ```java
+            import static io.restassured.RestAssured.*;
+
+            import io.restassured.http.ContentType;
+
+            public class NullAndWrongTypes {
+                public static void main(String[] args) {
+                    baseURI = "http://localhost:3460";
+                    var r1 = given().contentType(ContentType.JSON).body("{\"name\":null,\"email\":\"n@demo.test\"}").post("/api/users");
+                    System.out.println("name null -> " + r1.statusCode() + " " + r1.path("error"));
+                    var r2 = given().contentType(ContentType.JSON).body("{\"name\":123,\"email\":\"num@demo.test\"}").post("/api/users");
+                    System.out.println("name 123 -> " + r2.statusCode() + " name stored as " + r2.path("name"));
+                    var r3 = given().contentType(ContentType.JSON).body("{\"productId\":101,\"qty\":\"two\"}").post("/api/orders");
+                    System.out.println("qty \"two\" -> " + r3.statusCode() + " " + r3.path("error"));
+                }
+            }
+            ```
+            Output:
+            ```text
+            name null -> 400 name is required
+            name 123 -> 201 name stored as 123
+            qty "two" -> 422 qty must be between 1 and 10
+            ```
+            Why: the stub quietly turns 123 into "123" — strict APIs reject wrong types with 400, and the test documents which behaviour you have.
+  intermediate:
+    interview_questions:
+      blocks:
+      - type: heading
+        text: Boundaries and business rules
+      - type: qa
+        items:
+        - q: '★ Program: Name length boundary — 50 accepted, 51 rejected'
+          a: |
+            Test exactly at and just past the limit.
+            ```java
+            import static io.restassured.RestAssured.*;
+
+            import io.restassured.http.ContentType;
+            import java.util.Map;
+
+            public class NameLengthBoundary {
+                public static void main(String[] args) {
+                    baseURI = "http://localhost:3460";
+                    for (int len : new int[]{1, 49, 50, 51, 255}) {
+                        String name = "a".repeat(len);
+                        int s = given().contentType(ContentType.JSON).body(Map.of("name", name, "email", "len" + len + "@demo.test"))
+                                .post("/api/users").statusCode();
+                        System.out.println("length " + len + " -> " + s);
+                    }
+                }
+            }
+            ```
+            Output:
+            ```text
+            length 1 -> 201
+            length 49 -> 201
+            length 50 -> 201
+            length 51 -> 400
+            length 255 -> 400
+            ```
+            Why: boundary value analysis — min, just below max, max, just above max, far above.
+        - q: '★ Program: Order quantity boundaries with a DataProvider (422)'
+          a: |
+            Valid range 1–10; test 0, 1, 10, 11 and negatives.
+            ```java
+            import static io.restassured.RestAssured.*;
+
+            import io.restassured.http.ContentType;
+            import java.util.Map;
+            import org.testng.Assert;
+            import org.testng.annotations.BeforeClass;
+            import org.testng.annotations.DataProvider;
+            import org.testng.annotations.Test;
+
+            public class QtyBoundaries {
+                @BeforeClass public void base() { baseURI = "http://localhost:3460"; }
+
+                @DataProvider
+                public Object[][] quantities() {
+                    return new Object[][]{{-1, 422}, {0, 422}, {1, 201}, {2, 201}, {9, 201}, {10, 201}, {11, 422}, {1000, 422}};
+                }
+
+                @Test(dataProvider = "quantities")
+                public void qty(int qty, int expected) {
+                    int status = given().contentType(ContentType.JSON).body(Map.of("productId", 104, "qty", qty)).post("/api/orders").statusCode();
+                    System.out.println("qty " + qty + " -> " + status);
+                    Assert.assertEquals(status, expected);
+                }
+            }
+            ```
+            Output:
+            ```text
+            qty -1 -> 422
+            qty 0 -> 422
+            qty 1 -> 201
+            qty 2 -> 201
+            qty 9 -> 201
+            qty 10 -> 201
+            qty 11 -> 422
+            qty 1000 -> 422
+
+            ===============================================
+            Command line suite
+            Total tests run: 8, Passes: 8, Failures: 0, Skips: 0
+            ===============================================
+            ```
+            Why: 422 Unprocessable Content means "well-formed, but breaks a business rule" — the usual code for range rules.
+        - q: '★ Program: Ordering a product that does not exist'
+          a: |
+            A foreign-key style error should be 404 (or 422), never 500.
+            ```java
+            import static io.restassured.RestAssured.*;
+            import static org.hamcrest.Matchers.*;
+
+            import io.restassured.http.ContentType;
+
+            public class UnknownProductOrder {
+                public static void main(String[] args) {
+                    baseURI = "http://localhost:3460";
+                    given().contentType(ContentType.JSON).body("{\"productId\":999,\"qty\":1}").post("/api/orders")
+                        .then().statusCode(404).body("error", equalTo("Product not found"));
+                    System.out.println("order for product 999 -> 404 Product not found");
+                    System.out.println("order missing productId -> " + given().contentType(ContentType.JSON).body("{\"qty\":1}").post("/api/orders").statusCode());
+                }
+            }
+            ```
+            Output:
+            ```text
+            order for product 999 -> 404 Product not found
+            order missing productId -> 404
+            ```
+            Why: the missing productId also maps to 404 here; many teams prefer 400 for missing fields — raise it if the contract differs.
+        - q: '★ Program: State conflict — cancelling an order twice returns 409'
+          a: |
+            The second cancel must not succeed again.
+            ```java
+            import static io.restassured.RestAssured.*;
+            import static org.hamcrest.Matchers.*;
+
+            import io.restassured.http.ContentType;
+
+            public class CancelTwice {
+                public static void main(String[] args) {
+                    baseURI = "http://localhost:3460";
+                    String id = given().contentType(ContentType.JSON).body("{\"productId\":101,\"qty\":1}").post("/api/orders").path("orderId");
+                    post("/api/orders/" + id + "/cancel").then().statusCode(200).body("status", equalTo("CANCELLED"));
+                    post("/api/orders/" + id + "/cancel").then().statusCode(409).body("error", equalTo("order already cancelled"));
+                    System.out.println(id + ": first cancel 200, second cancel 409");
+                    System.out.println("cancel unknown order -> " + post("/api/orders/ORD-0/cancel").statusCode());
+                }
+            }
+            ```
+            Output:
+            ```text
+            ORD-1001: first cancel 200, second cancel 409
+            cancel unknown order -> 404
+            ```
+            Why: state-machine tests (create → cancel → cancel) find double refunds and similar money bugs.
+        - q: '★ Program: Invalid pagination parameters'
+          a: |
+            page 0, size 0, size 51 and non-numbers are rejected.
+            ```java
+            import static io.restassured.RestAssured.*;
+
+            public class InvalidPaging {
+                public static void main(String[] args) {
+                    baseURI = "http://localhost:3460";
+                    String[][] cases = {{"0", "10"}, {"1", "0"}, {"1", "51"}, {"x", "10"}, {"1", "-5"}, {"1", "50"}};
+                    for (String[] c : cases) {
+                        var r = given().queryParam("page", c[0]).queryParam("size", c[1]).get("/api/users");
+                        System.out.println("page=" + c[0] + " size=" + c[1] + " -> " + r.statusCode() + (r.statusCode() == 400 ? " " + r.path("error") : ""));
+                    }
+                }
+            }
+            ```
+            Output:
+            ```text
+            page=0 size=10 -> 400 page must be >= 1 and size between 1 and 50
+            page=1 size=0 -> 400 page must be >= 1 and size between 1 and 50
+            page=1 size=51 -> 400 page must be >= 1 and size between 1 and 50
+            page=x size=10 -> 400 page and size must be numbers
+            page=1 size=-5 -> 400 page must be >= 1 and size between 1 and 50
+            page=1 size=50 -> 200
+            ```
+            Why: size=50 is the valid upper boundary and must pass; huge sizes are a denial-of-service risk if not capped.
+        - q: 'Program: A page beyond the last returns an empty list'
+          a: |
+            Out-of-range pages are not errors.
+            ```java
+            import static io.restassured.RestAssured.*;
+            import static org.hamcrest.Matchers.*;
+
+            public class PageBeyondLast {
+                public static void main(String[] args) {
+                    baseURI = "http://localhost:3460";
+                    given().queryParam("page", 9).queryParam("size", 2).get("/api/users")
+                        .then().statusCode(200).body("data", empty()).body("total", equalTo(3));
+                    System.out.println("page 9 -> 200 with empty data, total still 3");
+                }
+            }
+            ```
+            Output:
+            ```text
+            page 9 -> 200 with empty data, total still 3
+            ```
+            Why: total stays correct so the client can show "page 9 of 2" style messages or jump back.
+        - q: '★ Program: PUT without all fields is rejected'
+          a: |
+            PUT replaces the whole resource, so partial bodies are 400.
+            ```java
+            import static io.restassured.RestAssured.*;
+            import static org.hamcrest.Matchers.*;
+
+            import io.restassured.http.ContentType;
+
+            public class PutMissingFields {
+                public static void main(String[] args) {
+                    baseURI = "http://localhost:3460";
+                    given().contentType(ContentType.JSON).body("{\"role\":\"admin\"}").put("/api/users/2")
+                        .then().statusCode(400).body("error", equalTo("PUT needs name and email"));
+                    System.out.println("partial PUT -> 400");
+                    System.out.println("user 2 role unchanged: " + get("/api/users/2").path("role"));
+                }
+            }
+            ```
+            Output:
+            ```text
+            partial PUT -> 400
+            user 2 role unchanged: tester
+            ```
+            Why: use PATCH for partial changes — and confirm the failed PUT did not change anything.
+        - q: 'Program: PATCH must not change the id'
+          a: |
+            Read-only fields must be ignored or rejected.
+            ```java
+            import static io.restassured.RestAssured.*;
+
+            import io.restassured.http.ContentType;
+
+            public class PatchReadOnlyId {
+                public static void main(String[] args) {
+                    baseURI = "http://localhost:3460";
+                    var r = given().contentType(ContentType.JSON).body("{\"id\": 777, \"name\": \"Ben L.\"}").patch("/api/users/2");
+                    System.out.println("status " + r.statusCode() + ", id in response " + r.path("id") + ", name " + r.path("name"));
+                    System.out.println("GET /api/users/777 -> " + get("/api/users/777").statusCode());
+                }
+            }
+            ```
+            Output:
+            ```text
+            status 200, id in response 2, name Ben L.
+            GET /api/users/777 -> 404
+            ```
+            Why: mass-assignment of protected fields (id, role, balance) is an OWASP API security risk.
+        - q: 'Program: Operations on a deleted resource return 404'
+          a: |
+            Delete, then try GET, PATCH, PUT and DELETE again.
+            ```java
+            import static io.restassured.RestAssured.*;
+
+            import io.restassured.http.ContentType;
+
+            public class AfterDelete {
+                public static void main(String[] args) {
+                    baseURI = "http://localhost:3460";
+                    delete("/api/users/3");
+                    System.out.println("GET -> " + get("/api/users/3").statusCode());
+                    System.out.println("PATCH -> " + given().contentType(ContentType.JSON).body("{\"active\":true}").patch("/api/users/3").statusCode());
+                    System.out.println("PUT -> " + given().contentType(ContentType.JSON).body("{\"name\":\"C\",\"email\":\"c@demo.test\"}").put("/api/users/3").statusCode());
+                    System.out.println("DELETE -> " + delete("/api/users/3").statusCode());
+                }
+            }
+            ```
+            Output:
+            ```text
+            GET -> 404
+            PATCH -> 404
+            PUT -> 404
+            DELETE -> 404
+            ```
+            Why: PUT here does not re-create the user; some APIs allow "PUT to create", so the expected code depends on the contract.
+      - type: heading
+        text: Security and protocol errors
+      - type: qa
+        items:
+        - q: '★ Program: 401 vs 403 — not logged in vs not allowed'
+          a: |
+            401 = who are you? 403 = I know you, but no.
+            ```java
+            import static io.restassured.RestAssured.*;
+
+            public class Unauthorized401vs403 {
+                public static void main(String[] args) {
+                    baseURI = "http://localhost:3460";
+                    System.out.println("no token on /api/me -> " + get("/api/me").statusCode());
+                    System.out.println("bad token on /api/me -> " + given().auth().oauth2("x").get("/api/me").statusCode());
+                    System.out.println("no API key on /api/keyed -> " + get("/api/keyed").statusCode());
+                    System.out.println("wrong API key -> " + given().header("x-api-key", "key-41").get("/api/keyed").statusCode());
+                }
+            }
+            ```
+            Output:
+            ```text
+            no token on /api/me -> 401
+            bad token on /api/me -> 401
+            no API key on /api/keyed -> 403
+            wrong API key -> 403
+            ```
+            Why: the stub uses 403 for a bad API key; strictly an unknown key is "not authenticated" (401) — a good discussion point in interviews.
+        - q: '★ Program: Wrong login credentials and malformed login requests'
+          a: |
+            Wrong password, unknown user, empty body, wrong content type.
+            ```java
+            import static io.restassured.RestAssured.*;
+
+            import io.restassured.http.ContentType;
+
+            public class LoginNegative {
+                static int login(String body, ContentType type) {
+                    return given().contentType(type).body(body).post("/api/auth/login").statusCode();
+                }
+                public static void main(String[] args) {
+                    baseURI = "http://localhost:3460";
+                    System.out.println("wrong password -> " + login("{\"username\":\"admin\",\"password\":\"nope\"}", ContentType.JSON));
+                    System.out.println("unknown user -> " + login("{\"username\":\"ghost\",\"password\":\"secret\"}", ContentType.JSON));
+                    System.out.println("case-changed user -> " + login("{\"username\":\"ADMIN\",\"password\":\"secret\"}", ContentType.JSON));
+                    System.out.println("empty object -> " + login("{}", ContentType.JSON));
+                    System.out.println("form encoded -> " + login("username=admin&password=secret", ContentType.URLENC));
+                }
+            }
+            ```
+            Output:
+            ```text
+            wrong password -> 401
+            unknown user -> 401
+            case-changed user -> 401
+            empty object -> 401
+            form encoded -> 415
+            ```
+            Why: wrong password and unknown user must give the SAME answer, or attackers can discover valid usernames.
+        - q: '★ Program: Token without the Bearer prefix or with the wrong scheme'
+          a: |
+            Authorization header format errors.
+            ```java
+            import static io.restassured.RestAssured.*;
+
+            public class TokenFormat {
+                public static void main(String[] args) {
+                    baseURI = "http://localhost:3460";
+                    String[] headers = {"demo-token-123", "bearer demo-token-123", "Basic demo-token-123", "Bearer  demo-token-123", "Bearer demo-token-123"};
+                    for (String h : headers) {
+                        System.out.println("'" + h + "' -> " + given().header("Authorization", h).get("/api/me").statusCode());
+                    }
+                }
+            }
+            ```
+            Output:
+            ```text
+            'demo-token-123' -> 401
+            'bearer demo-token-123' -> 401
+            'Basic demo-token-123' -> 401
+            'Bearer  demo-token-123' -> 401
+            'Bearer demo-token-123' -> 200
+            ```
+            Why: RFC 9110 says the scheme name is case-insensitive, so "bearer" being rejected is a (small) standards bug in the stub.
+        - q: '★ Program: 405 Method Not Allowed'
+          a: |
+            DELETE on a collection is not supported.
+            ```java
+            import static io.restassured.RestAssured.*;
+
+            public class MethodNotAllowed {
+                public static void main(String[] args) {
+                    baseURI = "http://localhost:3460";
+                    var r = delete("/api/users");
+                    System.out.println("DELETE /api/users -> " + r.statusCode() + " " + r.path("error"));
+                    System.out.println("PUT /api/users -> " + put("/api/users").statusCode());
+                    System.out.println("POST /api/users/1 -> " + post("/api/users/1").statusCode());
+                }
+            }
+            ```
+            Output:
+            ```text
+            DELETE /api/users -> 405 method not allowed
+            PUT /api/users -> 405
+            POST /api/users/1 -> 405
+            ```
+            Why: a correct 405 should also send an Allow header listing the valid methods — the stub only does that for OPTIONS.
+        - q: 'Program: Unknown routes return 404 with a JSON error'
+          a: |
+            Typos in paths must not reach a default handler that returns 200.
+            ```java
+            import static io.restassured.RestAssured.*;
+
+            public class UnknownRoute {
+                public static void main(String[] args) {
+                    baseURI = "http://localhost:3460";
+                    for (String path : new String[]{"/api/user/1", "/api/USERS", "/api/users-list"}) {
+                        var r = get(path);
+                        System.out.println(path + " -> " + r.statusCode() + " " + r.path("error"));
+                    }
+                }
+            }
+            ```
+            Output:
+            ```text
+            /api/user/1 -> 404 no route /api/user/1
+            /api/USERS -> 404 no route /api/USERS
+            /api/users-list -> 404 no route /api/users-list
+            ```
+            Why: paths are case-sensitive on most servers; /api/USERS failing is expected, but should still be a clean 404.
+        - q: '★ Program: 429 Too Many Requests with Retry-After'
+          a: |
+            Hit the rate limit and inspect the headers.
+            ```java
+            import static io.restassured.RestAssured.*;
+            import static org.hamcrest.Matchers.*;
+
+            public class RateLimit429 {
+                public static void main(String[] args) {
+                    baseURI = "http://localhost:3460";
+                    for (int i = 1; i <= 3; i++) {
+                        System.out.println("call " + i + " -> " + get("/api/limited").statusCode() + " remaining " + get("/api/limited").header("X-RateLimit-Remaining"));
+                    }
+                    get("/api/limited").then().statusCode(429).header("Retry-After", notNullValue()).body("error", equalTo("too many requests"));
+                    System.out.println("blocked with 429 and Retry-After");
+                }
+            }
+            ```
+            Output:
+            ```text
+            call 1 -> 200 remaining 1
+            call 2 -> 200 remaining 0
+            call 3 -> 429 remaining 0
+            blocked with 429 and Retry-After
+            ```
+            Why: each loop line makes two calls (status, then header), so the third line is already the 5th call and gets 429 — rate-limit tests must count every request.
+        - q: 'Program: Assert 5xx responses are handled and shaped like JSON'
+          a: |
+            Use a status endpoint to check how a client reacts to server errors.
+            ```java
+            import static io.restassured.RestAssured.*;
+            import static org.hamcrest.Matchers.*;
+
+            public class ServerErrors {
+                public static void main(String[] args) {
+                    baseURI = "http://localhost:3460";
+                    for (int code : new int[]{500, 502, 503, 504}) {
+                        get("/api/status/" + code).then().statusCode(code).contentType(containsString("json")).body("status", equalTo(code));
+                        System.out.println(code + " handled, JSON body present");
+                    }
+                    System.out.println("204 body length: " + get("/api/status/204").asString().length());
+                }
+            }
+            ```
+            Output:
+            ```text
+            500 handled, JSON body present
+            502 handled, JSON body present
+            503 handled, JSON body present
+            504 handled, JSON body present
+            204 body length: 0
+            ```
+            Why: your test client code (retries, error parsing) needs testing against errors too — a stub is the only way to force them.
+  advanced:
+    interview_questions:
+      blocks:
+      - type: heading
+        text: Tricky input and table-driven suites
+      - type: qa
+        items:
+        - q: '★ Program: Special characters and injection-style input are stored as plain text'
+          a: |
+            Quotes, angle brackets and SQL fragments must round-trip unchanged.
+            ```java
+            import static io.restassured.RestAssured.*;
+
+            import io.restassured.http.ContentType;
+            import java.util.Map;
+
+            public class SpecialCharacters {
+                public static void main(String[] args) {
+                    baseURI = "http://localhost:3460";
+                    String[] names = {"O'Brien", "Robert'); DROP TABLE users;--", "<script>alert(1)</script>", "Ann \"The Tester\" Lee"};
+                    int i = 0;
+                    for (String n : names) {
+                        var r = given().contentType(ContentType.JSON).body(Map.of("name", n, "email", "sc" + (i++) + "@demo.test")).post("/api/users");
+                        String back = get("/api/users/" + r.path("id")).path("name");
+                        System.out.println(r.statusCode() + " stored exactly: " + n.equals(back));
+                    }
+                    System.out.println("users table still works: " + get("/api/users").path("total"));
+                }
+            }
+            ```
+            Output:
+            ```text
+            201 stored exactly: true
+            201 stored exactly: true
+            201 stored exactly: true
+            201 stored exactly: true
+            users table still works: 7
+            ```
+            Why: storing such strings is fine; the security check is that they are escaped when rendered in HTML and never executed as SQL.
+        - q: '★ Program: Unicode names round-trip correctly'
+          a: |
+            Accents, Indic scripts and emoji must not be mangled.
+            ```java
+            import static io.restassured.RestAssured.*;
+
+            import io.restassured.http.ContentType;
+            import java.util.Map;
+
+            public class UnicodeRoundTrip {
+                public static void main(String[] args) {
+                    baseURI = "http://localhost:3460";
+                    String[] names = {"José Núñez", "கார்த்திக்", "李雷", "Zoë 🚀"};
+                    int i = 0;
+                    for (String n : names) {
+                        int id = given().contentType(ContentType.JSON).body(Map.of("name", n, "email", "u" + (i++) + "@demo.test")).post("/api/users").path("id");
+                        String back = get("/api/users/" + id).path("name");
+                        System.out.println("round-trip ok: " + n.equals(back) + " (length " + n.length() + ")");
+                    }
+                }
+            }
+            ```
+            Output:
+            ```text
+            round-trip ok: true (length 10)
+            round-trip ok: true (length 10)
+            round-trip ok: true (length 2)
+            round-trip ok: true (length 6)
+            ```
+            Why: String.length() counts UTF-16 units — the emoji is 2 — so length limits on the server may disagree with what users see.
+        - q: 'Program: Whitespace-only and padded values'
+          a: |
+            "   " should be treated as empty; padded emails should not be accepted silently.
+            ```java
+            import static io.restassured.RestAssured.*;
+
+            import io.restassured.http.ContentType;
+            import java.util.Map;
+
+            public class WhitespaceValues {
+                public static void main(String[] args) {
+                    baseURI = "http://localhost:3460";
+                    var blank = given().contentType(ContentType.JSON).body(Map.of("name", "   ", "email", "ws@demo.test")).post("/api/users");
+                    System.out.println("blank name -> " + blank.statusCode() + " " + blank.path("error"));
+                    var padded = given().contentType(ContentType.JSON).body(Map.of("name", "Pad", "email", " pad@demo.test ")).post("/api/users");
+                    System.out.println("padded email -> " + padded.statusCode() + " " + padded.path("error"));
+                    var padName = given().contentType(ContentType.JSON).body(Map.of("name", "  Pad  ", "email", "pad2@demo.test")).post("/api/users");
+                    System.out.println("padded name stored as '" + padName.path("name") + "'");
+                }
+            }
+            ```
+            Output:
+            ```text
+            blank name -> 400 name is required
+            padded email -> 400 email is invalid
+            padded name stored as '  Pad  '
+            ```
+            Why: the padded name is stored untrimmed — searching for "Pad" later may miss it; decide whether the API should trim.
+        - q: 'Program: Unknown extra fields in the request'
+          a: |
+            Extra fields should be ignored (or rejected) — never stored blindly.
+            ```java
+            import static io.restassured.RestAssured.*;
+
+            import io.restassured.http.ContentType;
+
+            public class ExtraFields {
+                public static void main(String[] args) {
+                    baseURI = "http://localhost:3460";
+                    var r = given().contentType(ContentType.JSON)
+                            .body("{\"name\":\"Extra\",\"email\":\"extra@demo.test\",\"isAdmin\":true,\"salary\":99999}")
+                            .post("/api/users");
+                    System.out.println("status " + r.statusCode());
+                    System.out.println("isAdmin in response: " + (r.path("isAdmin") != null));
+                    System.out.println("role assigned: " + r.path("role"));
+                }
+            }
+            ```
+            Output:
+            ```text
+            status 201
+            isAdmin in response: false
+            role assigned: tester
+            ```
+            Why: this is the create-side mass-assignment check; isAdmin must not leak into the stored user.
+        - q: 'Program: Filters are case-sensitive — role=TESTER finds nothing'
+          a: |
+            Document how the API treats case in query values.
+            ```java
+            import static io.restassured.RestAssured.*;
+
+            public class FilterCase {
+                public static void main(String[] args) {
+                    baseURI = "http://localhost:3460";
+                    for (String role : new String[]{"tester", "TESTER", "Tester", " tester"}) {
+                        System.out.println("role='" + role + "' -> total " + given().queryParam("role", role).get("/api/users").path("total"));
+                    }
+                }
+            }
+            ```
+            Output:
+            ```text
+            role='tester' -> total 1
+            role='TESTER' -> total 0
+            role='Tester' -> total 0
+            role=' tester' -> total 0
+            ```
+            Why: not a bug by itself — but the UI must send exactly what the API expects, so pin it with a test.
+        - q: 'Program: Very long query string'
+          a: |
+            Thousands of characters should give a clean answer, not a hang.
+            ```java
+            import static io.restassured.RestAssured.*;
+
+            public class LongQueryString {
+                public static void main(String[] args) {
+                    baseURI = "http://localhost:3460";
+                    String longValue = "x".repeat(5000);
+                    var r = given().queryParam("q", longValue).get("/api/echo");
+                    System.out.println("status " + r.statusCode() + ", echoed length " + r.<String>path("query.q").length());
+                }
+            }
+            ```
+            Output:
+            ```text
+            status 200, echoed length 5000
+            ```
+            Why: real servers and proxies often cap URLs at 8 KB and answer 414 URI Too Long — know your stack's limit.
+        - q: '★ Program: Every error response has the same shape'
+          a: |
+            Collect several errors and check each has a string "error" field.
+            ```java
+            import static io.restassured.RestAssured.*;
+            import static org.hamcrest.Matchers.*;
+
+            import io.restassured.http.ContentType;
+            import io.restassured.response.Response;
+            import java.util.List;
+
+            public class ErrorShapeConsistency {
+                public static void main(String[] args) {
+                    baseURI = "http://localhost:3460";
+                    List<Response> errors = List.of(
+                            get("/api/users/999"),
+                            get("/api/users/abc"),
+                            given().contentType(ContentType.JSON).body("{}").post("/api/users"),
+                            given().contentType(ContentType.TEXT).body("x").post("/api/users"),
+                            delete("/api/users"),
+                            get("/api/me"),
+                            given().contentType(ContentType.JSON).body("{\"productId\":101,\"qty\":0}").post("/api/orders"));
+                    for (Response r : errors) {
+                        r.then().contentType(containsString("json")).body("error", instanceOf(String.class));
+                        System.out.println(r.statusCode() + " -> " + r.path("error"));
+                    }
+                    System.out.println("all " + errors.size() + " errors share the {\"error\": string} shape");
+                }
+            }
+            ```
+            Output:
+            ```text
+            404 -> User not found
+            400 -> id must be a number
+            400 -> name is required
+            415 -> Content-Type must be application/json
+            405 -> method not allowed
+            401 -> missing token
+            422 -> qty must be between 1 and 10
+            all 7 errors share the {"error": string} shape
+            ```
+            Why: a consistent error contract lets the UI show messages without special cases; RFC 9457 problem+json is the standard form.
+        - q: '★ Program: Table-driven negative suite (method, path, body, expected status)'
+          a: |
+            One DataProvider row per negative scenario.
+            ```java
+            import static io.restassured.RestAssured.*;
+
+            import io.restassured.http.ContentType;
+            import io.restassured.http.Method;
+            import org.testng.Assert;
+            import org.testng.annotations.BeforeClass;
+            import org.testng.annotations.DataProvider;
+            import org.testng.annotations.Test;
+
+            public class NegativeTable {
+                @BeforeClass public void base() { baseURI = "http://localhost:3460"; }
+
+                @DataProvider
+                public Object[][] cases() {
+                    return new Object[][]{
+                            {"missing user", Method.GET, "/api/users/404", null, 404},
+                            {"bad id", Method.GET, "/api/users/x", null, 400},
+                            {"no name", Method.POST, "/api/users", "{\"email\":\"a@demo.test\"}", 400},
+                            {"duplicate", Method.POST, "/api/users", "{\"name\":\"A\",\"email\":\"asha@demo.test\"}", 409},
+                            {"qty 11", Method.POST, "/api/orders", "{\"productId\":101,\"qty\":11}", 422},
+                            {"bad json", Method.POST, "/api/orders", "{oops", 400},
+                            {"wrong method", Method.DELETE, "/api/users", null, 405},
+                            {"no token", Method.GET, "/api/me", null, 401}};
+                }
+
+                @Test(dataProvider = "cases")
+                public void negative(String name, Method method, String path, String body, int expected) {
+                    var req = given().contentType(ContentType.JSON);
+                    if (body != null) req.body(body);
+                    int status = req.request(method, path).statusCode();
+                    System.out.println(name + ": " + method + " " + path + " -> " + status);
+                    Assert.assertEquals(status, expected, name);
+                }
+            }
+            ```
+            Output:
+            ```text
+            missing user: GET /api/users/404 -> 404
+            bad id: GET /api/users/x -> 400
+            no name: POST /api/users -> 400
+            duplicate: POST /api/users -> 409
+            qty 11: POST /api/orders -> 422
+            bad json: POST /api/orders -> 400
+            wrong method: DELETE /api/users -> 405
+            no token: GET /api/me -> 401
+
+            ===============================================
+            Command line suite
+            Total tests run: 8, Passes: 8, Failures: 0, Skips: 0
+            ===============================================
+            ```
+            Why: adding a scenario is one new row; the report lists each case by its readable name.
+        - q: 'Program: Error responses are still fast'
+          a: |
+            Failing requests should not be slow (no hidden retries or timeouts).
+            ```java
+            import static io.restassured.RestAssured.*;
+            import static org.hamcrest.Matchers.*;
+
+            import java.util.concurrent.TimeUnit;
+
+            public class FastErrors {
+                public static void main(String[] args) {
+                    baseURI = "http://localhost:3460";
+                    get("/api/users/1");
+                    for (String p : new String[]{"/api/users/999", "/api/users/abc", "/api/nothing"}) {
+                        get(p).then().time(lessThan(500L), TimeUnit.MILLISECONDS);
+                        System.out.println(p + " failed fast");
+                    }
+                }
+            }
+            ```
+            Output:
+            ```text
+            /api/users/999 failed fast
+            /api/users/abc failed fast
+            /api/nothing failed fast
+            ```
+            Why: slow 404s often mean the server tried a database or cache first — a performance smell worth reporting.
+        - q: 'Program: Nothing changes after a rejected request (no side effects)'
+          a: |
+            Snapshot, send bad requests, compare.
+            ```java
+            import static io.restassured.RestAssured.*;
+
+            import io.restassured.http.ContentType;
+            import java.util.List;
+            import java.util.Map;
+
+            public class NoSideEffects {
+                public static void main(String[] args) {
+                    baseURI = "http://localhost:3460";
+                    List<Map<String, Object>> before = get("/api/users").path("data");
+                    given().contentType(ContentType.JSON).body("{\"name\":\"\",\"email\":\"x@demo.test\"}").post("/api/users");
+                    given().contentType(ContentType.JSON).body("{\"role\":\"admin\"}").put("/api/users/2");
+                    given().contentType(ContentType.TEXT).body("{\"active\":false}").patch("/api/users/1");
+                    List<Map<String, Object>> after = get("/api/users").path("data");
+                    System.out.println("data unchanged after 3 rejected writes: " + before.equals(after));
+                }
+            }
+            ```
+            Output:
+            ```text
+            data unchanged after 3 rejected writes: true
+            ```
+            Why: atomicity check — a rejected write must leave no partial update behind.
+        - q: 'Program: Accept header for a format the API does not offer'
+          a: |
+            Ask for XML from a JSON-only endpoint.
+            ```java
+            import static io.restassured.RestAssured.*;
+
+            import io.restassured.http.ContentType;
+
+            public class UnsupportedAccept {
+                public static void main(String[] args) {
+                    baseURI = "http://localhost:3460";
+                    var r = given().accept(ContentType.XML).get("/api/users/1");
+                    System.out.println("status " + r.statusCode() + ", content-type " + r.contentType());
+                }
+            }
+            ```
+            Output:
+            ```text
+            status 200, content-type application/json; charset=utf-8
+            ```
+            Why: strict servers answer 406 Not Acceptable; this stub ignores Accept and sends JSON anyway — note it in the test report.
+        - q: 'Program: Concurrent duplicate creates — only one should win'
+          a: |
+            Send the same create in parallel and count the 201s.
+            ```java
+            import static io.restassured.RestAssured.*;
+
+            import java.util.List;
+            import java.util.Map;
+            import java.util.concurrent.CompletableFuture;
+            import java.util.stream.IntStream;
+
+            public class ConcurrentDuplicates {
+                public static void main(String[] args) {
+                    String base = "http://localhost:3460";
+                    List<CompletableFuture<Integer>> calls = IntStream.range(0, 5).mapToObj(i -> CompletableFuture.supplyAsync(() ->
+                            given().baseUri(base).contentType("application/json").body(Map.of("name", "Race", "email", "race@demo.test"))
+                                    .post("/api/users").statusCode())).toList();
+                    List<Integer> statuses = calls.stream().map(CompletableFuture::join).sorted().toList();
+                    System.out.println("statuses: " + statuses);
+                    System.out.println("exactly one created: " + (statuses.stream().filter(s -> s == 201).count() == 1));
+                }
+            }
+            ```
+            Output:
+            ```text
+            statuses: [201, 409, 409, 409, 409]
+            exactly one created: true
+            ```
+            Why: without a unique constraint or locking, parallel requests can all pass the "does it exist?" check — the stub's synchronized handler prevents it.

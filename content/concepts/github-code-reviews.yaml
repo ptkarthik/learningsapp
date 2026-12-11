@@ -1,0 +1,201 @@
+slug: github-code-reviews
+title: 'GitHub: Code Reviews — Reviewing Test and Product Code'
+summary: 'How to review on GitHub: comments, suggestions, approve vs request changes, CODEOWNERS, review checklists for test
+  code, and giving actionable feedback.'
+baseDifficulty: intermediate
+estMinutes: 30
+technologies:
+- git
+- software-testing
+techVersionNote: Examples not yet run. Written for GitHub.com (December 2026) and GitHub CLI 2.x.
+provenance:
+  authorKind: ai
+  model: claude-opus-5-5
+  promptVersion: deep-devops-1
+prerequisites:
+- slug: github-pull-requests
+  strength: recommended
+objectives:
+  beginner:
+  - Leave line comments, suggestions and a review verdict.
+  - Use a checklist to review automated tests.
+  intermediate:
+  - Configure CODEOWNERS for test folders.
+  - Spot flaky-test patterns in review.
+references:
+- url: https://docs.github.com/en/pull-requests/collaborating-with-pull-requests/reviewing-changes-in-pull-requests/about-pull-request-reviews
+  title: About pull request reviews
+  publisher: GitHub Docs
+  isOfficial: true
+- url: https://docs.github.com/en/repositories/managing-your-repositorys-settings-and-features/customizing-your-repository/about-code-owners
+  title: About code owners
+  publisher: GitHub Docs
+  isOfficial: true
+- url: https://cli.github.com/manual/gh_pr_review
+  title: gh pr review
+  publisher: GitHub CLI manual
+  isOfficial: true
+levels:
+  beginner:
+    what_is:
+      blocks:
+      - type: paragraph
+        text: 'A review is a set of comments plus a verdict: **Comment**, **Approve** or **Request changes**. Comments attach
+          to lines; a **suggestion** block proposes replacement code the author can apply with one click.'
+    why_exists:
+      blocks:
+      - type: paragraph
+        text: 'Reviews catch bugs, missing tests and unclear code before merge, and spread knowledge. Testers bring a different
+          eye: edge cases, testability, data and failure behaviour.'
+      - type: callout
+        tone: tip
+        text: Reviewing developers' PRs for missing negative tests; reviewing teammates' automation for flakiness, hard-coded
+          data and weak assertions.
+        title: When a tester uses this
+    analogy:
+      blocks:
+      - type: paragraph
+        text: 'Proof-reading a colleague''s report: margin notes, a suggested rewrite of a sentence, and finally "ready to
+          publish" or "please revise".'
+    simple_explanation:
+      blocks:
+      - type: table
+        headers:
+        - Verdict
+        - Meaning
+        rows:
+        - - Comment
+          - Feedback without blocking
+        - - Approve
+          - Ready to merge from my side
+        - - Request changes
+          - Must be addressed; blocks merge when reviews are required
+      - type: code
+        language: markdown
+        caption: A suggestion comment
+        code: |
+          Waiting a fixed time makes this flaky on slow CI agents.
+          ```suggestion
+              await expect(page.getByRole('status')).toHaveText('Order placed');
+          ```
+    practical_implementation:
+      blocks:
+      - type: heading
+        text: Checklist for reviewing automated tests
+      - type: table
+        headers:
+        - Look for
+        - Why
+        rows:
+        - - Fixed sleeps (`Thread.sleep`, `waitForTimeout`)
+          - Flaky and slow — use condition waits
+        - - Assertions that cannot fail (`assert True`, no assertion)
+          - False confidence
+        - - Shared state between tests, order dependence
+          - Fails when run in parallel or alone
+        - - Hard-coded URLs, users, passwords
+          - Breaks across environments; secret leaks
+        - - Brittle locators (long XPath, nth-child)
+          - Breaks on harmless UI changes
+        - - Missing negative and boundary cases
+          - Bugs live there
+        - - Test names that describe implementation
+          - Reports must say what behaviour failed
+        - - No cleanup of created data
+          - Pollutes environments
+      - type: heading
+        text: Worked example — review from the CLI
+      - type: code
+        language: bash
+        caption: Request changes with a summary
+        code: |
+          gh pr diff 61 | less
+          gh pr review 61 --request-changes --body "Two blocking points:
+          1. test_refund uses sleep(5) — replace with polling the refund status.
+          2. The admin password is hard-coded in conftest.py — read it from the environment.
+          Nice coverage of partial refunds otherwise."
+      - type: heading
+        text: CODEOWNERS
+      - type: code
+        language: text
+        caption: .github/CODEOWNERS
+        code: |
+          # the QA automation team must review test framework changes
+          /tests/framework/   @acme/qa-automation
+          /tests/**/*.feature @acme/qa-automation @acme/product-owners
+          # CI configuration
+          /.github/workflows/ @acme/platform
+      - type: paragraph
+        text: With branch protection requiring code-owner review, a PR touching those paths cannot merge until an owner approves.
+    common_mistakes:
+      blocks:
+      - type: list
+        items:
+        - Commenting on style the linter should enforce.
+        - Vague comments ("this is wrong") without a reason or suggestion.
+        - Approving without running or reading the tests.
+        - Blocking on personal preference rather than risk.
+    exercises_beginner:
+      blocks:
+      - type: exercise
+        prompt: Write a review comment for a test that uses `driver.findElement(By.xpath("/html/body/div[3]/div[2]/button"))`.
+        solution: Explain it breaks on any layout change and suggest a stable locator, e.g. `By.cssSelector("[data-testid=checkout]")`,
+          asking dev for the attribute if missing.
+      - type: exercise
+        prompt: When do you choose Request changes instead of Comment?
+        solution: 'When something must change before merge: a bug, a missing test for an acceptance criterion, a leaked secret.'
+    interview_questions:
+      blocks:
+      - type: qa
+        items:
+        - q: What do you check when reviewing automation code?
+          a: Reliability (waits, isolation), meaningful assertions, data and secrets handling, locator strategy, readability
+            and coverage of negative paths.
+    topic_assessment:
+      blocks:
+      - type: qa
+        items:
+        - q: What does a CODEOWNERS file do?
+          a: Automatically requests reviews from owners of matching paths; with protection it makes their approval required.
+        - q: How do you propose exact replacement code?
+          a: A ```suggestion block in a line comment.
+  intermediate:
+    internals:
+      blocks:
+      - type: paragraph
+        text: Reviews are tied to the commit they were made on. When new commits arrive, branch protection can dismiss stale
+          approvals. CODEOWNERS uses the last matching pattern; the file is read from the base branch of the PR.
+    practical_implementation:
+      blocks:
+      - type: steps
+        items:
+        - title: Read the description first
+          text: Then the tests, then the code — tests tell you the intended behaviour.
+        - title: Run it
+          text: '`gh pr checkout`, run the changed tests, try one edge case.'
+        - title: Separate blocking and non-blocking
+          text: Prefix nits with "nit:".
+        - title: Re-review quickly
+          text: Use "Viewed" checkboxes and the "changes since last review" filter.
+    scenarios:
+      blocks:
+      - type: qa
+        items:
+        - q: A PR adds a feature with zero tests and the developer says QA will test it.
+          a: 'Request changes: ask for unit/API tests of the acceptance criteria; offer to pair on the test design.'
+    common_mistakes:
+      blocks:
+      - type: list
+        items:
+        - Rubber-stamp approvals to unblock a release.
+    exercises_intermediate:
+      blocks:
+      - type: exercise
+        prompt: Make every change under `tests/contracts/` need approval from @acme/api-team.
+        solution: Add `/tests/contracts/ @acme/api-team` to CODEOWNERS and enable "Require review from Code Owners" on main.
+    interview_questions:
+      blocks:
+      - type: qa
+        items:
+        - q: How do you keep reviews from slowing the team down?
+          a: Small PRs, automated checks for style and tests, clear blocking vs nit comments, and a review turnaround agreement.

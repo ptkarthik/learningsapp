@@ -1,0 +1,177 @@
+slug: rest-assured-bearer-token-auth
+title: 'REST Assured: Bearer Token (JWT) Authentication'
+summary: How bearer tokens work, how to obtain a JWT from a login endpoint and send it with auth().oauth2(), how to cache tokens across tests, and the tests every token-protected API needs.
+baseDifficulty: intermediate
+estMinutes: 30
+technologies:
+- api-testing
+- java
+techVersionNote: REST Assured 7.0.0 (json-path-gpath, xml-path-gpath), Jackson 2.23.0, JUnit 6.1.3, Java 17+. Written for the API labs; not yet run (audit pending).
+provenance:
+  authorKind: ai
+  model: claude-opus-5-5
+  promptVersion: deep-api-2
+prerequisites:
+- slug: api-practice-labs-setup
+  strength: required
+- slug: rest-assured-api-testing
+  strength: recommended
+objectives:
+  beginner:
+  - Get a token and send it as a bearer.
+  - Reuse tokens across tests safely.
+  - Test missing, invalid, expired and tampered tokens and role checks.
+references:
+- url: https://github.com/rest-assured/rest-assured/wiki/Usage
+  title: REST Assured — Usage guide
+  publisher: REST Assured
+  isOfficial: true
+- url: https://www.rfc-editor.org/rfc/rfc6750
+  title: RFC 6750 — OAuth 2.0 Bearer Token Usage
+  publisher: IETF
+  isOfficial: true
+- url: https://www.rfc-editor.org/rfc/rfc7519
+  title: RFC 7519 — JSON Web Token (JWT)
+  publisher: IETF
+  isOfficial: true
+levels:
+  beginner:
+    what_is:
+      blocks:
+      - type: paragraph
+        text: 'A **bearer token** is a string the client sends as `Authorization: Bearer <token>`; whoever holds it gets access. Many APIs use **JWTs** (JSON Web Tokens): three Base64URL parts — header, payload (claims like `sub`, `role`, `exp`) and signature. The server checks the signature and the expiry. Tests must cover both the happy path and every way a token can be wrong.'
+    why_exists:
+      blocks:
+      - type: heading
+        text: When a tester uses this
+      - type: list
+        items:
+        - Almost every modern REST API.
+        - Role and permission testing (admin versus normal user).
+        - Expiry and refresh behaviour.
+        - 'Security tests: tampered tokens, `alg: none`, tokens from another environment.'
+    simple_explanation:
+      blocks:
+      - type: table
+        caption: Token negative cases
+        headers:
+        - Case
+        - Expected
+        rows:
+        - - No Authorization header
+          - '401 with WWW-Authenticate: Bearer'
+        - - Garbage token
+          - 401 invalid_token
+        - - Expired token
+          - 401 invalid_token
+        - - Tampered payload (e.g. role changed)
+          - 401 — signature fails
+        - - Valid token, missing permission
+          - 403 insufficient_scope / forbidden
+        - - Token in the URL
+          - Should be refused; never accepted
+      - type: callout
+        tone: warning
+        text: Never print full tokens in reports or logs. Mask them, and keep test users' credentials in configuration, not in code.
+    practical_implementation:
+      blocks:
+      - type: paragraph
+        text: Start the practice books API first (`node practice-api.mjs`, port 3333) — see API Testing Fundamentals. `BooksApiTest.tokenFor(user, password)` logs in at `POST /auth/login` and returns the token.
+      - type: code
+        language: java
+        caption: src/test/java/com/example/api/BearerTokenTest.java
+        code: |
+          package com.example.api;
+
+          import static io.restassured.RestAssured.*;
+          import static org.hamcrest.Matchers.*;
+          import static org.junit.jupiter.api.Assertions.*;
+
+          import java.nio.charset.StandardCharsets;
+          import java.util.Base64;
+          import java.util.Map;
+          import java.util.concurrent.ConcurrentHashMap;
+          import org.junit.jupiter.api.Test;
+
+          class BearerTokenTest extends BooksApiTest {
+
+              // Example 1: a tiny token cache — log in once per user, reuse in every test
+              static final Map<String, String> TOKENS = new ConcurrentHashMap<>();
+              static String token(String user) {
+                  return TOKENS.computeIfAbsent(user, u -> tokenFor(u, u + "-pass"));
+              }
+
+              @Test // Example 2: send the token with auth().oauth2()
+              void readWithToken() {
+                  given().auth().oauth2(token("alice"))
+                      .when().get("/books")
+                      .then().statusCode(200);
+              }
+
+              @Test // Example 3: the same with an explicit header
+              void explicitHeader() {
+                  given().header("Authorization", "Bearer " + token("alice"))
+                      .when().get("/books").then().statusCode(200);
+              }
+
+              @Test // Example 4: inspect the JWT claims (decode only — tests do not verify the signature)
+              void readClaims() {
+                  String payload = token("admin").split("\\.")[1];
+                  String json = new String(Base64.getUrlDecoder().decode(payload), StandardCharsets.UTF_8);
+                  assertTrue(json.contains("\"admin\""), json);
+              }
+
+              @Test // Example 5: missing and garbage tokens
+              void missingAndGarbage() {
+                  when().delete("/books/1").then().statusCode(401);
+                  given().auth().oauth2("garbage").when().delete("/books/1").then().statusCode(401);
+              }
+
+              @Test // Example 6: a tampered payload is rejected
+              void tamperedToken() {
+                  String[] parts = token("alice").split("\\.");
+                  String fakePayload = Base64.getUrlEncoder().withoutPadding()
+                      .encodeToString("{\"sub\":\"alice\",\"role\":\"admin\"}".getBytes(StandardCharsets.UTF_8));
+                  given().auth().oauth2(parts[0] + "." + fakePayload + "." + parts[2])
+                      .when().delete("/books/1").then().statusCode(401);
+              }
+
+              @Test // Example 7: authenticated but not allowed
+              void wrongRole() {
+                  given().auth().oauth2(token("alice")).when().delete("/books/1").then().statusCode(403);
+              }
+          }
+    common_mistakes:
+      blocks:
+      - type: list
+        items:
+        - '**Logging in before every test.** Slow, and can trigger lockouts; cache tokens per user.'
+        - '**Only testing with an admin token.** Most bugs are in what normal users can reach.'
+        - '**Not testing expiry.** Use a short-lived token (the auth lab has a 2-second client) or a test clock.'
+        - '**Decoding a JWT and trusting it.** Tests may read claims; servers must verify the signature.'
+    exercises_beginner:
+      blocks:
+      - type: exercise
+        prompt: Write a test that a token for `alice` cannot be used after logging out — if the API has a logout. What would you check if it has no logout?
+        solution: |
+          With a logout endpoint: call it, then assert the old token gets 401. Without one: JWTs stay valid until `exp`; check that `exp` is short (minutes, not days) by decoding the payload and asserting `exp - iat` is within policy.
+    interview_questions:
+      blocks:
+      - type: qa
+        items:
+        - q: What does 'bearer' mean?
+          a: Whoever presents (bears) the token is granted access — so tokens must be protected like passwords.
+        - q: What are the three parts of a JWT?
+          a: Header (algorithm), payload (claims) and signature, each Base64URL-encoded and separated by dots.
+        - q: 401 or 403 for a valid token without permission?
+          a: 403. 401 is for missing or invalid authentication.
+    topic_assessment:
+      blocks:
+      - type: qa
+        items:
+        - q: Header format for bearer tokens?
+          a: '`Authorization: Bearer <token>`.'
+        - q: REST Assured method?
+          a: '`auth().oauth2(token)`.'
+        - q: Which JWT claim holds the expiry?
+          a: '`exp`.'

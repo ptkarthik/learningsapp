@@ -1,0 +1,202 @@
+slug: rest-assured-xml-and-xmlpath
+title: 'REST Assured: XML Responses and XmlPath'
+summary: 'How to test XML APIs with REST Assured: requesting XML, GPath over elements and attributes, namespaces, XmlPath on its own, sending XML bodies and validating against an XSD.'
+baseDifficulty: intermediate
+estMinutes: 30
+technologies:
+- api-testing
+- java
+techVersionNote: REST Assured 7.0.0 (json-path-gpath, xml-path-gpath), Jackson 2.23.0, JUnit 6.1.3, Java 17+. Written for the API labs; not yet run (audit pending).
+provenance:
+  authorKind: ai
+  model: claude-opus-5-5
+  promptVersion: deep-api-2
+prerequisites:
+- slug: api-practice-labs-setup
+  strength: required
+- slug: rest-assured-api-testing
+  strength: recommended
+objectives:
+  beginner:
+  - Assert XML elements and attributes.
+  - Use XmlPath outside a request.
+  - Handle namespaces and validate with XSD.
+references:
+- url: https://github.com/rest-assured/rest-assured/wiki/Usage
+  title: REST Assured — Usage guide
+  publisher: REST Assured
+  isOfficial: true
+- url: https://groovy-lang.org/processing-xml.html#_gpath
+  title: Groovy — GPath
+  publisher: Apache Groovy
+  isOfficial: true
+levels:
+  beginner:
+    what_is:
+      blocks:
+      - type: paragraph
+        text: 'Many enterprise, banking and government APIs still return **XML**. REST Assured uses the same GPath style: `product.name` is an element, `product.@id` an attribute. With the `xml-path-gpath` module (REST Assured 7) you get XmlPath for extraction and Hamcrest checks on XML bodies; `matchesXsd` validates against an XML Schema.'
+    why_exists:
+      blocks:
+      - type: heading
+        text: When a tester uses this
+      - type: list
+        items:
+        - APIs that negotiate JSON or XML.
+        - SOAP and legacy services (see the SOAP lesson for envelopes).
+        - Partner feeds and file imports in XML.
+    simple_explanation:
+      blocks:
+      - type: table
+        caption: XML GPath
+        headers:
+        - Expression
+        - Result
+        rows:
+        - - '`product.name`'
+          - Text of `<name>`
+        - - '`product.@id`'
+          - Attribute `id`
+        - - '`products.product.size()`'
+          - Number of `<product>` elements
+        - - '`products.product.find { it.@id == ''2'' }.name`'
+          - Filter by attribute
+        - - '`**.findAll { it.name() == ''price'' }`'
+          - Search the whole tree (depth-first)
+    practical_implementation:
+      blocks:
+      - type: paragraph
+        text: 'Start the API lab first (`node api-lab.mjs`, port 3461) — see *API Practice Labs: Setup*. `GET /products/{id}` with `Accept: application/xml` returns `<product id="1"><name>...</name>...</product>`.'
+      - type: code
+        language: java
+        caption: src/test/java/com/example/api/XmlTest.java
+        code: |
+          package com.example.api;
+
+          import static io.restassured.RestAssured.*;
+          import static org.hamcrest.Matchers.*;
+          import static org.junit.jupiter.api.Assertions.*;
+
+          import io.restassured.http.ContentType;
+          import io.restassured.path.xml.XmlPath;
+          import org.junit.jupiter.api.Test;
+
+          class XmlTest extends LabTest {
+
+              @Test // Example 1: elements and attributes
+              void elementsAndAttributes() {
+                  given().accept(ContentType.XML).get("/products/1").then()
+                      .statusCode(200)
+                      .body("product.@id", equalTo("1"))
+                      .body("product.name", equalTo("Desk lamp"))
+                      .body("product.category", equalTo("home"));
+              }
+
+              @Test // Example 2: XML values are text — convert for numbers
+              void numbersAreText() {
+                  String price = given().accept(ContentType.XML).get("/products/1").xmlPath().getString("product.price");
+                  assertEquals(24.5, Double.parseDouble(price), 0.0001);
+                  float asFloat = given().accept(ContentType.XML).get("/products/1").xmlPath().getFloat("product.price");
+                  assertEquals(24.5f, asFloat);
+              }
+
+              @Test // Example 3: XmlPath on a document (lists and filters)
+              void standaloneXmlPath() {
+                  XmlPath xml = new XmlPath("""
+                      <products>
+                        <product id="1"><name>Desk lamp</name><price>24.5</price></product>
+                        <product id="2"><name>USB-C cable</name><price>9.99</price></product>
+                      </products>
+                      """);
+                  assertEquals(2, xml.getInt("products.product.size()"));
+                  assertEquals("USB-C cable", xml.getString("products.product.find { it.@id == '2' }.name"));
+                  assertEquals(java.util.List.of("Desk lamp", "USB-C cable"), xml.getList("products.product.name"));
+              }
+
+              @Test // Example 4: special characters are escaped in XML
+              void escaping() {
+                  given().contentType(ContentType.JSON)
+                      .body("{\"name\":\"Tom & Jerry <mug>\",\"category\":\"home\",\"price\":5,\"stock\":1}")
+                      .post("/products");
+                  given().accept(ContentType.XML).get("/products/7").then()
+                      .body("product.name", equalTo("Tom & Jerry <mug>"))         // parsed value
+                      .body(containsString("Tom &amp; Jerry &lt;mug&gt;"));       // raw text is escaped
+              }
+
+              @Test // Example 5: namespaces with XmlPath
+              void namespaces() {
+                  XmlPath xml = new XmlPath("""
+                      <s:stock xmlns:s="urn:example:stock"><s:item sku="A1">5</s:item></s:stock>
+                      """);
+                  assertEquals("5", xml.getString("stock.item"));                    // local names work by default
+                  assertEquals("A1", xml.getString("stock.item.@sku"));
+              }
+          }
+      - type: code
+        language: xml
+        caption: src/test/resources/schemas/product.xsd
+        code: |+
+          <?xml version="1.0" encoding="UTF-8"?>
+          <xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
+            <xs:element name="product">
+              <xs:complexType>
+                <xs:sequence>
+                  <xs:element name="name" type="xs:string"/>
+                  <xs:element name="category" type="xs:string"/>
+                  <xs:element name="price" type="xs:decimal"/>
+                  <xs:element name="stock" type="xs:nonNegativeInteger"/>
+                </xs:sequence>
+                <xs:attribute name="id" type="xs:positiveInteger" use="required"/>
+              </xs:complexType>
+            </xs:element>
+          </xs:schema>
+
+      - type: code
+        language: java
+        caption: XSD validation (add to XmlTest)
+        code: |+
+          @Test // Example 6: validate against an XSD
+          void matchesXsd() {
+              given().accept(ContentType.XML).get("/products/1")
+                  .then().body(io.restassured.matcher.RestAssuredMatchers.matchesXsdInClasspath("schemas/product.xsd"));
+          }
+
+    common_mistakes:
+      blocks:
+      - type: list
+        items:
+        - '**Forgetting `Accept: application/xml`** — you get JSON and every XML path is empty.'
+        - '**Comparing XML numbers as numbers in `body()`.** XML values are strings; compare text or convert.'
+        - '**String-comparing whole XML documents.** Whitespace and attribute order differ; use paths or an XML diff library.'
+        - '**Ignoring escaping.** Test names with `&`, `<` and quotes.'
+    exercises_beginner:
+      blocks:
+      - type: exercise
+        prompt: Assert that the XML and JSON representations of product 4 have the same name and stock.
+        solution: |
+          ```java
+          var json = get("/products/4").jsonPath();
+          var xml = given().accept(ContentType.XML).get("/products/4").xmlPath();
+          assertEquals(json.getString("name"), xml.getString("product.name"));
+          assertEquals(json.getInt("stock"), xml.getInt("product.stock"));
+          ```
+    interview_questions:
+      blocks:
+      - type: qa
+        items:
+        - q: How do you read an XML attribute in REST Assured?
+          a: 'With `@`: `product.@id`.'
+        - q: Which REST Assured 7 module is needed for XML paths?
+          a: '`io.rest-assured:xml-path-gpath`.'
+        - q: How do you validate XML structure?
+          a: Against an XSD with `matchesXsd` / `matchesXsdInClasspath`, plus value checks with XmlPath.
+    topic_assessment:
+      blocks:
+      - type: qa
+        items:
+        - q: Path for attribute id of product?
+          a: '`product.@id`.'
+        - q: Type of every XML value before conversion?
+          a: String.
+        - q: Matcher for XSD validation?
+          a: '`matchesXsdInClasspath`.'

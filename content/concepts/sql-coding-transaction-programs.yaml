@@ -1,0 +1,802 @@
+slug: sql-coding-transaction-programs
+title: 'SQL Coding Programs: Transactions, Savepoints and Concurrency'
+summary: Complete, runnable SQL transaction programs — BEGIN/COMMIT/ROLLBACK, atomic money transfer, rollback on error, savepoints and partial rollback, deferred constraints, conflict-resolution clauses, optimistic locking with a version column, compare-and-set updates, idempotent inserts, ledger balance checks and rollback-based test isolation — plus notes on ACID, isolation levels, locking and deadlocks in MySQL and PostgreSQL. Each program has its own setup and the real result table.
+baseDifficulty: intermediate
+estMinutes: 31
+technologies:
+- sql
+techVersionNote: Queries run on SQLite 3.45 (one connection; multi-session behaviour is described in the notes); notes cover MySQL 8 InnoDB and PostgreSQL 16+. Written content-first; answers not yet audited.
+provenance:
+  authorKind: ai
+  model: claude-opus-5-5
+  promptVersion: iq-1
+prerequisites:
+- slug: database-testing
+  strength: recommended
+objectives:
+  beginner:
+  - Answer the fresher-level questions on this topic clearly, with a small example.
+  intermediate:
+  - Answer 2–5-year-experience questions, including output and coding questions.
+  advanced:
+  - 'Handle senior and scenario questions: trade-offs, internals and design.'
+references:
+- url: https://www.sqlite.org/lang.html
+  title: SQL As Understood By SQLite
+  publisher: SQLite
+  isOfficial: true
+- url: https://www.postgresql.org/docs/current/sql.html
+  title: The SQL Language (PostgreSQL documentation)
+  publisher: PostgreSQL Global Development Group
+  isOfficial: true
+- url: https://dev.mysql.com/doc/refman/8.4/en/sql-statements.html
+  title: 'MySQL 8.4 Reference Manual: SQL Statements'
+  publisher: Oracle
+  isOfficial: true
+levels:
+  beginner:
+    simple_explanation:
+      blocks:
+      - type: heading
+        text: How to use this bank
+      - type: list
+        items:
+        - ★ marks the most-asked queries.
+        - 'ACID: Atomicity (all or nothing), Consistency (constraints hold), Isolation (concurrent transactions do not see half-done work), Durability (committed data survives a crash).'
+        - 'Default isolation: PostgreSQL READ COMMITTED, MySQL InnoDB REPEATABLE READ, SQLite SERIALIZABLE.'
+        - In MySQL, DDL statements commit implicitly; in PostgreSQL and SQLite DDL can be rolled back.
+    interview_questions:
+      blocks:
+      - type: heading
+        text: Commit and rollback
+      - type: qa
+        items:
+        - q: '★ Query: BEGIN … COMMIT makes changes permanent'
+          a: |
+            Statements between BEGIN and COMMIT become visible together.
+            ```sql
+            CREATE TABLE accounts (id INTEGER PRIMARY KEY, owner TEXT, balance INTEGER);
+            INSERT INTO accounts VALUES (1,'Ann',500),(2,'Bob',300);
+            BEGIN;
+            UPDATE accounts SET balance = balance - 100 WHERE id = 1;
+            UPDATE accounts SET balance = balance + 100 WHERE id = 2;
+            COMMIT;
+            SELECT * FROM accounts;
+            ```
+            Output:
+            ```text
+            id | owner | balance
+            ---+-------+--------
+            1  | Ann   | 400
+            2  | Bob   | 400
+            (2 rows)
+            ```
+            MySQL: `START TRANSACTION` (BEGIN also works); PostgreSQL: BEGIN. JDBC: `setAutoCommit(false)` then `commit()`.
+        - q: '★ Query: ROLLBACK undoes everything since BEGIN'
+          a: |
+            Nothing from the transaction remains.
+            ```sql
+            CREATE TABLE accounts (id INTEGER PRIMARY KEY, owner TEXT, balance INTEGER);
+            INSERT INTO accounts VALUES (1,'Ann',500),(2,'Bob',300);
+            BEGIN;
+            UPDATE accounts SET balance = 0;
+            DELETE FROM accounts WHERE id = 2;
+            SELECT COUNT(*) AS rows_inside_txn, SUM(balance) AS total_inside FROM accounts;
+            ROLLBACK;
+            SELECT * FROM accounts;
+            ```
+            Output:
+            ```text
+            rows_inside_txn | total_inside
+            ----------------+-------------
+            1               | 0
+            (1 row)
+
+            id | owner | balance
+            ---+-------+--------
+            1  | Ann   | 500
+            2  | Bob   | 300
+            (2 rows)
+            ```
+            Inside the transaction you see your own changes; after ROLLBACK the original data is back.
+        - q: 'Query: Autocommit — each statement is its own transaction'
+          a: |
+            Without BEGIN, every statement commits immediately and cannot be rolled back.
+            ```sql
+            CREATE TABLE logs (msg TEXT);
+            INSERT INTO logs VALUES ('first');
+            INSERT INTO logs VALUES ('second');
+            ROLLBACK; -- expect error
+            SELECT COUNT(*) AS rows_kept FROM logs;
+            ```
+            Output:
+            ```text
+            Error: cannot rollback - no transaction is active
+
+            rows_kept
+            ---------
+            2
+            (1 row)
+            ```
+            PostgreSQL warns "there is no transaction in progress"; MySQL silently ignores it. Both rows stay.
+        - q: '★ Query: Atomic transfer with a balance check'
+          a: |
+            Only move money if the source has enough; otherwise roll back.
+            ```sql
+            CREATE TABLE accounts (id INTEGER PRIMARY KEY, balance INTEGER CHECK (balance >= 0));
+            INSERT INTO accounts VALUES (1,100),(2,50);
+            BEGIN;
+            UPDATE accounts SET balance = balance + 500 WHERE id = 2;
+            UPDATE accounts SET balance = balance - 500 WHERE id = 1; -- expect error
+            ROLLBACK;
+            SELECT * FROM accounts;
+            ```
+            Output:
+            ```text
+            Error: CHECK constraint failed: balance >= 0
+
+            id | balance
+            ---+--------
+            1  | 100
+            2  | 50
+            (2 rows)
+            ```
+            The CHECK fails on the debit, so the application rolls back and the earlier credit is undone too. Same pattern in MySQL 8.0.16+ and PostgreSQL.
+        - q: 'Query: A failed statement does not end the transaction (SQLite/MySQL)'
+          a: |
+            After a constraint error you can still commit the other statements — or roll back.
+            ```sql
+            CREATE TABLE users (id INTEGER PRIMARY KEY, email TEXT UNIQUE);
+            INSERT INTO users VALUES (1,'a@x.com');
+            BEGIN;
+            INSERT INTO users VALUES (2,'b@x.com');
+            INSERT INTO users VALUES (3,'a@x.com'); -- expect error
+            INSERT INTO users VALUES (4,'d@x.com');
+            COMMIT;
+            SELECT * FROM users ORDER BY id;
+            ```
+            Output:
+            ```text
+            Error: UNIQUE constraint failed: users.email
+
+            id | email
+            ---+--------
+            1  | a@x.com
+            2  | b@x.com
+            4  | d@x.com
+            (3 rows)
+            ```
+            PostgreSQL is different: after any error the whole transaction is aborted ("current transaction is aborted, commands ignored until end of transaction block") and COMMIT becomes a ROLLBACK — use savepoints to recover.
+        - q: 'Query: Conflict clause ROLLBACK aborts the whole transaction'
+          a: |
+            SQLite's `INSERT OR ROLLBACK` undoes the transaction on a constraint error.
+            ```sql
+            CREATE TABLE users (id INTEGER PRIMARY KEY, email TEXT UNIQUE);
+            INSERT INTO users VALUES (1,'a@x.com');
+            BEGIN;
+            INSERT INTO users VALUES (2,'b@x.com');
+            INSERT OR ROLLBACK INTO users VALUES (3,'a@x.com'); -- expect error
+            SELECT * FROM users ORDER BY id;
+            ```
+            Output:
+            ```text
+            Error: UNIQUE constraint failed: users.email
+
+            id | email
+            ---+--------
+            1  | a@x.com
+            (1 row)
+            ```
+            Row 2 is gone too. OR ROLLBACK/ABORT/FAIL/IGNORE/REPLACE are SQLite-only; other databases decide in application code.
+      - type: heading
+        text: Savepoints
+      - type: qa
+        items:
+        - q: '★ Query: SAVEPOINT and ROLLBACK TO'
+          a: |
+            Undo part of a transaction and keep the rest.
+            ```sql
+            CREATE TABLE cart (item TEXT, qty INTEGER);
+            BEGIN;
+            INSERT INTO cart VALUES ('pen', 1);
+            SAVEPOINT before_bulk;
+            INSERT INTO cart VALUES ('ink', 50);
+            INSERT INTO cart VALUES ('pad', 99);
+            ROLLBACK TO before_bulk;
+            INSERT INTO cart VALUES ('pad', 2);
+            COMMIT;
+            SELECT * FROM cart;
+            ```
+            Output:
+            ```text
+            item | qty
+            -----+----
+            pen  | 1
+            pad  | 2
+            (2 rows)
+            ```
+            Same syntax in PostgreSQL and MySQL (`ROLLBACK TO SAVEPOINT before_bulk`).
+        - q: 'Query: Nested savepoints'
+          a: |
+            Savepoints stack; rolling back to an outer one discards the inner ones.
+            ```sql
+            CREATE TABLE t (v TEXT);
+            BEGIN;
+            INSERT INTO t VALUES ('a');
+            SAVEPOINT s1;
+            INSERT INTO t VALUES ('b');
+            SAVEPOINT s2;
+            INSERT INTO t VALUES ('c');
+            ROLLBACK TO s1;
+            COMMIT;
+            SELECT v FROM t;
+            ```
+            Output:
+            ```text
+            v
+            -
+            a
+            (1 row)
+            ```
+            Spring's `Propagation.NESTED` and many test frameworks use savepoints this way.
+        - q: 'Query: RELEASE a savepoint'
+          a: |
+            RELEASE keeps the work and forgets the savepoint.
+            ```sql
+            CREATE TABLE t (v TEXT);
+            BEGIN;
+            SAVEPOINT s1;
+            INSERT INTO t VALUES ('kept');
+            RELEASE s1;
+            COMMIT;
+            SELECT v FROM t;
+            ```
+            Output:
+            ```text
+            v
+            ----
+            kept
+            (1 row)
+            ```
+            In SQLite a SAVEPOINT outside BEGIN starts a transaction itself; RELEASE of the outermost one commits.
+        - q: 'Query: Recover from an error with a savepoint (PostgreSQL-safe pattern)'
+          a: |
+            Wrap a risky statement in a savepoint and roll back just that part.
+            ```sql
+            CREATE TABLE users (id INTEGER PRIMARY KEY, email TEXT UNIQUE);
+            INSERT INTO users VALUES (1,'a@x.com');
+            BEGIN;
+            INSERT INTO users VALUES (2,'b@x.com');
+            SAVEPOINT try_insert;
+            INSERT INTO users VALUES (3,'a@x.com'); -- expect error
+            ROLLBACK TO try_insert;
+            INSERT INTO users VALUES (4,'c@x.com');
+            COMMIT;
+            SELECT * FROM users ORDER BY id;
+            ```
+            Output:
+            ```text
+            Error: UNIQUE constraint failed: users.email
+
+            id | email
+            ---+--------
+            1  | a@x.com
+            2  | b@x.com
+            4  | c@x.com
+            (3 rows)
+            ```
+            This is exactly what JDBC drivers' "autosave" option does for PostgreSQL.
+  intermediate:
+    interview_questions:
+      blocks:
+      - type: heading
+        text: Constraints and transactions
+      - type: qa
+        items:
+        - q: 'Query: Deferred foreign key checked at COMMIT'
+          a: |
+            DEFERRABLE INITIALLY DEFERRED lets you insert child before parent within one transaction.
+            ```sql
+            PRAGMA foreign_keys = ON;
+            CREATE TABLE parents (id INTEGER PRIMARY KEY);
+            CREATE TABLE children (id INTEGER PRIMARY KEY, parent_id INTEGER REFERENCES parents(id) DEFERRABLE INITIALLY DEFERRED);
+            BEGIN;
+            INSERT INTO children VALUES (1, 10);
+            INSERT INTO parents VALUES (10);
+            COMMIT;
+            SELECT * FROM children;
+            ```
+            Output:
+            ```text
+            id | parent_id
+            ---+----------
+            1  | 10
+            (1 row)
+            ```
+            PostgreSQL supports deferrable constraints; MySQL does not (it checks immediately, or you disable FOREIGN_KEY_CHECKS).
+        - q: 'Query: Deferred foreign key violation fails at COMMIT'
+          a: |
+            If the parent never arrives, COMMIT fails.
+            ```sql
+            PRAGMA foreign_keys = ON;
+            CREATE TABLE parents (id INTEGER PRIMARY KEY);
+            CREATE TABLE children (id INTEGER PRIMARY KEY, parent_id INTEGER REFERENCES parents(id) DEFERRABLE INITIALLY DEFERRED);
+            BEGIN;
+            INSERT INTO children VALUES (1, 99);
+            COMMIT; -- expect error
+            ROLLBACK;
+            SELECT COUNT(*) AS children FROM children;
+            ```
+            Output:
+            ```text
+            Error: FOREIGN KEY constraint failed
+
+            children
+            --------
+            0
+            (1 row)
+            ```
+            In SQLite a failed deferred COMMIT leaves the transaction open, so the code must roll back.
+        - q: 'Query: DDL inside a transaction can be rolled back (SQLite/PostgreSQL)'
+          a: |
+            CREATE TABLE is transactional here.
+            ```sql
+            BEGIN;
+            CREATE TABLE temp_report (id INTEGER);
+            INSERT INTO temp_report VALUES (1);
+            ROLLBACK;
+            SELECT COUNT(*) AS table_exists FROM sqlite_master WHERE name = 'temp_report';
+            ```
+            Output:
+            ```text
+            table_exists
+            ------------
+            0
+            (1 row)
+            ```
+            MySQL commits implicitly before and after DDL, so the table would remain — important for migration scripts.
+        - q: 'Query: Transaction state check'
+          a: |
+            SQLite reports whether a transaction is open via the connection; here we show it with a write that only lands on COMMIT.
+            ```sql
+            CREATE TABLE counter (n INTEGER);
+            INSERT INTO counter VALUES (0);
+            BEGIN;
+            UPDATE counter SET n = n + 1;
+            UPDATE counter SET n = n + 1;
+            SELECT n AS inside FROM counter;
+            COMMIT;
+            SELECT n AS after_commit FROM counter;
+            ```
+            Output:
+            ```text
+            inside
+            ------
+            2
+            (1 row)
+
+            after_commit
+            ------------
+            2
+            (1 row)
+            ```
+            PostgreSQL: `SELECT txid_current_if_assigned()` or `pg_current_xact_id_if_assigned()`; MySQL: `SELECT @@in_transaction` (8.0.x has it in performance_schema).
+      - type: heading
+        text: Concurrency patterns
+      - type: qa
+        items:
+        - q: '★ Query: Optimistic locking with a version column'
+          a: |
+            Update only if the version you read is still current; 0 rows changed = someone else won.
+            ```sql
+            CREATE TABLE documents (id INTEGER PRIMARY KEY, body TEXT, version INTEGER);
+            INSERT INTO documents VALUES (1, 'draft', 1);
+            -- user A read version 1 and saves
+            UPDATE documents SET body = 'A edit', version = version + 1 WHERE id = 1 AND version = 1;
+            SELECT changes() AS a_rows;
+            -- user B also read version 1 and tries to save
+            UPDATE documents SET body = 'B edit', version = version + 1 WHERE id = 1 AND version = 1;
+            SELECT changes() AS b_rows;
+            SELECT * FROM documents;
+            ```
+            Output:
+            ```text
+            a_rows
+            ------
+            1
+            (1 row)
+
+            b_rows
+            ------
+            0
+            (1 row)
+
+            id | body   | version
+            ---+--------+--------
+            1  | A edit | 2
+            (1 row)
+            ```
+            The application turns b_rows = 0 into a "conflict, please reload" error (HTTP 409/412). JPA's `@Version` works exactly like this.
+        - q: '★ Query: Compare-and-set to prevent overselling'
+          a: |
+            Decrement stock only if enough is left — one atomic statement.
+            ```sql
+            CREATE TABLE stock (sku TEXT PRIMARY KEY, qty INTEGER);
+            INSERT INTO stock VALUES ('A1', 2);
+            UPDATE stock SET qty = qty - 1 WHERE sku = 'A1' AND qty >= 1;
+            UPDATE stock SET qty = qty - 1 WHERE sku = 'A1' AND qty >= 1;
+            UPDATE stock SET qty = qty - 1 WHERE sku = 'A1' AND qty >= 1;
+            SELECT changes() AS last_update_rows, (SELECT qty FROM stock) AS qty_left;
+            ```
+            Output:
+            ```text
+            last_update_rows | qty_left
+            -----------------+---------
+            0                | 0
+            (1 row)
+            ```
+            Read-then-write in two statements (SELECT qty, then UPDATE) loses updates under concurrency unless you lock with `SELECT … FOR UPDATE` (MySQL/PostgreSQL).
+        - q: '★ Query: Lost update demonstrated (read-modify-write in app code)'
+          a: |
+            Two sessions read the same value and both write back value + 1 — one increment is lost. Simulated here step by step.
+            ```sql
+            CREATE TABLE counter (id INTEGER PRIMARY KEY, n INTEGER);
+            INSERT INTO counter VALUES (1, 10);
+            -- session A reads 10, session B reads 10
+            -- A writes 10 + 1
+            UPDATE counter SET n = 11 WHERE id = 1;
+            -- B writes 10 + 1 (stale)
+            UPDATE counter SET n = 11 WHERE id = 1;
+            SELECT n AS after_two_increments FROM counter;
+            -- fix: let the database compute it
+            UPDATE counter SET n = n + 1 WHERE id = 1;
+            UPDATE counter SET n = n + 1 WHERE id = 1;
+            SELECT n AS with_atomic_updates FROM counter;
+            ```
+            Output:
+            ```text
+            after_two_increments
+            --------------------
+            11
+            (1 row)
+
+            with_atomic_updates
+            -------------------
+            13
+            (1 row)
+            ```
+            Fixes: `SET n = n + 1`, `SELECT … FOR UPDATE`, optimistic version checks, or SERIALIZABLE isolation (PostgreSQL then aborts one transaction with a serialization failure to retry).
+        - q: 'Query: Idempotent request handling with a unique key'
+          a: |
+            Store the request id so a retried request is applied once.
+            ```sql
+            CREATE TABLE payments (request_id TEXT PRIMARY KEY, account TEXT, amount INTEGER);
+            INSERT INTO payments VALUES ('req-123','ann',100) ON CONFLICT(request_id) DO NOTHING;
+            INSERT INTO payments VALUES ('req-123','ann',100) ON CONFLICT(request_id) DO NOTHING;
+            INSERT INTO payments VALUES ('req-124','ann',40) ON CONFLICT(request_id) DO NOTHING;
+            SELECT COUNT(*) AS payments, SUM(amount) AS charged FROM payments;
+            ```
+            Output:
+            ```text
+            payments | charged
+            ---------+--------
+            2        | 140
+            (1 row)
+            ```
+            API tests for idempotency keys send the same request twice and assert one row. MySQL: INSERT IGNORE or ON DUPLICATE KEY.
+        - q: 'Query: Queue — claim a job atomically'
+          a: |
+            Mark one pending job as taken in a single UPDATE and return it.
+            ```sql
+            CREATE TABLE jobs (id INTEGER PRIMARY KEY, status TEXT, worker TEXT);
+            INSERT INTO jobs VALUES (1,'DONE','w1'),(2,'PENDING',NULL),(3,'PENDING',NULL);
+            UPDATE jobs SET status = 'RUNNING', worker = 'w2'
+            WHERE id = (SELECT id FROM jobs WHERE status = 'PENDING' ORDER BY id LIMIT 1) AND status = 'PENDING'
+            RETURNING id, worker;
+            SELECT id, status FROM jobs ORDER BY id;
+            ```
+            Output:
+            ```text
+            id | worker
+            ---+-------
+            2  | w2
+            (1 row)
+
+            id | status
+            ---+--------
+            1  | DONE
+            2  | RUNNING
+            3  | PENDING
+            (3 rows)
+            ```
+            PostgreSQL/MySQL 8: `SELECT … FOR UPDATE SKIP LOCKED` lets many workers claim different jobs without blocking.
+  advanced:
+    interview_questions:
+      blocks:
+      - type: heading
+        text: Testing with transactions
+      - type: qa
+        items:
+        - q: '★ Query: Rollback-based test isolation'
+          a: |
+            Run the test inside a transaction and roll back so the database is clean for the next test.
+            ```sql
+            CREATE TABLE users (id INTEGER PRIMARY KEY, email TEXT);
+            INSERT INTO users VALUES (1,'seed@test.local');
+            BEGIN;
+            INSERT INTO users VALUES (2,'tc1@test.local');
+            SELECT COUNT(*) AS during_test FROM users;
+            ROLLBACK;
+            SELECT COUNT(*) AS after_test FROM users;
+            ```
+            Output:
+            ```text
+            during_test
+            -----------
+            2
+            (1 row)
+
+            after_test
+            ----------
+            1
+            (1 row)
+            ```
+            Spring's @Transactional tests and many pytest fixtures do this. It does not work when the code under test commits itself or uses another connection (e.g. an API running in another process).
+        - q: 'Query: Ledger invariant check after a batch of transfers'
+          a: |
+            Total money must stay the same when money only moves between accounts.
+            ```sql
+            CREATE TABLE accounts (id INTEGER PRIMARY KEY, balance INTEGER);
+            INSERT INTO accounts VALUES (1,500),(2,300),(3,200);
+            SELECT SUM(balance) AS total_before FROM accounts;
+            BEGIN;
+            UPDATE accounts SET balance = balance - 50 WHERE id = 1;
+            UPDATE accounts SET balance = balance + 50 WHERE id = 2;
+            UPDATE accounts SET balance = balance - 120 WHERE id = 2;
+            UPDATE accounts SET balance = balance + 120 WHERE id = 3;
+            COMMIT;
+            SELECT SUM(balance) AS total_after, MIN(balance) AS min_balance FROM accounts;
+            ```
+            Output:
+            ```text
+            total_before
+            ------------
+            1000
+            (1 row)
+
+            total_after | min_balance
+            ------------+------------
+            1000        | 230
+            (1 row)
+            ```
+            A data-integrity test that catches partial transfers.
+        - q: 'Query: Double-entry bookkeeping — debits equal credits'
+          a: |
+            Each transaction's entries must sum to zero.
+            ```sql
+            CREATE TABLE entries (txn_id INTEGER, account TEXT, amount INTEGER);
+            INSERT INTO entries VALUES (1,'cash',-100),(1,'sales',100),(2,'cash',-40),(2,'fees',35),(3,'bank',500),(3,'cash',-500);
+            SELECT txn_id, SUM(amount) AS imbalance FROM entries GROUP BY txn_id HAVING SUM(amount) <> 0;
+            ```
+            Output:
+            ```text
+            txn_id | imbalance
+            -------+----------
+            2      | -5
+            (1 row)
+            ```
+            Transaction 2 is unbalanced by 5 — a classic finance-domain validation query.
+        - q: 'Query: Write skew (why REPEATABLE READ is not always enough)'
+          a: |
+            Two doctors each check "at least one other doctor is on call" and both go off call. Simulated in sequence.
+            ```sql
+            CREATE TABLE on_call (doctor TEXT PRIMARY KEY, on_duty INTEGER);
+            INSERT INTO on_call VALUES ('alice',1),('bob',1);
+            -- both transactions see 2 doctors on duty, so each thinks it is safe
+            SELECT COUNT(*) AS seen_by_both FROM on_call WHERE on_duty = 1;
+            UPDATE on_call SET on_duty = 0 WHERE doctor = 'alice';
+            UPDATE on_call SET on_duty = 0 WHERE doctor = 'bob';
+            SELECT COUNT(*) AS doctors_on_duty FROM on_call WHERE on_duty = 1;
+            ```
+            Output:
+            ```text
+            seen_by_both
+            ------------
+            2
+            (1 row)
+
+            doctors_on_duty
+            ---------------
+            0
+            (1 row)
+            ```
+            Under snapshot isolation (PostgreSQL REPEATABLE READ, MySQL REPEATABLE READ) both commits succeed. PostgreSQL SERIALIZABLE detects it and aborts one; elsewhere lock the rows with `SELECT … FOR UPDATE`.
+        - q: 'Query: Isolation anomalies cheat sheet'
+          a: |
+            A reference table of which anomalies each isolation level allows (standard SQL definitions).
+            ```sql
+            CREATE TABLE isolation (level TEXT, dirty_read TEXT, non_repeatable_read TEXT, phantom TEXT);
+            INSERT INTO isolation VALUES
+            ('READ UNCOMMITTED','possible','possible','possible'),
+            ('READ COMMITTED','no','possible','possible'),
+            ('REPEATABLE READ','no','no','possible'),
+            ('SERIALIZABLE','no','no','no');
+            SELECT * FROM isolation;
+            ```
+            Output:
+            ```text
+            level            | dirty_read | non_repeatable_read | phantom
+            -----------------+------------+---------------------+---------
+            READ UNCOMMITTED | possible   | possible            | possible
+            READ COMMITTED   | no         | possible            | possible
+            REPEATABLE READ  | no         | no                  | possible
+            SERIALIZABLE     | no         | no                  | no
+            (4 rows)
+            ```
+            Real engines differ: PostgreSQL never allows dirty reads (READ UNCOMMITTED behaves as READ COMMITTED) and its REPEATABLE READ also prevents phantoms; MySQL InnoDB REPEATABLE READ prevents most phantoms with next-key locks.
+        - q: 'Query: Deadlock — the lock-ordering fix'
+          a: |
+            Deadlocks happen when two transactions lock rows in opposite order; always update in a consistent order (e.g. by id).
+            ```sql
+            CREATE TABLE accounts (id INTEGER PRIMARY KEY, balance INTEGER);
+            INSERT INTO accounts VALUES (1,500),(2,500);
+            -- transfer 2 -> 1, but touch the lower id first to keep a global lock order
+            BEGIN;
+            UPDATE accounts SET balance = balance + 75 WHERE id = 1;
+            UPDATE accounts SET balance = balance - 75 WHERE id = 2;
+            COMMIT;
+            SELECT * FROM accounts;
+            ```
+            Output:
+            ```text
+            id | balance
+            ---+--------
+            1  | 575
+            2  | 425
+            (2 rows)
+            ```
+            MySQL reports error 1213 and PostgreSQL SQLSTATE 40P01, rolling back one victim. Applications must catch and retry. SQLite locks the whole database, so it raises SQLITE_BUSY instead.
+        - q: 'Query: BEGIN IMMEDIATE to take the write lock early (SQLite)'
+          a: |
+            Avoids upgrade deadlocks when a transaction will write.
+            ```sql
+            CREATE TABLE t (n INTEGER);
+            INSERT INTO t VALUES (1);
+            BEGIN IMMEDIATE;
+            UPDATE t SET n = n + 1;
+            COMMIT;
+            SELECT n FROM t;
+            ```
+            Output:
+            ```text
+            n
+            -
+            2
+            (1 row)
+            ```
+            The MySQL/PostgreSQL equivalent is locking the rows you will change up front with `SELECT … FOR UPDATE`.
+      - type: heading
+        text: More transaction programs
+      - type: qa
+        items:
+        - q: 'Query: Transfer procedure as a reusable script with a final check'
+          a: |
+            Apply a transfer, then verify both sides before committing.
+            ```sql
+            CREATE TABLE accounts (id INTEGER PRIMARY KEY, balance INTEGER);
+            INSERT INTO accounts VALUES (1,1000),(2,0);
+            BEGIN;
+            UPDATE accounts SET balance = balance - 250 WHERE id = 1 AND balance >= 250;
+            UPDATE accounts SET balance = balance + 250 WHERE id = 2 AND changes() = 1;
+            SELECT id, balance FROM accounts ORDER BY id;
+            COMMIT;
+            ```
+            Output:
+            ```text
+            id | balance
+            ---+--------
+            1  | 750
+            2  | 250
+            (2 rows)
+            ```
+            `changes() = 1` makes the credit depend on the debit having happened. In MySQL/PostgreSQL the application checks the affected-row count and rolls back.
+        - q: 'Query: Savepoint per row in a batch import'
+          a: |
+            Keep good rows and skip bad ones without losing the whole batch.
+            ```sql
+            CREATE TABLE products (sku TEXT PRIMARY KEY, price INTEGER CHECK (price > 0));
+            BEGIN;
+            SAVEPOINT r1;
+            INSERT INTO products VALUES ('A', 10);
+            RELEASE r1;
+            SAVEPOINT r2;
+            INSERT INTO products VALUES ('B', -5); -- expect error
+            ROLLBACK TO r2;
+            RELEASE r2;
+            SAVEPOINT r3;
+            INSERT INTO products VALUES ('C', 30);
+            RELEASE r3;
+            COMMIT;
+            SELECT * FROM products ORDER BY sku;
+            ```
+            Output:
+            ```text
+            Error: CHECK constraint failed: price > 0
+
+            sku | price
+            ----+------
+            A   | 10
+            C   | 30
+            (2 rows)
+            ```
+            On PostgreSQL this pattern is required, because one error aborts the whole transaction otherwise.
+        - q: 'Query: Read your own uncommitted writes'
+          a: |
+            Inside a transaction, your SELECTs see your own changes before COMMIT.
+            ```sql
+            CREATE TABLE tasks (id INTEGER, done INTEGER);
+            INSERT INTO tasks VALUES (1,0),(2,0);
+            BEGIN;
+            UPDATE tasks SET done = 1 WHERE id = 1;
+            SELECT SUM(done) AS done_inside_txn FROM tasks;
+            ROLLBACK;
+            SELECT SUM(done) AS done_after_rollback FROM tasks;
+            ```
+            Output:
+            ```text
+            done_inside_txn
+            ---------------
+            1
+            (1 row)
+
+            done_after_rollback
+            -------------------
+            0
+            (1 row)
+            ```
+            Other sessions do not see the change until COMMIT (no dirty reads in PostgreSQL, MySQL READ COMMITTED+, SQLite).
+        - q: 'Query: Multi-table insert must be all-or-nothing'
+          a: |
+            Order and its lines are inserted in one transaction; a failing line undoes the order.
+            ```sql
+            PRAGMA foreign_keys = ON;
+            CREATE TABLE orders (id INTEGER PRIMARY KEY, customer TEXT);
+            CREATE TABLE order_lines (order_id INTEGER REFERENCES orders(id), qty INTEGER CHECK (qty > 0));
+            BEGIN;
+            INSERT INTO orders VALUES (1, 'ann');
+            INSERT INTO order_lines VALUES (1, 2);
+            INSERT INTO order_lines VALUES (1, 0); -- expect error
+            ROLLBACK;
+            SELECT (SELECT COUNT(*) FROM orders) AS orders, (SELECT COUNT(*) FROM order_lines) AS lines;
+            ```
+            Output:
+            ```text
+            Error: CHECK constraint failed: qty > 0
+
+            orders | lines
+            -------+------
+            0      | 0
+            (1 row)
+            ```
+            Tests should check that a failed API call leaves no half-created order.
+        - q: 'Query: Counter table vs COUNT(*) consistency'
+          a: |
+            A denormalised counter must match the real count after a transaction.
+            ```sql
+            CREATE TABLE posts (id INTEGER PRIMARY KEY, comment_count INTEGER DEFAULT 0);
+            CREATE TABLE comments (id INTEGER PRIMARY KEY, post_id INTEGER);
+            INSERT INTO posts (id) VALUES (1);
+            BEGIN;
+            INSERT INTO comments VALUES (1, 1), (2, 1);
+            UPDATE posts SET comment_count = comment_count + 2 WHERE id = 1;
+            COMMIT;
+            SELECT p.id, p.comment_count, (SELECT COUNT(*) FROM comments c WHERE c.post_id = p.id) AS real_count FROM posts p;
+            ```
+            Output:
+            ```text
+            id | comment_count | real_count
+            ---+---------------+-----------
+            1  | 2             | 2
+            (1 row)
+            ```
+            If the two updates were in separate transactions a crash in between would leave the counter wrong.

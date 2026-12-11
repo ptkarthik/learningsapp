@@ -1,0 +1,348 @@
+slug: selenium-page-object-model-deep
+title: Selenium Page Object Model in Depth — BasePage, Fluent Page Transitions, Component Objects and Design Rules
+summary: 'Design page objects that last: a BasePage with wait helpers, private By locators, methods named after user actions
+  that return the next page, loaded checks, component objects for repeated parts, and where assertions belong.'
+baseDifficulty: intermediate
+estMinutes: 40
+technologies:
+- selenium
+- java
+- python
+techVersionNote: Examples not yet run. Written for Selenium 4.54.0, Java 17+, Chrome 158.
+provenance:
+  authorKind: ai
+  model: claude-opus-5-5
+  promptVersion: deep-selenium-1
+prerequisites:
+- slug: selenium-page-object-model
+  strength: recommended
+- slug: selenium-wait-explicit
+  strength: recommended
+- slug: selenium-practice-widgets-site
+  strength: recommended
+objectives:
+  beginner:
+  - Write page objects with private locators and action methods.
+  intermediate:
+  - Use fluent page transitions, loaded checks and component objects.
+references:
+- url: https://www.selenium.dev/documentation/test_practices/encouraged/page_object_models/
+  title: Page object models
+  publisher: Selenium
+  isOfficial: true
+levels:
+  beginner:
+    what_is:
+      blocks:
+      - type: paragraph
+        text: 'The Page Object Model (POM) puts everything a test needs to know about one page — its locators and the actions
+          a user can take there — into one class. Tests then read as a sequence of user actions: `new LoginPage(driver).open().logInAs("tester",
+          "tester-pass").welcomeText()`.'
+    why_exists:
+      blocks:
+      - type: paragraph
+        text: When a locator changes, only the page object changes, not fifty tests. Tests become shorter, describe behaviour
+          instead of clicks, and reuse waits and helpers consistently.
+    simple_explanation:
+      blocks:
+      - type: table
+        headers:
+        - Rule
+        - Why
+        rows:
+        - - Locators are private `By` constants
+          - One place to change; no stale elements kept in fields
+        - - Public methods are user actions
+          - logInAs, addToCart — not clickSubmitButton
+        - - Methods return the page you land on
+          - Fluent chains; the compiler shows the flow
+        - - Constructor or open() checks the page is loaded
+          - Fails at the right step with a clear message
+        - - No assertions inside page objects (except loaded checks)
+          - Tests decide what is expected
+        - - Repeated parts become component objects
+          - Header, table, date picker reused across pages
+        - - Waits live in BasePage helpers
+          - Every action waits the same way
+    practical_implementation:
+      blocks:
+      - type: callout
+        tone: note
+        text: These examples use the practice widgets site (selenium-practice-widgets-site) at `WIDGETS_URL`, default http://localhost:3335,
+          and the same pom.xml as the other Selenium lessons plus the extra dependencies shown.
+      - type: code
+        language: java
+        caption: src/test/java/com/example/pages/BasePage.java
+        code: |
+          package com.example.pages;
+
+          import java.time.Duration;
+          import org.openqa.selenium.By;
+          import org.openqa.selenium.WebDriver;
+          import org.openqa.selenium.WebElement;
+          import org.openqa.selenium.support.ui.ExpectedConditions;
+          import org.openqa.selenium.support.ui.WebDriverWait;
+
+          /** Shared helpers for all page objects. Pages expose user actions, never WebElements. */
+          public abstract class BasePage {
+              protected static final String BASE_URL = System.getenv().getOrDefault("WIDGETS_URL", "http://localhost:3335");
+              protected final WebDriver driver;
+              protected final WebDriverWait wait;
+
+              protected BasePage(WebDriver driver) {
+                  this.driver = driver;
+                  this.wait = new WebDriverWait(driver, Duration.ofSeconds(5));
+              }
+
+              protected WebElement visible(By locator) {
+                  return wait.until(ExpectedConditions.visibilityOfElementLocated(locator));
+              }
+
+              protected void click(By locator) {
+                  wait.until(ExpectedConditions.elementToBeClickable(locator)).click();
+              }
+
+              protected void type(By locator, String text) {
+                  WebElement field = visible(locator);
+                  field.clear();
+                  field.sendKeys(text);
+              }
+          }
+      - type: code
+        language: java
+        caption: src/test/java/com/example/pages/LoginPage.java
+        code: |
+          package com.example.pages;
+
+          import org.openqa.selenium.By;
+          import org.openqa.selenium.WebDriver;
+
+          public class LoginPage extends BasePage {
+              private static final By USERNAME = By.id("username");          // locators: private, By, one place
+              private static final By PASSWORD = By.id("password");
+              private static final By SUBMIT = By.cssSelector("button[type=submit]");
+              private static final By ERROR = By.id("message");
+
+              public LoginPage(WebDriver driver) { super(driver); }
+
+              public LoginPage open() {
+                  driver.get(BASE_URL + "/account");
+                  visible(USERNAME);                                           // "loaded" check
+                  return this;
+              }
+
+              /** Successful login navigates to the account page, so it returns that page object. */
+              public AccountPage logInAs(String user, String password) {
+                  submit(user, password);
+                  return new AccountPage(driver);
+              }
+
+              /** Failed login stays here, so it returns this page. */
+              public LoginPage logInExpectingError(String user, String password) {
+                  submit(user, password);
+                  visible(ERROR);
+                  return this;
+              }
+
+              public String errorMessage() { return visible(ERROR).getText(); }
+
+              private void submit(String user, String password) {
+                  type(USERNAME, user);
+                  type(PASSWORD, password);
+                  click(SUBMIT);
+              }
+          }
+      - type: code
+        language: java
+        caption: src/test/java/com/example/pages/AccountPage.java
+        code: |
+          package com.example.pages;
+
+          import org.openqa.selenium.By;
+          import org.openqa.selenium.WebDriver;
+
+          public class AccountPage extends BasePage {
+              private static final By WELCOME = By.id("welcome");
+              private static final By LOGOUT = By.id("logout");
+
+              public AccountPage(WebDriver driver) {
+                  super(driver);
+                  visible(WELCOME);                                            // fail early if we are not on this page
+              }
+
+              public String welcomeText() { return visible(WELCOME).getText(); }
+
+              public LoginPage logOut() {
+                  click(LOGOUT);
+                  return new LoginPage(driver);
+              }
+          }
+      - type: code
+        language: java
+        caption: src/test/java/com/example/pages/EmployeesTable.java
+        code: |
+          package com.example.pages;
+
+          import java.util.List;
+          import org.openqa.selenium.By;
+          import org.openqa.selenium.WebDriver;
+          import org.openqa.selenium.WebElement;
+
+          /** A component object: a reusable part of a page (here the employees table with paging). */
+          public class EmployeesTable extends BasePage {
+              private static final By ROWS = By.cssSelector("#employees tbody tr");
+              private static final By NEXT = By.id("next");
+              private static final By PAGE_INFO = By.id("page-info");
+
+              public EmployeesTable(WebDriver driver) { super(driver); }
+
+              public List<String> names() {
+                  return driver.findElements(ROWS).stream()
+                      .map(row -> row.findElement(By.cssSelector("td:nth-child(2)")).getText())
+                      .toList();
+              }
+
+              public EmployeesTable nextPage() {
+                  String before = visible(PAGE_INFO).getText();
+                  click(NEXT);
+                  wait.until(d -> !d.findElement(PAGE_INFO).getText().equals(before));
+                  return this;
+              }
+
+              public List<WebElement> rawRows() { return driver.findElements(ROWS); } // only if a test truly needs elements
+          }
+      - type: code
+        language: java
+        caption: src/test/java/com/example/pages/LoginPageTest.java
+        code: |
+          package com.example.pages;
+
+          import static org.junit.jupiter.api.Assertions.assertEquals;
+          import static org.junit.jupiter.api.Assertions.assertTrue;
+
+          import org.junit.jupiter.api.AfterEach;
+          import org.junit.jupiter.api.BeforeEach;
+          import org.junit.jupiter.api.Test;
+          import org.openqa.selenium.WebDriver;
+          import org.openqa.selenium.chrome.ChromeDriver;
+          import org.openqa.selenium.chrome.ChromeOptions;
+
+          class LoginPageTest {
+              WebDriver driver;
+
+              @BeforeEach
+              void start() {
+                  driver = new ChromeDriver(new ChromeOptions().addArguments("--headless=new"));
+              }
+
+              @Test
+              void validUserSeesWelcome() {
+                  AccountPage account = new LoginPage(driver).open().logInAs("tester", "tester-pass");
+                  assertTrue(account.welcomeText().contains("tester"));          // assertions live in the test
+              }
+
+              @Test
+              void wrongPasswordShowsError() {
+                  LoginPage login = new LoginPage(driver).open().logInExpectingError("tester", "wrong");
+                  assertTrue(login.errorMessage().toLowerCase().contains("invalid"));
+              }
+
+              @Test
+              void logOutReturnsToLogin() {
+                  LoginPage login = new LoginPage(driver).open().logInAs("tester", "tester-pass").logOut();
+                  assertEquals(BasePageUrl.ACCOUNT, driver.getCurrentUrl().replaceAll("^https?://[^/]+", ""));
+              }
+
+              @AfterEach
+              void stop() { driver.quit(); }
+
+              static final class BasePageUrl { static final String ACCOUNT = "/account"; }
+          }
+      - type: code
+        language: python
+        caption: tests/test_pom.py
+        code: |
+          from selenium.webdriver.common.by import By
+          from selenium.webdriver.support import expected_conditions as EC
+          from selenium.webdriver.support.ui import WebDriverWait
+
+
+          class LoginPage:
+              USERNAME = (By.ID, "username")
+              PASSWORD = (By.ID, "password")
+              SUBMIT = (By.CSS_SELECTOR, "button[type=submit]")
+
+              def __init__(self, driver, base_url):
+                  self.driver, self.base_url = driver, base_url
+                  self.wait = WebDriverWait(driver, 5)
+
+              def open(self):
+                  self.driver.get(self.base_url + "/account")
+                  return self
+
+              def log_in_as(self, user, password):
+                  self.wait.until(EC.visibility_of_element_located(self.USERNAME)).send_keys(user)
+                  self.driver.find_element(*self.PASSWORD).send_keys(password)
+                  self.driver.find_element(*self.SUBMIT).click()
+                  return AccountPage(self.driver)
+
+
+          class AccountPage:
+              WELCOME = (By.ID, "welcome")
+
+              def __init__(self, driver):
+                  self.driver = driver
+                  WebDriverWait(driver, 5).until(EC.visibility_of_element_located(self.WELCOME))
+
+              def welcome_text(self):
+                  return self.driver.find_element(*self.WELCOME).text
+
+
+          def test_valid_login(driver):
+              account = LoginPage(driver, "http://localhost:3335").open().log_in_as("tester", "tester-pass")
+              assert "tester" in account.welcome_text()
+      - type: callout
+        tone: tip
+        text: 'When a tester uses this: Create a page object as soon as a second test touches the same page. Review page objects
+          like production code: method names in the users'' language, no Thread.sleep, no assertions about business results,
+          and no WebElement in public signatures unless there is no other way.'
+    common_mistakes:
+      blocks:
+      - type: list
+        items:
+        - '**Returning WebElements from page objects** — tests start clicking elements directly and the model leaks.'
+        - '**Assertions inside page methods** — the same method cannot be reused for negative tests.'
+        - '**One huge page object for the whole app** — split by page and component.'
+        - '**Storing WebElements in fields** — stale after re-renders; store By locators.'
+        - '**Static driver inside page objects** — breaks parallel runs; pass the driver in.'
+    exercises_beginner:
+      blocks:
+      - type: exercise
+        prompt: Write a FormsPage with `fillProfile(String username, String email)` and `submit()` returning a SubmittedPage.
+        solution: 'Private By constants for #username, #email and the submit button; `fillProfile` uses `type(...)` and returns
+          `this`; `submit()` clicks and returns `new SubmittedPage(driver)`, whose constructor waits for #submitted.'
+    topic_assessment:
+      blocks:
+      - type: qa
+        items:
+        - q: Why do logInAs and logInExpectingError return different types?
+          a: They lead to different pages. The return type documents the flow, and the compiler stops a test from calling
+            account methods after a failed login.
+  intermediate:
+    internals:
+      blocks:
+      - type: paragraph
+        text: 'POM is a design pattern, not a Selenium feature: Selenium only provides the PageFactory helper (selenium-page-factory).
+          Fluent returns make the page flow part of the type system; loaded checks in constructors are what the Selenium project
+          calls "LoadableComponent" (with load() and isLoaded()).'
+    scenarios:
+      blocks:
+      - type: paragraph
+        text: A redesign renamed 40 ids on the checkout page. With page objects, one file changed and all 120 checkout tests
+          passed again the same day. A sibling project without POM needed two weeks of search-and-replace.
+    exercises_intermediate:
+      blocks:
+      - type: exercise
+        prompt: Turn the header (search box, cart icon, user menu) into a component used by every page.
+        solution: Create `Header extends BasePage` with its own locators and actions, and give BasePage a `public Header header()
+          { return new Header(driver); }` method.

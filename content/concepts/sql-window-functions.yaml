@@ -1,0 +1,236 @@
+slug: sql-window-functions
+title: 'SQL: Window Functions — ROW_NUMBER, RANK, LAG/LEAD, Running Totals'
+summary: 'Compute rankings, previous/next values, running totals and top-N per group without collapsing rows: OVER, PARTITION
+  BY, ORDER BY, frames, ROW_NUMBER vs RANK vs DENSE_RANK, NTILE, FIRST_VALUE.'
+baseDifficulty: intermediate
+estMinutes: 35
+technologies:
+- sql
+techVersionNote: PostgreSQL 18.7 (Docker image postgres:18) with psql. Every query and output shown was run on 2026-12-07
+  against the shop schema.
+provenance:
+  authorKind: ai
+  model: claude-opus-5-5
+  promptVersion: deep-devops-1
+prerequisites:
+- slug: sql-select-and-filtering
+  strength: recommended
+objectives:
+  beginner:
+  - Rank rows and number them per group.
+  - Read previous and next values with LAG and LEAD.
+  intermediate:
+  - Write running totals with frames.
+  - Solve top-N-per-group and gap checks.
+references:
+- url: https://www.postgresql.org/docs/18/tutorial-window.html
+  title: Window functions tutorial
+  publisher: PostgreSQL
+  isOfficial: true
+- url: https://www.postgresql.org/docs/18/functions-window.html
+  title: Window functions
+  publisher: PostgreSQL
+  isOfficial: true
+- url: https://www.postgresql.org/docs/18/sql-expressions.html#SYNTAX-WINDOW-FUNCTIONS
+  title: Window function calls
+  publisher: PostgreSQL
+  isOfficial: true
+levels:
+  beginner:
+    what_is:
+      blocks:
+      - type: paragraph
+        text: A window function computes a value over a set of rows related to the current row (its **window**) while keeping
+          every row. `OVER (PARTITION BY … ORDER BY …)` defines the window.
+    why_exists:
+      blocks:
+      - type: paragraph
+        text: Questions like "latest status per order", "each customer's second order", "difference from the previous run"
+          need per-row results that GROUP BY cannot give.
+      - type: callout
+        tone: tip
+        text: Latest record per entity, detecting gaps or out-of-order events, comparing each test run with the previous one,
+          de-duplicating keeping the newest row.
+        title: When a tester uses this
+    analogy:
+      blocks:
+      - type: paragraph
+        text: Ranking runners within each age group while keeping every runner's own row on the results sheet.
+    simple_explanation:
+      blocks:
+      - type: table
+        headers:
+        - Function
+        - Gives
+        rows:
+        - - '`ROW_NUMBER()`'
+          - 1,2,3… no ties
+        - - '`RANK()`'
+          - Ties share a rank, gaps after (1,1,3)
+        - - '`DENSE_RANK()`'
+          - Ties share, no gaps (1,1,2)
+        - - '`NTILE(n)`'
+          - Bucket number 1..n
+        - - '`LAG(x)` / `LEAD(x)`'
+          - Value from previous / next row
+        - - '`FIRST_VALUE(x)`'
+          - First value in the window
+        - - '`sum(x) OVER (ORDER BY …)`'
+          - Running total
+    practical_implementation:
+      blocks:
+      - type: callout
+        tone: note
+        text: Each worked example starts from a freshly loaded `shop-schema.sql` (from the SELECT and filtering lesson). Run
+          it again before an example if earlier statements changed data.
+      - type: heading
+        text: Worked example 1 — ranking functions
+      - type: code
+        language: sql
+        caption: Query
+        code: |
+          WITH totals AS (
+            SELECT o.id, o.customer_id, o.ordered_on, sum(oi.qty * oi.unit_price) AS total
+            FROM orders o JOIN order_items oi ON oi.order_id = o.id
+            GROUP BY o.id
+          )
+          SELECT id, customer_id, total,
+                 ROW_NUMBER() OVER (ORDER BY total DESC)                         AS row_num,
+                 RANK()       OVER (ORDER BY total DESC)                         AS rnk,
+                 DENSE_RANK() OVER (ORDER BY total DESC)                         AS dense,
+                 ROW_NUMBER() OVER (PARTITION BY customer_id ORDER BY ordered_on) AS nth_order_of_customer,
+                 NTILE(2)     OVER (ORDER BY total DESC)                         AS half
+          FROM totals ORDER BY total DESC, id;
+      - type: code
+        language: text
+        caption: Output
+        code: |2
+           id  | customer_id | total  | row_num | rnk | dense | nth_order_of_customer | half
+          -----+-------------+--------+---------+-----+-------+-----------------------+------
+           105 |           3 | 480.00 |       1 |   1 |     1 |                     2 |    1
+           102 |           1 | 220.00 |       2 |   2 |     2 |                     2 |    1
+           103 |           2 |  80.00 |       3 |   3 |     3 |                     1 |    1
+           101 |           1 |  70.00 |       4 |   4 |     4 |                     1 |    2
+           106 |             |  45.00 |       5 |   5 |     5 |                     1 |    2
+           104 |           3 |  15.00 |       6 |   6 |     6 |                     1 |    2
+          (6 rows)
+      - type: heading
+        text: Worked example 2 — running total, LAG, LEAD, FIRST_VALUE
+      - type: code
+        language: sql
+        caption: Query
+        code: |
+          SELECT id, ordered_on, total,
+                 sum(total) OVER (ORDER BY ordered_on ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) AS running_total,
+                 LAG(total)  OVER (ORDER BY ordered_on) AS prev_total,
+                 LEAD(id)    OVER (ORDER BY ordered_on) AS next_order,
+                 FIRST_VALUE(id) OVER (ORDER BY total DESC) AS biggest_order
+          FROM (SELECT o.id, o.ordered_on, sum(oi.qty * oi.unit_price) AS total
+                FROM orders o JOIN order_items oi ON oi.order_id = o.id GROUP BY o.id) t
+          ORDER BY ordered_on;
+      - type: code
+        language: text
+        caption: Output
+        code: |2
+           id  | ordered_on | total  | running_total | prev_total | next_order | biggest_order
+          -----+------------+--------+---------------+------------+------------+---------------
+           101 | 2026-11-02 |  70.00 |         70.00 |            |        102 |           105
+           102 | 2026-11-15 | 220.00 |        290.00 |      70.00 |        103 |           105
+           103 | 2026-11-20 |  80.00 |        370.00 |     220.00 |        104 |           105
+           104 | 2026-11-21 |  15.00 |        385.00 |      80.00 |        105 |           105
+           105 | 2026-12-01 | 480.00 |        865.00 |      15.00 |        106 |           105
+           106 | 2026-12-02 |  45.00 |        910.00 |     480.00 |            |           105
+          (6 rows)
+      - type: heading
+        text: Worked example 3 — latest row per group
+      - type: code
+        language: sql
+        caption: Query
+        code: |
+          SELECT customer_id, id, ordered_on FROM (
+            SELECT o.*, ROW_NUMBER() OVER (PARTITION BY customer_id ORDER BY ordered_on DESC) AS rn
+            FROM orders o WHERE customer_id IS NOT NULL
+          ) x WHERE rn = 1 ORDER BY customer_id;
+      - type: code
+        language: text
+        caption: Output
+        code: |2
+           customer_id | id  | ordered_on
+          -------------+-----+------------
+                     1 | 102 | 2026-11-15
+                     2 | 103 | 2026-11-20
+                     3 | 105 | 2026-12-01
+          (3 rows)
+    common_mistakes:
+      blocks:
+      - type: list
+        items:
+        - Filtering on a window result in WHERE — compute it in a subquery/CTE first (windows run after WHERE).
+        - Default frame with ORDER BY is RANGE … CURRENT ROW, so ties are summed together in running totals; use `ROWS BETWEEN`
+          when you mean row by row.
+        - ROW_NUMBER for top-N with ties when the requirement says "all tied rows" (use RANK).
+    exercises_beginner:
+      blocks:
+      - type: exercise
+        prompt: Number each customer's orders by date.
+        solution: '`SELECT customer_id, id, ROW_NUMBER() OVER (PARTITION BY customer_id ORDER BY ordered_on) FROM orders;`'
+      - type: exercise
+        prompt: Show each order total and the difference from the previous order by date.
+        solution: '`total - LAG(total) OVER (ORDER BY ordered_on)` over the per-order totals.'
+    interview_questions:
+      blocks:
+      - type: qa
+        items:
+        - q: ROW_NUMBER vs RANK vs DENSE_RANK?
+          a: ROW_NUMBER is unique; RANK gives ties the same number and skips; DENSE_RANK gives ties the same number without
+            gaps.
+        - q: How do you get the latest record per group?
+          a: ROW_NUMBER() OVER (PARTITION BY key ORDER BY time DESC) in a subquery, keep rn = 1.
+    topic_assessment:
+      blocks:
+      - type: qa
+        items:
+        - q: Does a window function reduce the row count?
+          a: No.
+        - q: Which clause restarts numbering per customer?
+          a: '`PARTITION BY customer_id`.'
+  intermediate:
+    internals:
+      blocks:
+      - type: paragraph
+        text: 'Window functions are evaluated after WHERE, GROUP BY and HAVING and before ORDER BY/LIMIT, so they can use
+          aggregates (`sum(sum(x)) OVER ()`). Frames: `ROWS` counts physical rows, `RANGE` uses value ranges, `GROUPS` counts
+          peer groups. A `WINDOW w AS (…)` clause names a window reused by several functions.'
+    practical_implementation:
+      blocks:
+      - type: code
+        language: sql
+        caption: De-duplicate, keeping the newest row (pattern)
+        code: |
+          DELETE FROM payments p USING (
+            SELECT id, ROW_NUMBER() OVER (PARTITION BY order_id, amount ORDER BY id DESC) rn FROM payments
+          ) d
+          WHERE p.id = d.id AND d.rn > 1;
+    scenarios:
+      blocks:
+      - type: qa
+        items:
+        - q: Order status events sometimes arrive out of order.
+          a: '`LAG(status) OVER (PARTITION BY order_id ORDER BY event_time)` and flag transitions that are not allowed, e.g.
+            SHIPPED → PAID.'
+    common_mistakes:
+      blocks:
+      - type: list
+        items:
+        - Window ORDER BY on a non-unique column making ROW_NUMBER nondeterministic between runs — add a tiebreaker.
+    exercises_intermediate:
+      blocks:
+      - type: exercise
+        prompt: Find gaps in an id sequence.
+        solution: '`SELECT id, LAG(id) OVER (ORDER BY id) AS prev FROM orders` and keep rows where `id - prev > 1`.'
+    interview_questions:
+      blocks:
+      - type: qa
+        items:
+        - q: Why can't you use ROW_NUMBER in WHERE?
+          a: Window functions are computed after WHERE; wrap the query and filter outside.

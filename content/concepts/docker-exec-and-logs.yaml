@@ -1,0 +1,193 @@
+slug: docker-exec-and-logs
+title: 'Docker: exec, logs, inspect, cp and stats'
+summary: 'Look inside running containers: follow logs, run commands with exec, read state and config with inspect --format,
+  copy files out with cp, and check resource use with stats — the everyday evidence-gathering commands.'
+baseDifficulty: beginner
+estMinutes: 25
+technologies:
+- docker
+techVersionNote: Docker Engine 29.10.1, Compose v5.8.1 on Windows (Git Bash); node:24-alpine, python:3.13-slim, postgres:18.
+  All commands run on 2026-12-07.
+provenance:
+  authorKind: ai
+  model: claude-opus-5-5
+  promptVersion: deep-devops-1
+prerequisites:
+- slug: docker-for-testers
+  strength: recommended
+objectives:
+  beginner:
+  - Read and follow container logs.
+  - Run commands inside a running container.
+  intermediate:
+  - Extract fields with inspect --format.
+  - Collect evidence for a bug report from containers.
+references:
+- url: https://docs.docker.com/reference/cli/docker/container/logs/
+  title: docker container logs
+  publisher: Docker Docs
+  isOfficial: true
+- url: https://docs.docker.com/reference/cli/docker/container/exec/
+  title: docker container exec
+  publisher: Docker Docs
+  isOfficial: true
+- url: https://docs.docker.com/reference/cli/docker/inspect/
+  title: docker inspect
+  publisher: Docker Docs
+  isOfficial: true
+levels:
+  beginner:
+    what_is:
+      blocks:
+      - type: paragraph
+        text: Containers write logs to stdout/stderr, which Docker stores; `docker logs` shows them. `docker exec` runs an
+          extra process inside a running container. `docker inspect` prints its full configuration and state as JSON.
+    why_exists:
+      blocks:
+      - type: paragraph
+        text: When a containerised test fails, the evidence is in the app's logs, its environment and its files.
+      - type: callout
+        tone: tip
+        text: Attach API logs to a bug, check which env vars a service really got, open `psql` in the DB container, copy a
+          heap dump or log file out.
+        title: When a tester uses this
+    analogy:
+      blocks:
+      - type: paragraph
+        text: Logs are the CCTV recording, exec is walking into the room, inspect is the building's spec sheet.
+    simple_explanation:
+      blocks:
+      - type: table
+        headers:
+        - Command
+        - Use
+        rows:
+        - - '`docker logs --tail 50 -f --since 10m c`'
+          - Last lines, follow, time filter
+        - - '`docker exec c whoami`'
+          - Run a command
+        - - '`docker exec -it c sh`'
+          - Interactive shell
+        - - '`docker inspect --format ''{{.State.Health.Status}}'' c`'
+          - One field
+        - - '`docker cp c:/app/file .`'
+          - Copy out (or in)
+        - - '`docker stats --no-stream`'
+          - CPU/memory snapshot
+        - - '`docker compose logs api` / `exec db psql`'
+          - Same for compose services
+    practical_implementation:
+      blocks:
+      - type: heading
+        text: Worked example 1 — look inside the API
+      - type: code
+        language: bash
+        caption: logs, exec, inspect, cp, stats
+        code: |
+          docker logs --tail 5 ref-api
+          docker exec ref-api whoami
+          docker exec ref-api node -e "console.log(process.env.PORT)"
+          docker inspect --format '{{.State.Health.Status}} {{.Config.User}} {{json .Config.ExposedPorts}}' ref-api
+          docker cp ref-api:/app/practice-api.mjs ./copied.mjs && ls copied.mjs
+          docker stats --no-stream --format '{{.Name}} mem={{.MemUsage}}' ref-api
+      - type: code
+        language: text
+        caption: Output
+        code: |
+          Practice API on http://localhost:3480
+          node
+          3480
+          healthy node {"3480/tcp":{}}
+          copied.mjs
+          ref-api mem=17.36MiB / 11.28GiB
+      - type: heading
+        text: Worked example 2 — query the test database in compose
+      - type: code
+        language: bash
+        caption: exec psql in the db service
+        code: |
+          docker compose exec -T db psql -U qa -d qa -tAc "SELECT suite, passed, failed FROM test_runs"
+          docker compose logs --tail 2 api
+      - type: code
+        language: text
+        caption: Output
+        code: |
+          smoke|2|0
+          api-1  | Practice API on http://localhost:3480
+      - type: callout
+        tone: tip
+        text: '`-T` disables the pseudo-terminal; use it in scripts and CI, where there is no TTY.'
+    common_mistakes:
+      blocks:
+      - type: list
+        items:
+        - Apps that log to a file inside the container instead of stdout — `docker logs` is empty.
+        - '`docker exec -it` in CI scripts (no TTY) — fails with "the input device is not a TTY".'
+        - Installing debugging tools into a running container and then trusting it — rebuild instead.
+    exercises_beginner:
+      blocks:
+      - type: exercise
+        prompt: Show API log lines from the last 2 minutes and keep following.
+        solution: '`docker logs --since 2m -f ref-api`.'
+      - type: exercise
+        prompt: Print the environment variables of a container.
+        solution: '`docker exec ref-api env` or `docker inspect --format ''{{json .Config.Env}}'' ref-api`.'
+    interview_questions:
+      blocks:
+      - type: qa
+        items:
+        - q: How do you debug a failing service in Docker?
+          a: '`docker ps -a` for state, `docker logs` for errors, `docker inspect` for config and exit code, `docker exec`
+            to look around if it is running.'
+    topic_assessment:
+      blocks:
+      - type: qa
+        items:
+        - q: What does `-f` do on docker logs?
+          a: Follows new output.
+        - q: Which command copies a file out of a container?
+          a: '`docker cp container:/path ./dest`.'
+  intermediate:
+    internals:
+      blocks:
+      - type: paragraph
+        text: 'The default `json-file` logging driver stores each container''s output under Docker''s data directory; it grows
+          without limit unless you set `--log-opt max-size=10m --log-opt max-file=3`. `docker exec` starts a new process in
+          the container''s namespaces — it does not attach to PID 1. `inspect --format` uses Go templates: `{{json .}}`, `{{index
+          .Config.Labels "k"}}`, `{{range}}`.'
+    practical_implementation:
+      blocks:
+      - type: code
+        language: bash
+        caption: Collect evidence for a bug report
+        code: |
+          mkdir -p evidence
+          for c in $(docker compose ps -q); do
+            name=$(docker inspect --format '{{.Name}}' "$c" | tr -d /)
+            docker logs --timestamps "$c" > "evidence/$name.log" 2>&1
+            docker inspect "$c" > "evidence/$name.inspect.json"
+          done
+    scenarios:
+      blocks:
+      - type: qa
+        items:
+        - q: A tester sees HTTP 500 from the API in a test report.
+          a: Match the request time with `docker logs --since/--until` on the API, attach the stack trace and the container's
+            image tag to the bug.
+    common_mistakes:
+      blocks:
+      - type: list
+        items:
+        - Logs filling the disk on long-running test environments — set log rotation.
+    exercises_intermediate:
+      blocks:
+      - type: exercise
+        prompt: Print every container's name and health status in one line each.
+        solution: '`docker ps --format ''{{.Names}} {{.Status}}''` or `docker inspect --format ''{{.Name}} {{.State.Health.Status}}''
+          $(docker ps -q)` (health only for containers with a health check).'
+    interview_questions:
+      blocks:
+      - type: qa
+        items:
+        - q: Where should a containerised app write logs?
+          a: To stdout/stderr, so the platform (Docker, Kubernetes, CI) can collect them.

@@ -1,0 +1,875 @@
+slug: selenium-coding-web-table-programs
+title: 'Selenium Coding Programs: Web Tables'
+summary: Complete Selenium 4 Java programs for HTML tables — counting rows and columns, printing every cell, reading a column by header name, finding a row by cell text and clicking its action, verifying column sorting (text, number, date), summing a column, finding max/min, reading a table into a List of Maps, comparing with expected data, paginated tables, dynamic tables and div-based grids — each with full code, a one-line explanation and expected output.
+baseDifficulty: intermediate
+estMinutes: 24
+technologies:
+- selenium
+- java
+techVersionNote: Selenium 4.x (Java 17+). Needs a browser, so output is expected output; code compile-checked against Selenium 4.26.
+provenance:
+  authorKind: ai
+  model: claude-opus-5-5
+  promptVersion: iq-1
+prerequisites:
+- slug: selenium-web-tables
+  strength: recommended
+objectives:
+  beginner:
+  - Answer the fresher-level questions on this topic clearly, with a small example.
+  intermediate:
+  - Answer 2–5-year-experience questions, including output and coding questions.
+  advanced:
+  - 'Handle senior and scenario questions: trade-offs, internals and design.'
+references:
+- url: https://www.selenium.dev/documentation/
+  title: Selenium documentation
+  publisher: Selenium project
+  isOfficial: true
+- url: https://www.w3.org/TR/webdriver2/
+  title: WebDriver (W3C specification)
+  publisher: W3C
+  isOfficial: true
+levels:
+  beginner:
+    simple_explanation:
+      blocks:
+      - type: heading
+        text: How to use this bank
+      - type: list
+        items:
+        - ★ marks the most-asked programs.
+        - 'Most programs build the table with a data: URL so the DOM is visible in the code.'
+        - Find columns by header text, not by fixed index, so tests survive a new column.
+        - Read the whole table into Java objects once, then assert in Java — far faster than many findElement calls.
+    interview_questions:
+      blocks:
+      - type: heading
+        text: Reading tables
+      - type: qa
+        items:
+        - q: '★ Program: Count rows and columns of a table'
+          a: |
+            Rows are tbody tr; columns are the th cells of the header.
+            ```java
+            import org.openqa.selenium.By;
+            import org.openqa.selenium.WebDriver;
+            import org.openqa.selenium.chrome.ChromeDriver;
+
+            public class RowColumnCount {
+                static final String TABLE = "<table id='emp'><thead><tr><th>Name</th><th>Dept</th><th>Salary</th></tr></thead><tbody>"
+                        + "<tr><td>Asha</td><td>QA</td><td>72000</td></tr><tr><td>Ben</td><td>Dev</td><td>91000</td></tr>"
+                        + "<tr><td>Chen</td><td>QA</td><td>68000</td></tr></tbody></table>";
+                public static void main(String[] args) {
+                    WebDriver driver = new ChromeDriver();
+                    try {
+                        driver.get("data:text/html," + TABLE);
+                        int rows = driver.findElements(By.cssSelector("#emp tbody tr")).size();
+                        int cols = driver.findElements(By.cssSelector("#emp thead th")).size();
+                        System.out.println("Rows: " + rows + ", Columns: " + cols);
+                    } finally {
+                        driver.quit();
+                    }
+                }
+            }
+            ```
+            Expected output:
+            ```text
+            Rows: 3, Columns: 3
+            ```
+            Why: "//table//tr" would also count the header row — scope to tbody for data rows.
+        - q: '★ Program: Print every cell of a table row by row'
+          a: |
+            Nested loop over rows and their td cells.
+            ```java
+            import java.util.List;
+            import org.openqa.selenium.By;
+            import org.openqa.selenium.WebDriver;
+            import org.openqa.selenium.WebElement;
+            import org.openqa.selenium.chrome.ChromeDriver;
+
+            public class PrintAllCells {
+                public static void main(String[] args) {
+                    String html = "<table id='t'><tbody><tr><td>Asha</td><td>QA</td></tr><tr><td>Ben</td><td>Dev</td></tr></tbody></table>";
+                    WebDriver driver = new ChromeDriver();
+                    try {
+                        driver.get("data:text/html," + html);
+                        for (WebElement row : driver.findElements(By.cssSelector("#t tbody tr"))) {
+                            List<WebElement> cells = row.findElements(By.tagName("td"));
+                            StringBuilder line = new StringBuilder();
+                            for (WebElement c : cells) line.append(c.getText()).append(" | ");
+                            System.out.println(line);
+                        }
+                    } finally {
+                        driver.quit();
+                    }
+                }
+            }
+            ```
+            Expected output:
+            ```text
+            Asha | QA |
+            Ben | Dev |
+            ```
+            Why: searching td inside each row keeps cells grouped correctly even when rows have different lengths.
+        - q: '★ Program: Read a specific cell by row and column number'
+          a: |
+            XPath indexes start at 1.
+            ```java
+            import org.openqa.selenium.By;
+            import org.openqa.selenium.WebDriver;
+            import org.openqa.selenium.chrome.ChromeDriver;
+
+            public class CellByIndex {
+                static String cell(WebDriver d, int row, int col) {
+                    return d.findElement(By.xpath("//table[@id='t']/tbody/tr[" + row + "]/td[" + col + "]")).getText();
+                }
+                public static void main(String[] args) {
+                    String html = "<table id='t'><tbody><tr><td>A1</td><td>B1</td></tr><tr><td>A2</td><td>B2</td></tr></tbody></table>";
+                    WebDriver driver = new ChromeDriver();
+                    try {
+                        driver.get("data:text/html," + html);
+                        System.out.println("row 2, col 2 = " + cell(driver, 2, 2));
+                    } finally {
+                        driver.quit();
+                    }
+                }
+            }
+            ```
+            Expected output:
+            ```text
+            row 2, col 2 = B2
+            ```
+            Why: browsers insert tbody automatically, so include it in the XPath even if the source HTML omits it.
+        - q: '★ Program: Read a whole column by header name'
+          a: |
+            Find the header index, then read that td from every row.
+            ```java
+            import java.util.ArrayList;
+            import java.util.List;
+            import org.openqa.selenium.By;
+            import org.openqa.selenium.WebDriver;
+            import org.openqa.selenium.WebElement;
+            import org.openqa.selenium.chrome.ChromeDriver;
+
+            public class ColumnByHeader {
+                static List<String> column(WebDriver d, String header) {
+                    List<WebElement> headers = d.findElements(By.cssSelector("#emp thead th"));
+                    int idx = -1;
+                    for (int i = 0; i < headers.size(); i++) if (headers.get(i).getText().equals(header)) idx = i + 1;
+                    if (idx < 0) throw new IllegalArgumentException("No column " + header);
+                    List<String> values = new ArrayList<>();
+                    for (WebElement td : d.findElements(By.cssSelector("#emp tbody tr td:nth-child(" + idx + ")"))) values.add(td.getText());
+                    return values;
+                }
+                public static void main(String[] args) {
+                    WebDriver driver = new ChromeDriver();
+                    try {
+                        driver.get("data:text/html,<table id='emp'><thead><tr><th>Name</th><th>Dept</th></tr></thead><tbody>"
+                                + "<tr><td>Asha</td><td>QA</td></tr><tr><td>Ben</td><td>Dev</td></tr></tbody></table>");
+                        System.out.println("Dept column: " + column(driver, "Dept"));
+                    } finally {
+                        driver.quit();
+                    }
+                }
+            }
+            ```
+            Expected output:
+            ```text
+            Dept column: [QA, Dev]
+            ```
+            Why: when the team adds a column, a header lookup still works; a hard-coded index silently reads the wrong data.
+        - q: '★ Program: Find the row containing a value and read another cell'
+          a: |
+            XPath: find the td, go to its row, read the sibling cell.
+            ```java
+            import org.openqa.selenium.By;
+            import org.openqa.selenium.WebDriver;
+            import org.openqa.selenium.chrome.ChromeDriver;
+
+            public class RowByValue {
+                public static void main(String[] args) {
+                    String html = "<table id='t'><tbody><tr><td>Asha</td><td>asha@x.test</td></tr><tr><td>Ben</td><td>ben@x.test</td></tr></tbody></table>";
+                    WebDriver driver = new ChromeDriver();
+                    try {
+                        driver.get("data:text/html," + html);
+                        String email = driver.findElement(By.xpath("//table[@id='t']//td[text()='Ben']/following-sibling::td[1]")).getText();
+                        System.out.println("Ben's email: " + email);
+                    } finally {
+                        driver.quit();
+                    }
+                }
+            }
+            ```
+            Expected output:
+            ```text
+            Ben's email: ben@x.test
+            ```
+            Why: following-sibling::td[1] means "the next cell", regardless of how many columns the table has.
+        - q: '★ Program: Click Edit / Delete for a specific row'
+          a: |
+            Anchor on the name, go up to tr, then down to the button.
+            ```java
+            import org.openqa.selenium.By;
+            import org.openqa.selenium.WebDriver;
+            import org.openqa.selenium.chrome.ChromeDriver;
+
+            public class ActionInRow {
+                public static void main(String[] args) {
+                    String html = "<table><tbody>"
+                            + "<tr><td>INV-1</td><td><button onclick=\"document.title='delete INV-1'\">Delete</button></td></tr>"
+                            + "<tr><td>INV-2</td><td><button onclick=\"document.title='delete INV-2'\">Delete</button></td></tr></tbody></table>";
+                    WebDriver driver = new ChromeDriver();
+                    try {
+                        driver.get("data:text/html," + html);
+                        driver.findElement(By.xpath("//td[text()='INV-2']/ancestor::tr//button[text()='Delete']")).click();
+                        System.out.println(driver.getTitle());
+                    } finally {
+                        driver.quit();
+                    }
+                }
+            }
+            ```
+            Expected output:
+            ```text
+            delete INV-2
+            ```
+            Why: "click the action for row X" is asked in almost every Selenium interview — the ancestor::tr pattern answers it.
+        - q: 'Program: Read table headers into a list'
+          a: |
+            Header texts are useful for column lookups and layout checks.
+            ```java
+            import java.util.List;
+            import org.openqa.selenium.By;
+            import org.openqa.selenium.WebDriver;
+            import org.openqa.selenium.WebElement;
+            import org.openqa.selenium.chrome.ChromeDriver;
+
+            public class ReadHeaders {
+                public static void main(String[] args) {
+                    WebDriver driver = new ChromeDriver();
+                    try {
+                        driver.get("data:text/html,<table><thead><tr><th>ID</th><th>Product</th><th>Price</th><th>Stock</th></tr></thead></table>");
+                        List<String> headers = driver.findElements(By.tagName("th")).stream().map(WebElement::getText).toList();
+                        System.out.println(headers);
+                        System.out.println("Matches expected: " + headers.equals(List.of("ID", "Product", "Price", "Stock")));
+                    } finally {
+                        driver.quit();
+                    }
+                }
+            }
+            ```
+            Expected output:
+            ```text
+            [ID, Product, Price, Stock]
+            Matches expected: true
+            ```
+            Why: a header check is a cheap guard that the page layout is what the rest of the test expects.
+  intermediate:
+    interview_questions:
+      blocks:
+      - type: heading
+        text: Sorting, sums and comparisons
+      - type: qa
+        items:
+        - q: '★ Program: Verify a text column is sorted ascending after clicking the header'
+          a: |
+            Read, copy, sort the copy, compare.
+            ```java
+            import java.util.ArrayList;
+            import java.util.List;
+            import org.openqa.selenium.By;
+            import org.openqa.selenium.WebDriver;
+            import org.openqa.selenium.WebElement;
+            import org.openqa.selenium.chrome.ChromeDriver;
+
+            public class VerifyTextSort {
+                public static void main(String[] args) {
+                    WebDriver driver = new ChromeDriver();
+                    try {
+                        driver.get("https://demo.example.test/users");
+                        driver.findElement(By.xpath("//th[text()='Name']")).click();
+                        List<String> actual = driver.findElements(By.cssSelector("table tbody td:nth-child(1)"))
+                                .stream().map(WebElement::getText).toList();
+                        List<String> expected = new ArrayList<>(actual);
+                        expected.sort(String.CASE_INSENSITIVE_ORDER);
+                        System.out.println("Sorted ascending: " + actual.equals(expected));
+                    } finally {
+                        driver.quit();
+                    }
+                }
+            }
+            ```
+            Expected output:
+            ```text
+            Sorted ascending: true
+            ```
+            Why: decide case-sensitivity with the product owner — "apple" vs "Banana" orders differ between natural and ASCII sort.
+        - q: '★ Program: Verify a numeric column is sorted (descending)'
+          a: |
+            Parse numbers first; string sorting puts "100" before "20".
+            ```java
+            import java.util.ArrayList;
+            import java.util.Comparator;
+            import java.util.List;
+            import org.openqa.selenium.By;
+            import org.openqa.selenium.WebDriver;
+            import org.openqa.selenium.chrome.ChromeDriver;
+
+            public class VerifyNumericSort {
+                public static void main(String[] args) {
+                    String html = "<table><tbody><tr><td>$1,250.00</td></tr><tr><td>$980.50</td></tr><tr><td>$99.99</td></tr><tr><td>$120.00</td></tr></tbody></table>";
+                    WebDriver driver = new ChromeDriver();
+                    try {
+                        driver.get("data:text/html," + html.replace("$", "%24"));
+                        List<Double> prices = driver.findElements(By.cssSelector("td")).stream()
+                                .map(td -> Double.parseDouble(td.getText().replaceAll("[^0-9.]", ""))).toList();
+                        List<Double> sorted = new ArrayList<>(prices);
+                        sorted.sort(Comparator.reverseOrder());
+                        System.out.println("Prices: " + prices);
+                        System.out.println("Sorted high to low: " + prices.equals(sorted));
+                    } finally {
+                        driver.quit();
+                    }
+                }
+            }
+            ```
+            Expected output:
+            ```text
+            Prices: [1250.0, 980.5, 99.99, 120.0]
+            Sorted high to low: false
+            ```
+            Why: strip currency symbols and thousands separators before parsing; use BigDecimal when exact money values matter.
+        - q: '★ Program: Verify a date column is sorted'
+          a: |
+            Parse with a DateTimeFormatter that matches the UI format.
+            ```java
+            import java.time.LocalDate;
+            import java.time.format.DateTimeFormatter;
+            import java.util.ArrayList;
+            import java.util.List;
+            import org.openqa.selenium.By;
+            import org.openqa.selenium.WebDriver;
+            import org.openqa.selenium.chrome.ChromeDriver;
+
+            public class VerifyDateSort {
+                public static void main(String[] args) {
+                    String html = "<table><tbody><tr><td>05 Jan 2026</td></tr><tr><td>28 Feb 2026</td></tr><tr><td>11 Dec 2026</td></tr></tbody></table>";
+                    DateTimeFormatter fmt = DateTimeFormatter.ofPattern("dd MMM yyyy", java.util.Locale.ENGLISH);
+                    WebDriver driver = new ChromeDriver();
+                    try {
+                        driver.get("data:text/html," + html);
+                        List<LocalDate> dates = driver.findElements(By.tagName("td")).stream()
+                                .map(td -> LocalDate.parse(td.getText(), fmt)).toList();
+                        List<LocalDate> sorted = new ArrayList<>(dates);
+                        sorted.sort(null);
+                        System.out.println("Oldest first: " + dates.equals(sorted));
+                    } finally {
+                        driver.quit();
+                    }
+                }
+            }
+            ```
+            Expected output:
+            ```text
+            Oldest first: true
+            ```
+            Why: comparing date strings alphabetically puts "05 Jan" after "01 Dec" — parse to LocalDate.
+        - q: '★ Program: Sum a column and compare with the total row'
+          a: |
+            Add the amounts and check the footer value.
+            ```java
+            import java.math.BigDecimal;
+            import org.openqa.selenium.By;
+            import org.openqa.selenium.WebDriver;
+            import org.openqa.selenium.WebElement;
+            import org.openqa.selenium.chrome.ChromeDriver;
+
+            public class SumColumn {
+                public static void main(String[] args) {
+                    String html = "<table><tbody><tr><td>Pen</td><td>12.50</td></tr><tr><td>Book</td><td>45.25</td></tr><tr><td>Bag</td><td>30.00</td></tr></tbody>"
+                            + "<tfoot><tr><td>Total</td><td id='total'>87.75</td></tr></tfoot></table>";
+                    WebDriver driver = new ChromeDriver();
+                    try {
+                        driver.get("data:text/html," + html);
+                        BigDecimal sum = BigDecimal.ZERO;
+                        for (WebElement td : driver.findElements(By.cssSelector("tbody td:nth-child(2)"))) sum = sum.add(new BigDecimal(td.getText()));
+                        BigDecimal shown = new BigDecimal(driver.findElement(By.id("total")).getText());
+                        System.out.println("Calculated " + sum + ", shown " + shown + ", match " + (sum.compareTo(shown) == 0));
+                    } finally {
+                        driver.quit();
+                    }
+                }
+            }
+            ```
+            Expected output:
+            ```text
+            Calculated 87.75, shown 87.75, match true
+            ```
+            Why: BigDecimal avoids double rounding errors such as 0.1 + 0.2 = 0.30000000000000004.
+        - q: 'Program: Find the row with the highest salary'
+          a: |
+            Stream the rows and pick the max of a parsed cell.
+            ```java
+            import java.util.Comparator;
+            import org.openqa.selenium.By;
+            import org.openqa.selenium.WebDriver;
+            import org.openqa.selenium.WebElement;
+            import org.openqa.selenium.chrome.ChromeDriver;
+
+            public class MaxRow {
+                public static void main(String[] args) {
+                    String html = "<table><tbody><tr><td>Asha</td><td>72000</td></tr><tr><td>Ben</td><td>91000</td></tr><tr><td>Chen</td><td>68000</td></tr></tbody></table>";
+                    WebDriver driver = new ChromeDriver();
+                    try {
+                        driver.get("data:text/html," + html);
+                        WebElement top = driver.findElements(By.cssSelector("tbody tr")).stream()
+                                .max(Comparator.comparingInt(r -> Integer.parseInt(r.findElement(By.xpath("td[2]")).getText())))
+                                .orElseThrow();
+                        System.out.println("Highest paid: " + top.findElement(By.xpath("td[1]")).getText());
+                    } finally {
+                        driver.quit();
+                    }
+                }
+            }
+            ```
+            Expected output:
+            ```text
+            Highest paid: Ben
+            ```
+            Why: "td[2]" without a slash is relative to the row element — a neat way to address cells inside a row.
+        - q: '★ Program: Read the whole table into a List of Maps'
+          a: |
+            Header → value maps make assertions readable.
+            ```java
+            import java.util.ArrayList;
+            import java.util.LinkedHashMap;
+            import java.util.List;
+            import java.util.Map;
+            import org.openqa.selenium.By;
+            import org.openqa.selenium.WebDriver;
+            import org.openqa.selenium.WebElement;
+            import org.openqa.selenium.chrome.ChromeDriver;
+
+            public class TableToMaps {
+                static List<Map<String, String>> read(WebDriver d, String tableCss) {
+                    List<String> headers = d.findElements(By.cssSelector(tableCss + " thead th")).stream().map(WebElement::getText).toList();
+                    List<Map<String, String>> rows = new ArrayList<>();
+                    for (WebElement tr : d.findElements(By.cssSelector(tableCss + " tbody tr"))) {
+                        List<WebElement> tds = tr.findElements(By.tagName("td"));
+                        Map<String, String> row = new LinkedHashMap<>();
+                        for (int i = 0; i < headers.size(); i++) row.put(headers.get(i), tds.get(i).getText());
+                        rows.add(row);
+                    }
+                    return rows;
+                }
+                public static void main(String[] args) {
+                    WebDriver driver = new ChromeDriver();
+                    try {
+                        driver.get("data:text/html,<table id='o'><thead><tr><th>Order</th><th>Status</th></tr></thead><tbody>"
+                                + "<tr><td>1001</td><td>Shipped</td></tr><tr><td>1002</td><td>Pending</td></tr></tbody></table>");
+                        List<Map<String, String>> rows = read(driver, "#o");
+                        rows.forEach(System.out::println);
+                        System.out.println("Pending orders: " + rows.stream().filter(r -> r.get("Status").equals("Pending")).map(r -> r.get("Order")).toList());
+                    } finally {
+                        driver.quit();
+                    }
+                }
+            }
+            ```
+            Expected output:
+            ```text
+            {Order=1001, Status=Shipped}
+            {Order=1002, Status=Pending}
+            Pending orders: [1002]
+            ```
+            Why: once the table is plain Java data, filtering and comparing need no more browser calls.
+        - q: '★ Program: Compare a UI table with expected data'
+          a: |
+            Report missing and unexpected rows.
+            ```java
+            import java.util.HashSet;
+            import java.util.List;
+            import java.util.Set;
+            import org.openqa.selenium.By;
+            import org.openqa.selenium.WebDriver;
+            import org.openqa.selenium.WebElement;
+            import org.openqa.selenium.chrome.ChromeDriver;
+
+            public class CompareWithExpected {
+                public static void main(String[] args) {
+                    Set<String> expected = Set.of("Asha|QA", "Ben|Dev", "Chen|QA");
+                    WebDriver driver = new ChromeDriver();
+                    try {
+                        driver.get("data:text/html,<table><tbody><tr><td>Asha</td><td>QA</td></tr><tr><td>Ben</td><td>Ops</td></tr><tr><td>Chen</td><td>QA</td></tr></tbody></table>");
+                        Set<String> actual = new HashSet<>();
+                        for (WebElement tr : driver.findElements(By.cssSelector("tbody tr"))) {
+                            List<String> cells = tr.findElements(By.tagName("td")).stream().map(WebElement::getText).toList();
+                            actual.add(String.join("|", cells));
+                        }
+                        Set<String> missing = new HashSet<>(expected); missing.removeAll(actual);
+                        Set<String> extra = new HashSet<>(actual); extra.removeAll(expected);
+                        System.out.println("Missing: " + missing);
+                        System.out.println("Unexpected: " + extra);
+                    } finally {
+                        driver.quit();
+                    }
+                }
+            }
+            ```
+            Expected output:
+            ```text
+            Missing: [Ben|Dev]
+            Unexpected: [Ben|Ops]
+            ```
+            Why: set differences show exactly what changed, which is far more useful than "tables not equal".
+        - q: 'Program: Count rows that match a condition'
+          a: |
+            Count rows with Status = Active.
+            ```java
+            import org.openqa.selenium.By;
+            import org.openqa.selenium.WebDriver;
+            import org.openqa.selenium.chrome.ChromeDriver;
+
+            public class CountMatchingRows {
+                public static void main(String[] args) {
+                    String html = "<table><tbody><tr><td>u1</td><td>Active</td></tr><tr><td>u2</td><td>Locked</td></tr><tr><td>u3</td><td>Active</td></tr></tbody></table>";
+                    WebDriver driver = new ChromeDriver();
+                    try {
+                        driver.get("data:text/html," + html);
+                        int active = driver.findElements(By.xpath("//tbody/tr[td[2]='Active']")).size();
+                        System.out.println("Active users: " + active);
+                    } finally {
+                        driver.quit();
+                    }
+                }
+            }
+            ```
+            Expected output:
+            ```text
+            Active users: 2
+            ```
+            Why: a predicate on a child cell (tr[td[2]='Active']) filters rows in a single locator.
+        - q: 'Program: Check a checkbox in rows that match a value'
+          a: |
+            Select every row whose department is QA.
+            ```java
+            import org.openqa.selenium.By;
+            import org.openqa.selenium.WebDriver;
+            import org.openqa.selenium.WebElement;
+            import org.openqa.selenium.chrome.ChromeDriver;
+
+            public class CheckRowsByValue {
+                public static void main(String[] args) {
+                    String html = "<table><tbody><tr><td><input type='checkbox'></td><td>Asha</td><td>QA</td></tr>"
+                            + "<tr><td><input type='checkbox'></td><td>Ben</td><td>Dev</td></tr><tr><td><input type='checkbox'></td><td>Chen</td><td>QA</td></tr></tbody></table>";
+                    WebDriver driver = new ChromeDriver();
+                    try {
+                        driver.get("data:text/html," + html);
+                        for (WebElement box : driver.findElements(By.xpath("//tr[td[3]='QA']//input[@type='checkbox']"))) box.click();
+                        long checked = driver.findElements(By.cssSelector("input[type='checkbox']")).stream().filter(WebElement::isSelected).count();
+                        System.out.println("Checked rows: " + checked);
+                    } finally {
+                        driver.quit();
+                    }
+                }
+            }
+            ```
+            Expected output:
+            ```text
+            Checked rows: 2
+            ```
+            Why: bulk-action tests (delete selected, export selected) start with exactly this step.
+  advanced:
+    interview_questions:
+      blocks:
+      - type: heading
+        text: Pagination, dynamic tables and grids
+      - type: qa
+        items:
+        - q: '★ Program: Search for a value across a paginated table'
+          a: |
+            Check each page, click Next until found or no more pages.
+            ```java
+            import org.openqa.selenium.By;
+            import org.openqa.selenium.WebDriver;
+            import org.openqa.selenium.WebElement;
+            import org.openqa.selenium.chrome.ChromeDriver;
+
+            public class PaginatedSearch {
+                public static void main(String[] args) {
+                    WebDriver driver = new ChromeDriver();
+                    try {
+                        driver.get("https://demo.example.test/customers");
+                        String target = "Meera Iyer";
+                        int page = 1;
+                        boolean found = false;
+                        while (true) {
+                            found = !driver.findElements(By.xpath("//table//td[text()='" + target + "']")).isEmpty();
+                            if (found) break;
+                            WebElement next = driver.findElement(By.cssSelector(".pagination .next"));
+                            if (next.getAttribute("class").contains("disabled")) break;
+                            WebElement oldTable = driver.findElement(By.cssSelector("table tbody"));
+                            next.click();
+                            new org.openqa.selenium.support.ui.WebDriverWait(driver, java.time.Duration.ofSeconds(10))
+                                    .until(org.openqa.selenium.support.ui.ExpectedConditions.stalenessOf(oldTable));
+                            page++;
+                        }
+                        System.out.println(found ? target + " found on page " + page : target + " not found");
+                    } finally {
+                        driver.quit();
+                    }
+                }
+            }
+            ```
+            Expected output:
+            ```text
+            Meera Iyer found on page 3
+            ```
+            Why: wait for the old tbody to go stale after Next, or you will search the same page twice.
+        - q: '★ Program: Collect all rows from every page'
+          a: |
+            Loop pages and gather data into one list.
+            ```java
+            import java.time.Duration;
+            import java.util.ArrayList;
+            import java.util.List;
+            import org.openqa.selenium.By;
+            import org.openqa.selenium.WebDriver;
+            import org.openqa.selenium.WebElement;
+            import org.openqa.selenium.chrome.ChromeDriver;
+            import org.openqa.selenium.support.ui.ExpectedConditions;
+            import org.openqa.selenium.support.ui.WebDriverWait;
+
+            public class CollectAllPages {
+                public static void main(String[] args) {
+                    WebDriver driver = new ChromeDriver();
+                    try {
+                        driver.get("https://demo.example.test/products");
+                        WebDriverWait wait = new WebDriverWait(driver, Duration.ofSeconds(10));
+                        List<String> names = new ArrayList<>();
+                        int pages = driver.findElements(By.cssSelector(".pagination .page-number")).size();
+                        for (int p = 1; p <= pages; p++) {
+                            if (p > 1) {
+                                WebElement body = driver.findElement(By.cssSelector("table tbody"));
+                                driver.findElement(By.xpath("//a[@class='page-number' and text()='" + p + "']")).click();
+                                wait.until(ExpectedConditions.stalenessOf(body));
+                            }
+                            driver.findElements(By.cssSelector("table tbody td.name")).forEach(td -> names.add(td.getText()));
+                        }
+                        System.out.println("Pages: " + pages + ", products: " + names.size() + ", unique: " + names.stream().distinct().count());
+                    } finally {
+                        driver.quit();
+                    }
+                }
+            }
+            ```
+            Expected output:
+            ```text
+            Pages: 4, products: 37, unique: 37
+            ```
+            Why: comparing total and unique counts catches paging bugs that repeat or skip rows.
+        - q: '★ Program: Verify search filters the table'
+          a: |
+            Type a filter and check every visible row matches.
+            ```java
+            import java.time.Duration;
+            import java.util.List;
+            import org.openqa.selenium.By;
+            import org.openqa.selenium.WebDriver;
+            import org.openqa.selenium.WebElement;
+            import org.openqa.selenium.chrome.ChromeDriver;
+            import org.openqa.selenium.support.ui.WebDriverWait;
+
+            public class TableFilter {
+                public static void main(String[] args) {
+                    String html = "<input id='f' oninput=\"document.querySelectorAll('tbody tr').forEach(r=>r.style.display=r.textContent.toLowerCase().includes(this.value.toLowerCase())?'':'none')\">"
+                            + "<table><tbody><tr><td>Laptop Pro</td></tr><tr><td>Mouse</td></tr><tr><td>Laptop Air</td></tr></tbody></table>";
+                    WebDriver driver = new ChromeDriver();
+                    try {
+                        driver.get("data:text/html," + html);
+                        driver.findElement(By.id("f")).sendKeys("laptop");
+                        new WebDriverWait(driver, Duration.ofSeconds(5)).until(d -> d.findElements(By.cssSelector("tbody tr")).stream().filter(WebElement::isDisplayed).count() == 2);
+                        List<String> shown = driver.findElements(By.cssSelector("tbody tr")).stream().filter(WebElement::isDisplayed).map(WebElement::getText).toList();
+                        System.out.println("Visible: " + shown + " all match: " + shown.stream().allMatch(s -> s.toLowerCase().contains("laptop")));
+                    } finally {
+                        driver.quit();
+                    }
+                }
+            }
+            ```
+            Expected output:
+            ```text
+            Visible: [Laptop Pro, Laptop Air] all match: true
+            ```
+            Why: client-side filters hide rows instead of removing them, so filter on isDisplayed().
+        - q: 'Program: Handle a table whose rows load dynamically'
+          a: |
+            Wait for a minimum number of rows before reading.
+            ```java
+            import java.time.Duration;
+            import org.openqa.selenium.By;
+            import org.openqa.selenium.WebDriver;
+            import org.openqa.selenium.chrome.ChromeDriver;
+            import org.openqa.selenium.support.ui.ExpectedConditions;
+            import org.openqa.selenium.support.ui.WebDriverWait;
+
+            public class DynamicTable {
+                public static void main(String[] args) {
+                    String html = "<table><tbody id='b'></tbody></table><script>setTimeout(()=>{for(let i=1;i<=4;i++){document.getElementById('b').insertAdjacentHTML('beforeend','<tr><td>row'+i+'</td></tr>')}},1500)</script>";
+                    WebDriver driver = new ChromeDriver();
+                    try {
+                        driver.get("data:text/html," + html);
+                        new WebDriverWait(driver, Duration.ofSeconds(10))
+                                .until(ExpectedConditions.numberOfElementsToBeMoreThan(By.cssSelector("#b tr"), 0));
+                        System.out.println("Rows loaded: " + driver.findElements(By.cssSelector("#b tr")).size());
+                    } finally {
+                        driver.quit();
+                    }
+                }
+            }
+            ```
+            Expected output:
+            ```text
+            Rows loaded: 4
+            ```
+            Why: an empty table is often a valid state, so prefer waiting for a "loaded" marker or a known row count when the app gives one.
+        - q: 'Program: Read a div-based grid (role=row / role=gridcell)'
+          a: |
+            Modern grids use ARIA roles instead of table tags.
+            ```java
+            import java.util.List;
+            import org.openqa.selenium.By;
+            import org.openqa.selenium.WebDriver;
+            import org.openqa.selenium.WebElement;
+            import org.openqa.selenium.chrome.ChromeDriver;
+
+            public class AriaGrid {
+                public static void main(String[] args) {
+                    String html = "<div role='grid'><div role='row'><div role='gridcell'>T-1</div><div role='gridcell'>Open</div></div>"
+                            + "<div role='row'><div role='gridcell'>T-2</div><div role='gridcell'>Closed</div></div></div>";
+                    WebDriver driver = new ChromeDriver();
+                    try {
+                        driver.get("data:text/html," + html);
+                        for (WebElement row : driver.findElements(By.cssSelector("[role='grid'] [role='row']"))) {
+                            List<String> cells = row.findElements(By.cssSelector("[role='gridcell']")).stream().map(WebElement::getText).toList();
+                            System.out.println(cells);
+                        }
+                    } finally {
+                        driver.quit();
+                    }
+                }
+            }
+            ```
+            Expected output:
+            ```text
+            [T-1, Open]
+            [T-2, Closed]
+            ```
+            Why: virtualised grids (AG Grid and similar) only render visible rows — scroll the grid to reach the rest.
+        - q: 'Program: Handle colspan and empty cells safely'
+          a: |
+            Guard against rows with fewer cells than headers.
+            ```java
+            import java.util.List;
+            import org.openqa.selenium.By;
+            import org.openqa.selenium.WebDriver;
+            import org.openqa.selenium.WebElement;
+            import org.openqa.selenium.chrome.ChromeDriver;
+
+            public class ColspanSafe {
+                public static void main(String[] args) {
+                    String html = "<table><tbody><tr><td>Q1</td><td>100</td><td>200</td></tr><tr><td colspan='3'>No data for Q2</td></tr><tr><td>Q3</td><td></td><td>50</td></tr></tbody></table>";
+                    WebDriver driver = new ChromeDriver();
+                    try {
+                        driver.get("data:text/html," + html);
+                        for (WebElement tr : driver.findElements(By.cssSelector("tbody tr"))) {
+                            List<WebElement> tds = tr.findElements(By.tagName("td"));
+                            if (tds.size() < 3) { System.out.println("skip: " + tds.get(0).getText()); continue; }
+                            String jan = tds.get(1).getText().isBlank() ? "0" : tds.get(1).getText();
+                            System.out.println(tds.get(0).getText() + " -> " + jan + ", " + tds.get(2).getText());
+                        }
+                    } finally {
+                        driver.quit();
+                    }
+                }
+            }
+            ```
+            Expected output:
+            ```text
+            Q1 -> 100, 200
+            skip: No data for Q2
+            Q3 -> 0, 50
+            ```
+            Why: tds.get(2) on a colspan row throws IndexOutOfBoundsException; check the size first.
+        - q: 'Program: Verify the sort toggles between ascending and descending'
+          a: |
+            Click the header twice and check both orders.
+            ```java
+            import java.util.ArrayList;
+            import java.util.Collections;
+            import java.util.List;
+            import org.openqa.selenium.By;
+            import org.openqa.selenium.WebDriver;
+            import org.openqa.selenium.WebElement;
+            import org.openqa.selenium.chrome.ChromeDriver;
+
+            public class SortToggle {
+                static List<Integer> ages(WebDriver d) {
+                    return d.findElements(By.cssSelector("tbody td.age")).stream().map(e -> Integer.parseInt(e.getText())).toList();
+                }
+                static boolean ascending(List<Integer> v) { List<Integer> c = new ArrayList<>(v); Collections.sort(c); return c.equals(v); }
+                public static void main(String[] args) {
+                    WebDriver driver = new ChromeDriver();
+                    try {
+                        driver.get("https://demo.example.test/users");
+                        WebElement header = driver.findElement(By.xpath("//th[text()='Age']"));
+                        header.click();
+                        System.out.println("1st click ascending: " + ascending(ages(driver)));
+                        driver.findElement(By.xpath("//th[text()='Age']")).click();
+                        List<Integer> desc = new ArrayList<>(ages(driver));
+                        Collections.reverse(desc);
+                        System.out.println("2nd click descending: " + ascending(desc));
+                        System.out.println("aria-sort: " + driver.findElement(By.xpath("//th[text()='Age']")).getAttribute("aria-sort"));
+                    } finally {
+                        driver.quit();
+                    }
+                }
+            }
+            ```
+            Expected output:
+            ```text
+            1st click ascending: true
+            2nd click descending: true
+            aria-sort: descending
+            ```
+            Why: re-find the header after each click — sortable tables often re-render the header too.
+        - q: 'Program: Read a table fast with one JavaScript call'
+          a: |
+            Pull all cell texts in one round trip.
+            ```java
+            import java.util.List;
+            import org.openqa.selenium.JavascriptExecutor;
+            import org.openqa.selenium.WebDriver;
+            import org.openqa.selenium.chrome.ChromeDriver;
+
+            public class FastTableRead {
+                @SuppressWarnings("unchecked")
+                public static void main(String[] args) {
+                    WebDriver driver = new ChromeDriver();
+                    try {
+                        driver.get("data:text/html,<table id='t'><tbody><tr><td>a</td><td>1</td></tr><tr><td>b</td><td>2</td></tr></tbody></table>");
+                        List<List<String>> rows = (List<List<String>>) ((JavascriptExecutor) driver).executeScript(
+                                "return [...document.querySelectorAll('#t tbody tr')].map(r => [...r.cells].map(c => c.innerText.trim()))");
+                        System.out.println(rows);
+                    } finally {
+                        driver.quit();
+                    }
+                }
+            }
+            ```
+            Expected output:
+            ```text
+            [[a, 1], [b, 2]]
+            ```
+            Why: a 500-row table read cell by cell needs thousands of WebDriver calls; one script returns it in milliseconds.

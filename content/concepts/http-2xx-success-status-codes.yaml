@@ -1,0 +1,168 @@
+slug: http-2xx-success-status-codes
+title: 'HTTP 2xx Success Codes: 200, 201, 202 and 204 and What to Assert'
+summary: The success status codes an API tester meets — 200, 201, 202, 204 (and 206) — what each promises, and the assertions that belong with each one.
+baseDifficulty: intermediate
+estMinutes: 30
+technologies:
+- http
+- api-testing
+- java
+techVersionNote: HTTP/1.1 semantics per RFC 9110. Examples use curl and REST Assured 7.0.0 against the API lab (Node 18+). Not yet run (audit pending).
+provenance:
+  authorKind: ai
+  model: claude-opus-5-5
+  promptVersion: deep-api-2
+prerequisites:
+- slug: api-practice-labs-setup
+  strength: required
+- slug: http-basics
+  strength: required
+objectives:
+  beginner:
+  - Choose the correct 2xx code for reads, creates, async work and empty responses.
+  - Write the matching assertions for each.
+references:
+- url: https://www.rfc-editor.org/rfc/rfc9110
+  title: RFC 9110 — HTTP Semantics
+  publisher: IETF
+  isOfficial: true
+- url: https://developer.mozilla.org/en-US/docs/Web/HTTP/Status
+  title: MDN — HTTP response status codes
+  publisher: Mozilla
+  isOfficial: false
+levels:
+  beginner:
+    what_is:
+      blocks:
+      - type: paragraph
+        text: A **2xx** code means the request worked — but each code promises something different, and clients rely on the difference. 200 means "here is the result", 201 "a new resource exists, here is where", 202 "accepted, will be done later", 204 "done, nothing to send back". A test that only checks "some 2xx" misses real bugs, such as a create that returns 200 without a Location.
+    why_exists:
+      blocks:
+      - type: heading
+        text: When a tester uses this
+      - type: list
+        items:
+        - 'Every positive test: assert the exact code the contract documents.'
+        - Create endpoints (201 + Location).
+        - Long-running jobs, imports, report generation (202 + a status link).
+        - Deletes and updates with no response body (204 + empty body).
+    simple_explanation:
+      blocks:
+      - type: table
+        caption: 2xx codes
+        headers:
+        - Code
+        - Means
+        - Assert as well
+        rows:
+        - - 200 OK
+          - Result in the body
+          - Content-Type and body
+        - - 201 Created
+          - New resource created
+          - '`Location`; new id in body'
+        - - 202 Accepted
+          - Queued for processing
+          - A link or id to poll; the work completes later
+        - - 204 No Content
+          - Success, nothing to return
+          - Empty body
+        - - 206 Partial Content
+          - Part of a file (Range request)
+          - '`Content-Range`, body length'
+    practical_implementation:
+      blocks:
+      - type: paragraph
+        text: 'Start the API lab first (`node api-lab.mjs`, port 3461) — see *API Practice Labs: Setup*. `GET /status/{code}` answers with any code, useful to see what a client does.'
+      - type: code
+        language: java
+        caption: src/test/java/com/example/api/SuccessCodesTest.java
+        code: |+
+          package com.example.api;
+
+          import static io.restassured.RestAssured.given;
+          import static io.restassured.RestAssured.when;
+          import static org.hamcrest.Matchers.*;
+
+          import io.restassured.http.ContentType;
+          import java.util.Map;
+          import org.junit.jupiter.api.Test;
+
+          class SuccessCodesTest extends LabTest {
+
+              @Test // Example 1: 200 with a body and a content type
+              void ok200() {
+                  when().get("/products/1").then().statusCode(200)
+                      .contentType(ContentType.JSON).body("name", notNullValue());
+              }
+
+              @Test // Example 2: 201 with Location
+              void created201() {
+                  given().contentType(ContentType.JSON)
+                      .body(Map.of("name", "Mug", "category", "home", "price", 4.5, "stock", 10))
+                      .when().post("/products")
+                      .then().statusCode(201).header("Location", startsWith("/products/"));
+              }
+
+              @Test // Example 3: 204 means an empty body
+              void noContent204() {
+                  when().delete("/products/1").then().statusCode(204).body(emptyString());
+              }
+
+              @Test // Example 4: 202 from the demo endpoint
+              void accepted202() {
+                  when().get("/status/202").then().statusCode(202).body("status", equalTo(202));
+              }
+
+              @Test // Example 5: assert the exact code, not "any 2xx"
+              void exactCodeMatters() {
+                  given().contentType(ContentType.JSON)
+                      .body(Map.of("name", "Mug", "category", "home", "price", 4.5, "stock", 10))
+                      .when().post("/products")
+                      .then().statusCode(not(200)).statusCode(201);
+              }
+          }
+
+    common_mistakes:
+      blocks:
+      - type: list
+        items:
+        - '**`statusCode(both(greaterThanOrEqualTo(200)).and(lessThan(300)))` everywhere.** Assert the documented code.'
+        - '**204 with a body.** Some frameworks send `{}` or `null`; clients may choke. Check the body is empty.'
+        - '**202 without a way to find the result.** The response should give a job id or status URL.'
+        - '**Errors with a 200 status** and `{"error": ...}` in the body. Report it: clients and monitoring think it succeeded.'
+    exercises_beginner:
+      blocks:
+      - type: exercise
+        prompt: 'Which 2xx code should each return: (a) GET a report; (b) POST that starts a 10-minute import; (c) PUT that saves settings and returns nothing; (d) POST creating a user?'
+        solution: |
+          (a) 200. (b) 202 with a link to poll. (c) 204 (or 200 if it returns the saved settings). (d) 201 with Location.
+      - type: exercise
+        prompt: Write a helper `assertCreated(Response r)` that checks 201, a Location header and that GET on the Location returns 200.
+        solution: |
+          ```java
+          static void assertCreated(Response r) {
+              r.then().statusCode(201).header("Location", notNullValue());
+              when().get(r.header("Location")).then().statusCode(200);
+          }
+          ```
+    interview_questions:
+      blocks:
+      - type: qa
+        items:
+        - q: What is the difference between 200 and 204?
+          a: 200 has a body with the result; 204 means success with no body.
+        - q: When should an API use 202?
+          a: When the request is accepted but processed asynchronously; it should return a way to check progress.
+        - q: Why should a test check the exact 2xx code?
+          a: Clients rely on it — e.g. 201 tells them to read Location — and a wrong code is a contract break.
+    topic_assessment:
+      blocks:
+      - type: qa
+        items:
+        - q: Code for 'created'?
+          a: '201.'
+        - q: Code for 'accepted for later processing'?
+          a: '202.'
+        - q: Should a 204 response have a body?
+          a: No.

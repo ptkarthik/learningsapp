@@ -1,0 +1,226 @@
+slug: python-interview-functions-decorators-generators
+title: 'Python Interview Questions: Functions, Lambdas, Decorators, Generators and Iterators'
+summary: Questions on functions and functional features — *args and **kwargs, default argument pitfalls, keyword-only arguments, lambdas, map/filter/reduce, closures, decorators (with arguments), generators and yield, iterators and the iteration protocol, and context managers.
+baseDifficulty: intermediate
+estMinutes: 27
+technologies:
+- python
+techVersionNote: Python 3.12+. Written content-first; answers not yet audited.
+provenance:
+  authorKind: ai
+  model: claude-opus-5-5
+  promptVersion: iq-1
+prerequisites: []
+objectives:
+  beginner:
+  - Answer the fresher-level questions on this topic clearly, with a small example.
+  intermediate:
+  - Answer 2–5-year-experience questions, including output and coding questions.
+  advanced:
+  - 'Handle senior and scenario questions: trade-offs, internals and design.'
+references:
+- url: https://docs.python.org/3/tutorial/index.html
+  title: The Python Tutorial
+  publisher: Python Software Foundation
+  isOfficial: true
+- url: https://docs.python.org/3/reference/index.html
+  title: The Python Language Reference
+  publisher: Python Software Foundation
+  isOfficial: true
+- url: https://docs.python.org/3/library/index.html
+  title: The Python Standard Library
+  publisher: Python Software Foundation
+  isOfficial: true
+levels:
+  beginner:
+    simple_explanation:
+      blocks:
+      - type: heading
+        text: How to use this bank
+      - type: list
+        items:
+        - ★ marks the most-asked questions.
+        - Decorators and generators are the two favourite "intermediate Python" topics — write one of each from memory.
+        - The mutable default argument bug is asked very often.
+        - 'QA angle: decorators for retries and timing; generators for streaming large test data.'
+    interview_questions:
+      blocks:
+      - type: heading
+        text: Functions
+      - type: qa
+        items:
+        - q: ★ What are `*args` and `**kwargs`?
+          a: |
+            `*args` collects extra positional arguments into a tuple; `**kwargs` collects extra keyword arguments into a dict. At call sites, `*` and `**` unpack sequences and dicts.
+            ```python
+            def log(msg, *args, **kwargs):
+                print(msg, args, kwargs)
+            log("hi", 1, 2, level="info")   # hi (1, 2) {'level': 'info'}
+            params = {"timeout": 5}; requests.get(url, **params)
+            ```
+        - q: ★ What is the mutable default argument problem?
+          a: |
+            Default values are evaluated once, when the function is defined, so a mutable default is shared between calls.
+            ```python
+            def add(item, bucket=[]):      # bug
+                bucket.append(item); return bucket
+            add(1); add(2)                 # [1, 2] — the same list
+            def add(item, bucket=None):    # fix
+                bucket = [] if bucket is None else bucket
+                bucket.append(item); return bucket
+            ```
+        - q: What kinds of parameters can a function have?
+          a: |
+            Positional-or-keyword (`def f(a, b)`), defaults (`b=2`), `*args`, keyword-only after `*` or `*args` (`def f(a, *, timeout)` — must be passed by name), `**kwargs`, and positional-only before `/` (`def f(a, b, /)`, Python 3.8).
+        - q: ★ What is a lambda function? What are its limits?
+          a: |
+            An anonymous single-expression function: `square = lambda x: x * x`. Commonly used as `key=` for sorting or short callbacks. Limits: one expression, no statements or annotations; for anything bigger, use `def` for readability and tracebacks.
+        - q: What do `map()`, `filter()` and `reduce()` do?
+          a: |
+            `map(f, it)` applies `f` to each item; `filter(pred, it)` keeps items where pred is truthy; both return lazy iterators. `functools.reduce(f, it, init)` folds items into one value. Comprehensions are usually more readable: `[f(x) for x in it if pred(x)]`.
+        - q: What does a function return if it has no `return` statement? Can it return multiple values?
+          a: |
+            It returns `None`. "Multiple values" are returned as a tuple: `return a, b`, unpacked with `x, y = f()`.
+        - q: What are first-class functions?
+          a: |
+            Functions are objects: they can be assigned to variables, stored in data structures, passed as arguments and returned from other functions. This enables callbacks, decorators and dispatch tables (`actions = {"click": click, "type": type_text}`).
+        - q: What are docstrings?
+          a: |
+            String literals as the first statement of a module, class or function, available via `__doc__` and `help()`. Used by documentation tools and doctest.
+        - q: What is recursion? What is Python's recursion limit?
+          a: |
+            A function calling itself, with a base case to stop. CPython's default limit is about 1000 frames (`sys.getrecursionlimit()`), after which `RecursionError` is raised; Python has no tail-call optimisation, so deep recursion should become a loop.
+  intermediate:
+    interview_questions:
+      blocks:
+      - type: heading
+        text: Closures, decorators and generators
+      - type: qa
+        items:
+        - q: ★ What is a closure?
+          a: |
+            An inner function that remembers variables from its enclosing function even after the outer function returned.
+            ```python
+            def make_multiplier(n):
+                def multiply(x): return x * n
+                return multiply
+            triple = make_multiplier(3); triple(5)   # 15
+            ```
+            Gotcha — late binding: `[lambda: i for i in range(3)]` all return 2; bind early with `lambda i=i: i`.
+        - q: ★ What is a decorator? Write one.
+          a: |
+            A callable that takes a function and returns a new function, adding behaviour without changing the original's code. `@deco` above `def f` means `f = deco(f)`.
+            ```python
+            import functools, time
+            def timed(func):
+                @functools.wraps(func)                # keeps name and docstring
+                def wrapper(*args, **kwargs):
+                    start = time.perf_counter()
+                    try:
+                        return func(*args, **kwargs)
+                    finally:
+                        print(f"{func.__name__} took {time.perf_counter() - start:.3f}s")
+                return wrapper
+            @timed
+            def run_suite(): ...
+            ```
+        - q: ★ Write a retry decorator with arguments.
+          a: |
+            A decorator with arguments is a function returning a decorator:
+            ```python
+            def retry(times=3, delay=1, exceptions=(Exception,)):
+                def decorator(func):
+                    @functools.wraps(func)
+                    def wrapper(*args, **kwargs):
+                        for attempt in range(1, times + 1):
+                            try:
+                                return func(*args, **kwargs)
+                            except exceptions:
+                                if attempt == times: raise
+                                time.sleep(delay)
+                    return wrapper
+                return decorator
+            @retry(times=5, delay=0.5, exceptions=(ConnectionError,))
+            def fetch_status(): ...
+            ```
+            QA angle: retrying flaky network setup steps — not hiding real test failures.
+        - q: Why use `functools.wraps`?
+          a: |
+            Without it, the decorated function's `__name__`, `__doc__` and signature become those of the wrapper, which confuses logging, debugging, pytest reporting and introspection.
+        - q: ★ What is a generator? How does `yield` work?
+          a: |
+            A function containing `yield` returns a generator object that produces values lazily: each `next()` resumes execution until the next `yield`, keeping local state. Generators use constant memory for any sequence length and can be infinite.
+            ```python
+            def read_rows(path):
+                with open(path) as f:
+                    for line in f:
+                        yield line.rstrip("\n").split(",")
+            for row in read_rows("big.csv"): ...
+            ```
+        - q: ★ What is the difference between `return` and `yield`?
+          a: |
+            `return` ends the function and sends back one value. `yield` produces a value and pauses, so the function can continue producing more later; a `return` inside a generator ends iteration (`StopIteration`).
+        - q: What is a generator expression? How does it differ from a list comprehension?
+          a: |
+            `(x * x for x in nums)` is lazy and uses constant memory; `[x * x for x in nums]` builds the whole list. Use generator expressions inside functions that consume iterables: `sum(x * x for x in nums)`, `any(e.is_displayed() for e in elements)`. A generator can be consumed only once.
+        - q: ★ What is the difference between an iterable and an iterator?
+          a: |
+            An iterable has `__iter__` returning an iterator (lists, strings, dicts, files). An iterator has `__next__` (raising `StopIteration` at the end) and `__iter__` returning itself; it is consumed once. `iter(lst)` gets an iterator from an iterable; a `for` loop does this automatically.
+        - q: What is `yield from`?
+          a: |
+            It delegates to another iterable or generator, yielding all its values (and passing through `send`/exceptions): `yield from flatten(child)`.
+        - q: ★ What is a context manager? How do you write one?
+          a: |
+            An object that sets up and tears down a resource around a `with` block, via `__enter__` and `__exit__` (which runs even on exceptions). The easy way is `contextlib.contextmanager`:
+            ```python
+            from contextlib import contextmanager
+            @contextmanager
+            def timer(label):
+                start = time.perf_counter()
+                try:
+                    yield
+                finally:
+                    print(label, time.perf_counter() - start)
+            with timer("login"):
+                login_page.login("ann", "secret")
+            ```
+        - q: What do `any()` and `all()` do?
+          a: |
+            `any(it)` is True if at least one element is truthy; `all(it)` is True if every element is truthy (True for an empty iterable). Both short-circuit.
+        - q: What is `functools.partial`?
+          a: |
+            It creates a new function with some arguments fixed: `get_json = partial(session.get, headers={"Accept": "application/json"})`.
+  advanced:
+    interview_questions:
+      blocks:
+      - type: heading
+        text: Senior questions
+      - type: qa
+        items:
+        - q: How do you write a class-based iterator?
+          a: |
+            ```python
+            class Countdown:
+                def __init__(self, start): self.current = start
+                def __iter__(self): return self
+                def __next__(self):
+                    if self.current <= 0: raise StopIteration
+                    self.current -= 1
+                    return self.current + 1
+            list(Countdown(3))   # [3, 2, 1]
+            ```
+        - q: Can you stack decorators? In what order do they apply?
+          a: |
+            Yes. Decorators apply bottom-up (the closest to the function first) and run top-down when called: `@a @b def f` means `f = a(b(f))`, so `a`'s wrapper runs first.
+        - q: How do generators support `send()`, `throw()` and `close()`?
+          a: |
+            `gen.send(value)` resumes the generator and makes the paused `yield` expression evaluate to `value` (coroutine style); `throw(exc)` raises an exception at the pause point; `close()` raises `GeneratorExit` so `finally` blocks run. Modern async code uses `async def`/`await` instead.
+        - q: What is the difference between `lru_cache` and `cache`, and what are the pitfalls of memoisation?
+          a: |
+            `functools.lru_cache(maxsize=128)` caches results with a bounded LRU policy; `functools.cache` (3.9) is unbounded. Arguments must be hashable. Pitfalls: unbounded memory growth, caching results that depend on external state (time, network), and methods holding `self` alive in the cache.
+        - q: What is `async`/`await` in Python?
+          a: |
+            Coroutines (`async def`) run on an event loop (`asyncio.run(main())`); `await` suspends a coroutine while waiting for I/O so others can run on the same thread. `asyncio.gather` runs many coroutines concurrently. Great for many concurrent HTTP calls (httpx, aiohttp) and used by Playwright's async API; CPU-bound work does not benefit.
+        - q: Explain decorators on classes and class-based decorators.
+          a: |
+            A class decorator receives a class and returns a (possibly modified) class — `@dataclass` is one. A class can act as a decorator by implementing `__call__`, keeping state (e.g. a call counter) in instance attributes.

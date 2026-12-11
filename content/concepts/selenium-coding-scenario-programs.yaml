@@ -1,0 +1,937 @@
+slug: selenium-coding-scenario-programs
+title: 'Selenium Coding Programs: Common Interview Scenarios'
+summary: Complete Selenium 4 Java programs for the scenarios interviewers ask you to code live — finding broken links and images, login with valid and invalid data, logout, search results check, pagination, infinite scroll, add-to-cart and cart total, date picker, star rating, Google-style suggestions, counting links by section, verifying all menu links open, checking for duplicate ids, form validation for every field, cookie consent banner, a session-timeout check and stopping a page load — each with full code, a one-line explanation and expected output.
+baseDifficulty: intermediate
+estMinutes: 24
+technologies:
+- selenium
+- java
+techVersionNote: Selenium 4.x (Java 17+), TestNG 7.x. Needs a browser, so output is expected output; code compile-checked against Selenium 4.26.
+provenance:
+  authorKind: ai
+  model: claude-opus-5-5
+  promptVersion: iq-1
+prerequisites:
+- slug: selenium-interview-interactions-and-scenarios
+  strength: recommended
+objectives:
+  beginner:
+  - Answer the fresher-level questions on this topic clearly, with a small example.
+  intermediate:
+  - Answer 2–5-year-experience questions, including output and coding questions.
+  advanced:
+  - 'Handle senior and scenario questions: trade-offs, internals and design.'
+references:
+- url: https://www.selenium.dev/documentation/
+  title: Selenium documentation
+  publisher: Selenium project
+  isOfficial: true
+- url: https://www.w3.org/TR/webdriver2/
+  title: WebDriver (W3C specification)
+  publisher: W3C
+  isOfficial: true
+levels:
+  beginner:
+    simple_explanation:
+      blocks:
+      - type: heading
+        text: How to use this bank
+      - type: list
+        items:
+        - ★ marks the most-asked programs.
+        - 'Say your approach out loud first: locate, wait, act, verify.'
+        - Separate "collecting data from the page" from "checking it" — it keeps the code short and the failure messages clear.
+        - URLs point at the fictional https://demo.example.test; use your own app or a practice site.
+    interview_questions:
+      blocks:
+      - type: heading
+        text: Links and images
+      - type: qa
+        items:
+        - q: '★ Program: Find broken links on a page'
+          a: |
+            Collect hrefs, send a HEAD request to each, report status >= 400.
+            ```java
+            import java.net.HttpURLConnection;
+            import java.net.URI;
+            import java.util.LinkedHashSet;
+            import java.util.Set;
+            import org.openqa.selenium.By;
+            import org.openqa.selenium.WebDriver;
+            import org.openqa.selenium.WebElement;
+            import org.openqa.selenium.chrome.ChromeDriver;
+
+            public class BrokenLinks {
+                static int status(String url) {
+                    try {
+                        HttpURLConnection c = (HttpURLConnection) URI.create(url).toURL().openConnection();
+                        c.setRequestMethod("HEAD");
+                        c.setConnectTimeout(5000);
+                        c.setReadTimeout(5000);
+                        return c.getResponseCode();
+                    } catch (Exception e) {
+                        return -1;
+                    }
+                }
+                public static void main(String[] args) {
+                    WebDriver driver = new ChromeDriver();
+                    try {
+                        driver.get("https://demo.example.test/");
+                        Set<String> urls = new LinkedHashSet<>();
+                        for (WebElement a : driver.findElements(By.tagName("a"))) {
+                            String href = a.getAttribute("href");
+                            if (href != null && href.startsWith("http")) urls.add(href);
+                        }
+                        int broken = 0;
+                        for (String u : urls) {
+                            int s = status(u);
+                            if (s >= 400 || s == -1) { broken++; System.out.println("BROKEN " + s + " " + u); }
+                        }
+                        System.out.println("Checked " + urls.size() + " links, broken: " + broken);
+                    } finally {
+                        driver.quit();
+                    }
+                }
+            }
+            ```
+            Expected output:
+            ```text
+            BROKEN 404 https://demo.example.test/old-promo
+            Checked 23 links, broken: 1
+            ```
+            Why: Selenium cannot read HTTP status codes, so the check uses Java's HTTP client; skip mailto:, tel: and javascript: links.
+        - q: '★ Program: Find broken links in parallel with HttpClient'
+          a: |
+            Check many links at once with CompletableFuture.
+            ```java
+            import java.net.URI;
+            import java.net.http.HttpClient;
+            import java.net.http.HttpRequest;
+            import java.net.http.HttpResponse;
+            import java.time.Duration;
+            import java.util.List;
+            import java.util.Map;
+            import java.util.concurrent.CompletableFuture;
+            import java.util.stream.Collectors;
+            import org.openqa.selenium.By;
+            import org.openqa.selenium.WebDriver;
+            import org.openqa.selenium.chrome.ChromeDriver;
+
+            public class BrokenLinksParallel {
+                public static void main(String[] args) {
+                    WebDriver driver = new ChromeDriver();
+                    List<String> urls;
+                    try {
+                        driver.get("https://demo.example.test/sitemap");
+                        urls = driver.findElements(By.cssSelector("a[href^='http']")).stream().map(a -> a.getAttribute("href")).distinct().toList();
+                    } finally {
+                        driver.quit();
+                    }
+                    HttpClient client = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(5)).followRedirects(HttpClient.Redirect.NORMAL).build();
+                    Map<String, Integer> results = urls.stream().collect(Collectors.toMap(u -> u, u -> 0));
+                    List<CompletableFuture<Void>> jobs = urls.stream().map(u -> client
+                            .sendAsync(HttpRequest.newBuilder(URI.create(u)).method("HEAD", HttpRequest.BodyPublishers.noBody()).build(), HttpResponse.BodyHandlers.discarding())
+                            .thenAccept(r -> results.put(u, r.statusCode()))
+                            .exceptionally(e -> { results.put(u, -1); return null; })).toList();
+                    CompletableFuture.allOf(jobs.toArray(new CompletableFuture[0])).join();
+                    long broken = results.values().stream().filter(s -> s >= 400 || s < 0).count();
+                    System.out.println("Links: " + results.size() + ", broken: " + broken);
+                }
+            }
+            ```
+            Expected output:
+            ```text
+            Links: 58, broken: 2
+            ```
+            Why: the browser is closed before the HTTP checks — no need to keep it open; use a ConcurrentHashMap if you mutate from many threads in real code.
+        - q: '★ Program: Find broken images by HTTP status'
+          a: |
+            Read every img src and check its status.
+            ```java
+            import java.net.HttpURLConnection;
+            import java.net.URI;
+            import org.openqa.selenium.By;
+            import org.openqa.selenium.WebDriver;
+            import org.openqa.selenium.WebElement;
+            import org.openqa.selenium.chrome.ChromeDriver;
+
+            public class BrokenImages {
+                public static void main(String[] args) throws Exception {
+                    WebDriver driver = new ChromeDriver();
+                    try {
+                        driver.get("https://demo.example.test/gallery");
+                        int broken = 0;
+                        for (WebElement img : driver.findElements(By.tagName("img"))) {
+                            String src = img.getAttribute("src");
+                            HttpURLConnection c = (HttpURLConnection) URI.create(src).toURL().openConnection();
+                            if (c.getResponseCode() != 200) { broken++; System.out.println("Broken image: " + src); }
+                        }
+                        System.out.println("Broken images: " + broken);
+                    } finally {
+                        driver.quit();
+                    }
+                }
+            }
+            ```
+            Expected output:
+            ```text
+            Broken image: https://demo.example.test/img/missing-banner.png
+            Broken images: 1
+            ```
+            Why: a 200 response can still be a corrupt image — combine with the naturalWidth check for full coverage.
+        - q: 'Program: Count links in the header, footer and whole page'
+          a: |
+            Scope findElements to each section.
+            ```java
+            import org.openqa.selenium.By;
+            import org.openqa.selenium.WebDriver;
+            import org.openqa.selenium.chrome.ChromeDriver;
+
+            public class LinksBySection {
+                public static void main(String[] args) {
+                    WebDriver driver = new ChromeDriver();
+                    try {
+                        driver.get("https://demo.example.test/");
+                        int total = driver.findElements(By.tagName("a")).size();
+                        int header = driver.findElement(By.tagName("header")).findElements(By.tagName("a")).size();
+                        int footer = driver.findElement(By.tagName("footer")).findElements(By.tagName("a")).size();
+                        System.out.println("Total=" + total + " Header=" + header + " Footer=" + footer);
+                    } finally {
+                        driver.quit();
+                    }
+                }
+            }
+            ```
+            Expected output:
+            ```text
+            Total=31 Header=6 Footer=12
+            ```
+            Why: a classic warm-up question that checks you understand scoped element searches.
+        - q: '★ Program: Click every footer link and verify each page opens'
+          a: |
+            Re-find links each loop to avoid stale elements, then go back.
+            ```java
+            import java.util.List;
+            import org.openqa.selenium.By;
+            import org.openqa.selenium.WebDriver;
+            import org.openqa.selenium.chrome.ChromeDriver;
+
+            public class ClickEachLink {
+                public static void main(String[] args) {
+                    WebDriver driver = new ChromeDriver();
+                    try {
+                        driver.get("https://demo.example.test/");
+                        int count = driver.findElements(By.cssSelector("footer a")).size();
+                        for (int i = 0; i < count; i++) {
+                            List<org.openqa.selenium.WebElement> links = driver.findElements(By.cssSelector("footer a"));
+                            String text = links.get(i).getText();
+                            links.get(i).click();
+                            System.out.println(text + " -> " + driver.getTitle());
+                            driver.navigate().back();
+                        }
+                    } finally {
+                        driver.quit();
+                    }
+                }
+            }
+            ```
+            Expected output:
+            ```text
+            About -> Demo Shop - About
+            Careers -> Demo Shop - Careers
+            Privacy -> Demo Shop - Privacy Policy
+            ```
+            Why: after navigate().back() the old WebElements are stale — re-locate them by index each time.
+      - type: heading
+        text: Login scenarios
+      - type: qa
+        items:
+        - q: '★ Program: Login test with valid and invalid credentials (TestNG DataProvider)'
+          a: |
+            One test method, several data rows, expected result per row.
+            ```java
+            import java.time.Duration;
+            import org.openqa.selenium.By;
+            import org.openqa.selenium.WebDriver;
+            import org.openqa.selenium.chrome.ChromeDriver;
+            import org.openqa.selenium.support.ui.ExpectedConditions;
+            import org.openqa.selenium.support.ui.WebDriverWait;
+            import org.testng.Assert;
+            import org.testng.annotations.AfterMethod;
+            import org.testng.annotations.BeforeMethod;
+            import org.testng.annotations.DataProvider;
+            import org.testng.annotations.Test;
+
+            public class LoginDataDrivenTest {
+                private WebDriver driver;
+
+                @BeforeMethod public void open() { driver = new ChromeDriver(); driver.get("https://demo.example.test/login"); }
+
+                @DataProvider
+                public Object[][] logins() {
+                    return new Object[][]{
+                            {"standard_user", "Secret#123", "Welcome, standard_user"},
+                            {"standard_user", "wrong", "Invalid username or password"},
+                            {"", "Secret#123", "Username is required"},
+                            {"locked_user", "Secret#123", "This account is locked."}};
+                }
+
+                @Test(dataProvider = "logins")
+                public void login(String user, String pass, String expected) {
+                    driver.findElement(By.id("username")).sendKeys(user);
+                    driver.findElement(By.id("password")).sendKeys(pass);
+                    driver.findElement(By.cssSelector("button[type='submit']")).click();
+                    String msg = new WebDriverWait(driver, Duration.ofSeconds(10)).until(ExpectedConditions.visibilityOfElementLocated(
+                            By.cssSelector("h1.welcome, .alert-error"))).getText();
+                    Assert.assertEquals(msg, expected);
+                }
+
+                @AfterMethod(alwaysRun = true) public void close() { driver.quit(); }
+            }
+            ```
+            Expected output:
+            ```text
+            PASSED: login("standard_user", "Secret#123", "Welcome, standard_user")
+            PASSED: login("standard_user", "wrong", "Invalid username or password")
+            PASSED: login("", "Secret#123", "Username is required")
+            PASSED: login("locked_user", "Secret#123", "This account is locked.")
+            Total tests run: 4, Passes: 4, Failures: 0, Skips: 0
+            ```
+            Why: a combined locator (success OR error) waits for whichever outcome appears, so each row finishes quickly.
+        - q: '★ Program: Logout and verify the protected page is no longer reachable'
+          a: |
+            After logout, the back button and direct URL must redirect to login.
+            ```java
+            import org.openqa.selenium.By;
+            import org.openqa.selenium.WebDriver;
+            import org.openqa.selenium.chrome.ChromeDriver;
+
+            public class LogoutCheck {
+                public static void main(String[] args) {
+                    WebDriver driver = new ChromeDriver();
+                    try {
+                        driver.get("https://demo.example.test/login");
+                        driver.findElement(By.id("username")).sendKeys("standard_user");
+                        driver.findElement(By.id("password")).sendKeys("Secret#123");
+                        driver.findElement(By.cssSelector("button[type='submit']")).click();
+                        driver.findElement(By.id("logout")).click();
+                        driver.navigate().back();
+                        driver.navigate().refresh();
+                        System.out.println("After back: " + driver.getCurrentUrl());
+                        driver.get("https://demo.example.test/account");
+                        System.out.println("Direct URL: " + driver.getCurrentUrl());
+                    } finally {
+                        driver.quit();
+                    }
+                }
+            }
+            ```
+            Expected output:
+            ```text
+            After back: https://demo.example.test/login
+            Direct URL: https://demo.example.test/login?next=%2Faccount
+            ```
+            Why: the refresh matters — back alone may show a cached page even when the session is gone.
+        - q: 'Program: Password field masks input and has a show/hide toggle'
+          a: |
+            Check the type attribute before and after clicking the eye icon.
+            ```java
+            import org.openqa.selenium.By;
+            import org.openqa.selenium.WebDriver;
+            import org.openqa.selenium.WebElement;
+            import org.openqa.selenium.chrome.ChromeDriver;
+
+            public class PasswordToggle {
+                public static void main(String[] args) {
+                    String html = "<input id='pw' type='password' value='Secret'><button id='eye' onclick=\"let p=document.getElementById('pw');p.type=p.type==='password'?'text':'password'\">show</button>";
+                    WebDriver driver = new ChromeDriver();
+                    try {
+                        driver.get("data:text/html," + html);
+                        WebElement pw = driver.findElement(By.id("pw"));
+                        System.out.println("before: " + pw.getAttribute("type"));
+                        driver.findElement(By.id("eye")).click();
+                        System.out.println("after: " + pw.getAttribute("type"));
+                    } finally {
+                        driver.quit();
+                    }
+                }
+            }
+            ```
+            Expected output:
+            ```text
+            before: password
+            after: text
+            ```
+            Why: you cannot "see" masking in the DOM, but type="password" is what makes the browser mask it.
+  intermediate:
+    interview_questions:
+      blocks:
+      - type: heading
+        text: Search, pagination and scrolling
+      - type: qa
+        items:
+        - q: '★ Program: Search and verify every result contains the keyword'
+          a: |
+            Type, submit, wait for results, check each title.
+            ```java
+            import java.time.Duration;
+            import java.util.List;
+            import org.openqa.selenium.By;
+            import org.openqa.selenium.Keys;
+            import org.openqa.selenium.WebDriver;
+            import org.openqa.selenium.WebElement;
+            import org.openqa.selenium.chrome.ChromeDriver;
+            import org.openqa.selenium.support.ui.ExpectedConditions;
+            import org.openqa.selenium.support.ui.WebDriverWait;
+
+            public class SearchResults {
+                public static void main(String[] args) {
+                    WebDriver driver = new ChromeDriver();
+                    try {
+                        driver.get("https://demo.example.test/");
+                        driver.findElement(By.name("q")).sendKeys("shoes", Keys.ENTER);
+                        List<WebElement> titles = new WebDriverWait(driver, Duration.ofSeconds(10))
+                                .until(ExpectedConditions.visibilityOfAllElementsLocatedBy(By.cssSelector(".result .title")));
+                        List<String> bad = titles.stream().map(WebElement::getText).filter(t -> !t.toLowerCase().contains("shoe")).toList();
+                        System.out.println("Results: " + titles.size() + ", not matching: " + bad);
+                    } finally {
+                        driver.quit();
+                    }
+                }
+            }
+            ```
+            Expected output:
+            ```text
+            Results: 18, not matching: []
+            ```
+            Why: matching on the stem ("shoe") accepts "Shoe rack" and "Running shoes" alike.
+        - q: '★ Program: Search with no results shows a friendly message'
+          a: |
+            The negative search path.
+            ```java
+            import java.time.Duration;
+            import org.openqa.selenium.By;
+            import org.openqa.selenium.Keys;
+            import org.openqa.selenium.WebDriver;
+            import org.openqa.selenium.chrome.ChromeDriver;
+            import org.openqa.selenium.support.ui.ExpectedConditions;
+            import org.openqa.selenium.support.ui.WebDriverWait;
+
+            public class SearchNoResults {
+                public static void main(String[] args) {
+                    WebDriver driver = new ChromeDriver();
+                    try {
+                        driver.get("https://demo.example.test/");
+                        driver.findElement(By.name("q")).sendKeys("zzqx-nothing", Keys.ENTER);
+                        String msg = new WebDriverWait(driver, Duration.ofSeconds(10))
+                                .until(ExpectedConditions.visibilityOfElementLocated(By.cssSelector(".no-results"))).getText();
+                        System.out.println(msg);
+                        System.out.println("Result cards: " + driver.findElements(By.cssSelector(".result")).size());
+                    } finally {
+                        driver.quit();
+                    }
+                }
+            }
+            ```
+            Expected output:
+            ```text
+            No products match "zzqx-nothing"
+            Result cards: 0
+            ```
+            Why: also try special characters and very long terms — search boxes often break on input like % or quotes.
+        - q: '★ Program: Pagination — walk all pages and verify page numbers'
+          a: |
+            Click Next until disabled, checking the active page each time.
+            ```java
+            import java.time.Duration;
+            import org.openqa.selenium.By;
+            import org.openqa.selenium.WebDriver;
+            import org.openqa.selenium.WebElement;
+            import org.openqa.selenium.chrome.ChromeDriver;
+            import org.openqa.selenium.support.ui.ExpectedConditions;
+            import org.openqa.selenium.support.ui.WebDriverWait;
+
+            public class PaginationWalk {
+                public static void main(String[] args) {
+                    WebDriver driver = new ChromeDriver();
+                    try {
+                        driver.get("https://demo.example.test/blog");
+                        WebDriverWait wait = new WebDriverWait(driver, Duration.ofSeconds(10));
+                        int expected = 1;
+                        while (true) {
+                            String active = driver.findElement(By.cssSelector(".pagination .active")).getText();
+                            System.out.println("Page " + active + (active.equals(String.valueOf(expected)) ? " ok" : " WRONG"));
+                            WebElement next = driver.findElement(By.cssSelector(".pagination .next"));
+                            if (next.getAttribute("aria-disabled") != null && next.getAttribute("aria-disabled").equals("true")) break;
+                            next.click();
+                            expected++;
+                            wait.until(ExpectedConditions.textToBe(By.cssSelector(".pagination .active"), String.valueOf(expected)));
+                        }
+                    } finally {
+                        driver.quit();
+                    }
+                }
+            }
+            ```
+            Expected output:
+            ```text
+            Page 1 ok
+            Page 2 ok
+            Page 3 ok
+            ```
+            Why: always have a stop condition (Next disabled) — an infinite loop on a broken paginator hangs CI.
+        - q: '★ Program: Infinite scroll — scroll until no new items load'
+          a: |
+            Compare item counts after each scroll.
+            ```java
+            import java.time.Duration;
+            import org.openqa.selenium.By;
+            import org.openqa.selenium.JavascriptExecutor;
+            import org.openqa.selenium.TimeoutException;
+            import org.openqa.selenium.WebDriver;
+            import org.openqa.selenium.chrome.ChromeDriver;
+            import org.openqa.selenium.support.ui.WebDriverWait;
+
+            public class InfiniteScroll {
+                public static void main(String[] args) {
+                    WebDriver driver = new ChromeDriver();
+                    try {
+                        driver.get("https://demo.example.test/feed");
+                        JavascriptExecutor js = (JavascriptExecutor) driver;
+                        int before = 0, rounds = 0;
+                        while (rounds < 20) {
+                            int now = driver.findElements(By.cssSelector(".feed-item")).size();
+                            if (now == before) break;
+                            before = now;
+                            js.executeScript("window.scrollTo(0, document.body.scrollHeight)");
+                            final int prev = now;
+                            try {
+                                new WebDriverWait(driver, Duration.ofSeconds(3)).until(d -> d.findElements(By.cssSelector(".feed-item")).size() > prev);
+                            } catch (TimeoutException end) { break; }
+                            rounds++;
+                        }
+                        System.out.println("Loaded items: " + driver.findElements(By.cssSelector(".feed-item")).size() + " after " + rounds + " scrolls");
+                    } finally {
+                        driver.quit();
+                    }
+                }
+            }
+            ```
+            Expected output:
+            ```text
+            Loaded items: 100 after 4 scrolls
+            ```
+            Why: cap the rounds so a feed that never ends cannot run forever.
+        - q: 'Program: Scroll a specific container, not the window'
+          a: |
+            Scroll a div with overflow by changing its scrollTop.
+            ```java
+            import org.openqa.selenium.By;
+            import org.openqa.selenium.JavascriptExecutor;
+            import org.openqa.selenium.WebDriver;
+            import org.openqa.selenium.WebElement;
+            import org.openqa.selenium.chrome.ChromeDriver;
+
+            public class ScrollContainer {
+                public static void main(String[] args) {
+                    String html = "<div id='box' style='height:100px;overflow:auto'><div style='height:1000px'>content</div></div>";
+                    WebDriver driver = new ChromeDriver();
+                    try {
+                        driver.get("data:text/html," + html);
+                        WebElement box = driver.findElement(By.id("box"));
+                        JavascriptExecutor js = (JavascriptExecutor) driver;
+                        js.executeScript("arguments[0].scrollTop = arguments[0].scrollHeight", box);
+                        System.out.println("Container scrollTop > 0: " + js.executeScript("return arguments[0].scrollTop > 0", box));
+                        System.out.println("Window scrollY: " + js.executeScript("return window.scrollY"));
+                    } finally {
+                        driver.quit();
+                    }
+                }
+            }
+            ```
+            Expected output:
+            ```text
+            Container scrollTop > 0: true
+            Window scrollY: 0
+            ```
+            Why: chat panels and dropdown lists scroll inside their own container; window scrolling does nothing there.
+      - type: heading
+        text: Shopping and widgets
+      - type: qa
+        items:
+        - q: '★ Program: Add items to cart and verify the cart total'
+          a: |
+            Sum line prices and compare with the displayed total.
+            ```java
+            import java.math.BigDecimal;
+            import org.openqa.selenium.By;
+            import org.openqa.selenium.WebDriver;
+            import org.openqa.selenium.WebElement;
+            import org.openqa.selenium.chrome.ChromeDriver;
+
+            public class CartTotal {
+                static BigDecimal money(String s) { return new BigDecimal(s.replaceAll("[^0-9.]", "")); }
+                public static void main(String[] args) {
+                    WebDriver driver = new ChromeDriver();
+                    try {
+                        driver.get("https://demo.example.test/products");
+                        for (String p : new String[]{"Backpack", "Bike Light"}) {
+                            driver.findElement(By.xpath("//div[@class='product'][.//h3[text()='" + p + "']]//button")).click();
+                        }
+                        driver.get("https://demo.example.test/cart");
+                        BigDecimal sum = BigDecimal.ZERO;
+                        for (WebElement line : driver.findElements(By.cssSelector(".cart-item"))) {
+                            BigDecimal price = money(line.findElement(By.cssSelector(".price")).getText());
+                            int qty = Integer.parseInt(line.findElement(By.cssSelector(".qty")).getAttribute("value"));
+                            sum = sum.add(price.multiply(BigDecimal.valueOf(qty)));
+                        }
+                        BigDecimal shown = money(driver.findElement(By.id("subtotal")).getText());
+                        System.out.println("Computed " + sum + " shown " + shown + " match " + (sum.compareTo(shown) == 0));
+                    } finally {
+                        driver.quit();
+                    }
+                }
+            }
+            ```
+            Expected output:
+            ```text
+            Computed 39.98 shown 39.98 match true
+            ```
+            Why: price × quantity per line catches the common bug where quantity changes but the total does not.
+        - q: '★ Program: Pick a date from a calendar widget'
+          a: |
+            Navigate months until the target month shows, then click the day.
+            ```java
+            import java.time.LocalDate;
+            import java.time.format.DateTimeFormatter;
+            import java.util.Locale;
+            import org.openqa.selenium.By;
+            import org.openqa.selenium.WebDriver;
+            import org.openqa.selenium.chrome.ChromeDriver;
+
+            public class DatePicker {
+                public static void main(String[] args) {
+                    LocalDate target = LocalDate.of(2027, 4, 15);
+                    String wanted = target.format(DateTimeFormatter.ofPattern("MMMM yyyy", Locale.ENGLISH));
+                    WebDriver driver = new ChromeDriver();
+                    try {
+                        driver.get("https://demo.example.test/booking");
+                        driver.findElement(By.id("checkin")).click();
+                        int guard = 0;
+                        while (!driver.findElement(By.cssSelector(".calendar .month-title")).getText().equals(wanted) && guard++ < 36) {
+                            driver.findElement(By.cssSelector(".calendar .next-month")).click();
+                        }
+                        driver.findElement(By.xpath("//td[not(contains(@class,'other-month'))]/a[text()='" + target.getDayOfMonth() + "']")).click();
+                        System.out.println("Check-in value: " + driver.findElement(By.id("checkin")).getAttribute("value"));
+                    } finally {
+                        driver.quit();
+                    }
+                }
+            }
+            ```
+            Expected output:
+            ```text
+            Check-in value: 15/04/2027
+            ```
+            Why: exclude "other-month" cells, because a calendar grid often shows 15 of the previous or next month too.
+        - q: 'Program: Click a star rating and verify the selected value'
+          a: |
+            Click the Nth star and read aria-checked / data-value.
+            ```java
+            import org.openqa.selenium.By;
+            import org.openqa.selenium.WebDriver;
+            import org.openqa.selenium.chrome.ChromeDriver;
+
+            public class StarRating {
+                public static void main(String[] args) {
+                    StringBuilder stars = new StringBuilder("<div id='rating' data-value='0'>");
+                    for (int i = 1; i <= 5; i++) stars.append("<span class='star' onclick=\"document.getElementById('rating').dataset.value=").append(i).append("\">*</span>");
+                    stars.append("</div>");
+                    WebDriver driver = new ChromeDriver();
+                    try {
+                        driver.get("data:text/html," + stars);
+                        driver.findElements(By.cssSelector("#rating .star")).get(3).click();
+                        System.out.println("Rating: " + driver.findElement(By.id("rating")).getAttribute("data-value"));
+                    } finally {
+                        driver.quit();
+                    }
+                }
+            }
+            ```
+            Expected output:
+            ```text
+            Rating: 4
+            ```
+            Why: list indexes are 0-based, so the 4th star is get(3).
+        - q: '★ Program: Accept a cookie consent banner if it appears'
+          a: |
+            Check for the banner with a short wait, click Accept, continue.
+            ```java
+            import java.time.Duration;
+            import org.openqa.selenium.By;
+            import org.openqa.selenium.TimeoutException;
+            import org.openqa.selenium.WebDriver;
+            import org.openqa.selenium.chrome.ChromeDriver;
+            import org.openqa.selenium.support.ui.ExpectedConditions;
+            import org.openqa.selenium.support.ui.WebDriverWait;
+
+            public class CookieBanner {
+                static void acceptCookiesIfShown(WebDriver d) {
+                    try {
+                        new WebDriverWait(d, Duration.ofSeconds(3))
+                                .until(ExpectedConditions.elementToBeClickable(By.cssSelector("#cookie-banner .accept"))).click();
+                        System.out.println("Cookie banner accepted");
+                    } catch (TimeoutException e) {
+                        System.out.println("No cookie banner");
+                    }
+                }
+                public static void main(String[] args) {
+                    WebDriver driver = new ChromeDriver();
+                    try {
+                        driver.get("https://demo.example.test/");
+                        acceptCookiesIfShown(driver);
+                        System.out.println("Banner gone: " + driver.findElements(By.cssSelector("#cookie-banner .accept")).stream().noneMatch(e -> e.isDisplayed()));
+                    } finally {
+                        driver.quit();
+                    }
+                }
+            }
+            ```
+            Expected output:
+            ```text
+            Cookie banner accepted
+            Banner gone: true
+            ```
+            Why: keep the wait short — this runs before every test, and a 10-second wait on pages without the banner wastes minutes.
+  advanced:
+    interview_questions:
+      blocks:
+      - type: heading
+        text: Quality checks and tricky scenarios
+      - type: qa
+        items:
+        - q: '★ Program: Find duplicate ids on a page'
+          a: |
+            Duplicate ids break labels, scripts and locators.
+            ```java
+            import java.util.List;
+            import java.util.Map;
+            import java.util.function.Function;
+            import java.util.stream.Collectors;
+            import org.openqa.selenium.By;
+            import org.openqa.selenium.WebDriver;
+            import org.openqa.selenium.chrome.ChromeDriver;
+
+            public class DuplicateIds {
+                public static void main(String[] args) {
+                    WebDriver driver = new ChromeDriver();
+                    try {
+                        driver.get("data:text/html,<input id='email'><div id='box'></div><span id='email'></span><p id='note'></p>");
+                        List<String> ids = driver.findElements(By.cssSelector("[id]")).stream().map(e -> e.getAttribute("id")).toList();
+                        Map<String, Long> counts = ids.stream().collect(Collectors.groupingBy(Function.identity(), Collectors.counting()));
+                        counts.entrySet().stream().filter(e -> e.getValue() > 1).forEach(e -> System.out.println("Duplicate id: " + e.getKey() + " x" + e.getValue()));
+                    } finally {
+                        driver.quit();
+                    }
+                }
+            }
+            ```
+            Expected output:
+            ```text
+            Duplicate id: email x2
+            ```
+            Why: a cheap automated check that finds real accessibility and testability bugs.
+        - q: '★ Program: Images without alt text'
+          a: |
+            Every meaningful image needs an alt attribute.
+            ```java
+            import org.openqa.selenium.By;
+            import org.openqa.selenium.WebDriver;
+            import org.openqa.selenium.WebElement;
+            import org.openqa.selenium.chrome.ChromeDriver;
+
+            public class MissingAltText {
+                public static void main(String[] args) {
+                    WebDriver driver = new ChromeDriver();
+                    try {
+                        driver.get("data:text/html,<img src='a.png' alt='Logo'><img src='b.png'><img src='c.png' alt=''>");
+                        for (WebElement img : driver.findElements(By.tagName("img"))) {
+                            String alt = img.getDomAttribute("alt");
+                            if (alt == null) System.out.println("Missing alt: " + img.getDomAttribute("src"));
+                            else if (alt.isEmpty()) System.out.println("Decorative (empty alt): " + img.getDomAttribute("src"));
+                        }
+                    } finally {
+                        driver.quit();
+                    }
+                }
+            }
+            ```
+            Expected output:
+            ```text
+            Missing alt: b.png
+            Decorative (empty alt): c.png
+            ```
+            Why: alt="" is valid for decorative images; a missing alt attribute is the bug.
+        - q: 'Program: Stop a slow page load and continue'
+          a: |
+            Use a short pageLoadTimeout and stop loading with window.stop().
+            ```java
+            import java.time.Duration;
+            import org.openqa.selenium.JavascriptExecutor;
+            import org.openqa.selenium.TimeoutException;
+            import org.openqa.selenium.WebDriver;
+            import org.openqa.selenium.chrome.ChromeDriver;
+
+            public class StopSlowLoad {
+                public static void main(String[] args) {
+                    WebDriver driver = new ChromeDriver();
+                    try {
+                        driver.manage().timeouts().pageLoadTimeout(Duration.ofSeconds(5));
+                        try {
+                            driver.get("https://demo.example.test/slow-third-party");
+                        } catch (TimeoutException e) {
+                            ((JavascriptExecutor) driver).executeScript("window.stop()");
+                            System.out.println("Page load stopped after 5s");
+                        }
+                        System.out.println("Title still readable: " + driver.getTitle());
+                    } finally {
+                        driver.quit();
+                    }
+                }
+            }
+            ```
+            Expected output:
+            ```text
+            Page load stopped after 5s
+            Title still readable: Demo Shop - Partners
+            ```
+            Why: a hanging ad or analytics script should not block testing the main content; EAGER page-load strategy is the alternative.
+        - q: 'Program: Session timeout — expire the session cookie and expect a redirect'
+          a: |
+            Delete the session cookie to simulate an idle timeout.
+            ```java
+            import org.openqa.selenium.By;
+            import org.openqa.selenium.WebDriver;
+            import org.openqa.selenium.chrome.ChromeDriver;
+
+            public class SessionTimeout {
+                public static void main(String[] args) {
+                    WebDriver driver = new ChromeDriver();
+                    try {
+                        driver.get("https://demo.example.test/login");
+                        driver.findElement(By.id("username")).sendKeys("standard_user");
+                        driver.findElement(By.id("password")).sendKeys("Secret#123");
+                        driver.findElement(By.cssSelector("button[type='submit']")).click();
+                        driver.manage().deleteCookieNamed("SESSIONID");
+                        driver.findElement(By.id("orders-link")).click();
+                        System.out.println("Redirected to: " + driver.getCurrentUrl());
+                        System.out.println("Message: " + driver.findElement(By.cssSelector(".alert-info")).getText());
+                    } finally {
+                        driver.quit();
+                    }
+                }
+            }
+            ```
+            Expected output:
+            ```text
+            Redirected to: https://demo.example.test/login?expired=true
+            Message: Your session has expired. Please log in again.
+            ```
+            Why: waiting 30 real minutes is not practical; removing the cookie tests the same server behaviour.
+        - q: 'Program: Verify a page''s meta tags for SEO'
+          a: |
+            Read title, meta description and canonical link.
+            ```java
+            import org.openqa.selenium.By;
+            import org.openqa.selenium.WebDriver;
+            import org.openqa.selenium.chrome.ChromeDriver;
+
+            public class MetaTags {
+                public static void main(String[] args) {
+                    WebDriver driver = new ChromeDriver();
+                    try {
+                        driver.get("https://demo.example.test/product/backpack");
+                        String desc = driver.findElement(By.cssSelector("meta[name='description']")).getAttribute("content");
+                        String canonical = driver.findElement(By.cssSelector("link[rel='canonical']")).getAttribute("href");
+                        System.out.println("Title length ok: " + (driver.getTitle().length() <= 60));
+                        System.out.println("Description length ok: " + (desc.length() >= 50 && desc.length() <= 160));
+                        System.out.println("Canonical: " + canonical);
+                    } finally {
+                        driver.quit();
+                    }
+                }
+            }
+            ```
+            Expected output:
+            ```text
+            Title length ok: true
+            Description length ok: true
+            Canonical: https://demo.example.test/product/backpack
+            ```
+            Why: head elements are not displayed, but findElement still finds them; use getAttribute, not getText.
+        - q: 'Program: Check that the page has no horizontal scroll at mobile width'
+          a: |
+            Compare document width with viewport width.
+            ```java
+            import org.openqa.selenium.Dimension;
+            import org.openqa.selenium.JavascriptExecutor;
+            import org.openqa.selenium.WebDriver;
+            import org.openqa.selenium.chrome.ChromeDriver;
+
+            public class NoHorizontalScroll {
+                public static void main(String[] args) {
+                    WebDriver driver = new ChromeDriver();
+                    try {
+                        driver.manage().window().setSize(new Dimension(390, 844));
+                        driver.get("https://demo.example.test/");
+                        Boolean overflow = (Boolean) ((JavascriptExecutor) driver).executeScript(
+                                "return document.documentElement.scrollWidth > document.documentElement.clientWidth");
+                        System.out.println("Horizontal overflow at 390px: " + overflow);
+                    } finally {
+                        driver.quit();
+                    }
+                }
+            }
+            ```
+            Expected output:
+            ```text
+            Horizontal overflow at 390px: false
+            ```
+            Why: a single wide table or image breaks mobile layouts; this one-line check finds it.
+        - q: 'Program: Verify text of all error messages after submitting an empty form'
+          a: |
+            Map each field to its expected message and compare.
+            ```java
+            import java.util.LinkedHashMap;
+            import java.util.Map;
+            import org.openqa.selenium.By;
+            import org.openqa.selenium.WebDriver;
+            import org.openqa.selenium.chrome.ChromeDriver;
+
+            public class AllFieldErrors {
+                public static void main(String[] args) {
+                    Map<String, String> expected = new LinkedHashMap<>();
+                    expected.put("name", "Name is required");
+                    expected.put("email", "Email is required");
+                    expected.put("phone", "Phone is required");
+                    WebDriver driver = new ChromeDriver();
+                    try {
+                        driver.get("https://demo.example.test/contact");
+                        driver.findElement(By.id("send")).click();
+                        int failures = 0;
+                        for (var e : expected.entrySet()) {
+                            String actual = driver.findElement(By.id(e.getKey() + "-error")).getText();
+                            if (!actual.equals(e.getValue())) { failures++; System.out.println(e.getKey() + ": expected '" + e.getValue() + "' got '" + actual + "'"); }
+                        }
+                        System.out.println("Field error mismatches: " + failures);
+                    } finally {
+                        driver.quit();
+                    }
+                }
+            }
+            ```
+            Expected output:
+            ```text
+            Field error mismatches: 0
+            ```
+            Why: a naming convention (fieldId + "-error") lets one loop cover the whole form.

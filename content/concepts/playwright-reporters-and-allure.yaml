@@ -1,0 +1,305 @@
+slug: playwright-reporters-and-allure
+title: 'Playwright Reporters: Built-in, Allure and Your Own'
+summary: 'Every reporter a tester meets: list, line, dot, html, junit, json, github and blob; several at once; Allure with
+  allure-playwright and the Allure 3 command line; and a small custom reporter that prints a failure summary.'
+baseDifficulty: intermediate
+estMinutes: 35
+technologies:
+- playwright
+- typescript
+techVersionNote: '@playwright/test 1.65.2, allure-playwright 3.16.0, allure 3.33.0, Node.js 24, Windows 11; config project
+  on port 3451. Examples run.'
+provenance:
+  authorKind: ai
+  model: claude-opus-5-5
+  promptVersion: deep-playwright-2
+prerequisites:
+- slug: playwright-debugging-and-reporting
+  strength: recommended
+objectives:
+  beginner:
+  - Configure several reporters.
+  - Generate and open an Allure report.
+  intermediate:
+  - Write a custom reporter.
+  - Pick reporters for local, CI and management audiences.
+references:
+- url: https://playwright.dev/docs/test-reporters
+  title: Reporters
+  publisher: Playwright
+  isOfficial: true
+- url: https://playwright.dev/docs/api/class-reporter
+  title: Reporter API
+  publisher: Playwright
+  isOfficial: true
+- url: https://allurereport.org/docs/playwright/
+  title: 'Allure Report: Playwright'
+  publisher: Qameta Software
+  isOfficial: false
+levels:
+  beginner:
+    what_is:
+      blocks:
+      - type: paragraph
+        text: 'A **reporter** turns test events into output: console lines, an HTML site, XML for CI, JSON for scripts. `reporter:
+          [[name, options], …]` runs several at once. Third-party reporters such as Allure plug in the same way; your own
+          is a class implementing the Reporter interface.'
+    why_exists:
+      blocks:
+      - type: paragraph
+        text: 'Different readers need different views: a developer at a terminal, a CI server parsing results, a manager looking
+          at trends. The tests stay the same; only the reporter changes.'
+    analogy:
+      blocks:
+      - type: paragraph
+        text: The same football match reported as live commentary, a scoreboard, a newspaper article and a statistics sheet.
+    simple_explanation:
+      blocks:
+      - type: table
+        headers:
+        - Reporter
+        - Output
+        - Use
+        rows:
+        - - list / line / dot
+          - Console
+          - Local runs; dot for huge suites
+        - - html
+          - Web report with traces
+          - Triage
+        - - junit
+          - XML
+          - CI dashboards (Jenkins, Azure DevOps)
+        - - json
+          - JSON
+          - Scripts, metrics
+        - - github
+          - Annotations on the PR diff
+          - GitHub Actions
+        - - blob
+          - Zip for merge-reports
+          - Sharding
+        - - allure-playwright
+          - Allure results folder
+          - History, trends, management
+    practical_implementation:
+      blocks:
+      - type: paragraph
+        text: 'Setup for this lesson: a separate npm project (the "config project") with the practice web shop copied next
+          to it on port 3451, the Allure packages, and the files below. Run `npm install`, `npx playwright install chromium`,
+          then `npm test`.'
+      - type: code
+        language: json
+        caption: package.json
+        code: |
+          {
+            "name": "playwright-suite-config",
+            "private": true,
+            "scripts": {
+              "test": "playwright test",
+              "allure": "allure generate reports/allure-results --output reports/allure-report"
+            },
+            "devDependencies": {
+              "@playwright/test": "1.65.2",
+              "@types/node": "26.6.11",
+              "allure": "3.33.0",
+              "allure-playwright": "3.16.0"
+            }
+          }
+      - type: code
+        language: typescript
+        caption: playwright.config.ts
+        code: |
+          import { defineConfig, devices } from '@playwright/test';
+
+          const isCI = !!process.env.CI;
+
+          export default defineConfig({
+            testDir: './tests',
+            testMatch: '**/*.spec.ts',
+            outputDir: './test-results',
+            snapshotPathTemplate: '{testDir}/__screenshots__/{testFilePath}/{arg}{ext}',
+
+            timeout: 30_000,                 // per test (fixtures included)
+            globalTimeout: isCI ? 30 * 60_000 : 0,
+            expect: { timeout: 5_000, toHaveScreenshot: { maxDiffPixelRatio: 0.01 } },
+
+            fullyParallel: true,
+            workers: isCI ? 2 : undefined,
+            retries: isCI ? 2 : 0,
+            forbidOnly: isCI,                // a stray test.only fails the CI run
+            maxFailures: isCI ? 10 : 0,      // stop a broken run early
+
+            globalSetup: './global-setup.ts',
+            globalTeardown: './global-teardown.ts',
+            metadata: { app: 'practice-web', build: process.env.BUILD_ID ?? 'local' },
+
+            reporter: [
+              ['list'],
+              ['html', { open: 'never', outputFolder: 'reports/html' }],
+              ['junit', { outputFile: 'reports/junit.xml' }],
+              ['json', { outputFile: 'reports/results.json' }],
+              ['allure-playwright', { resultsDir: 'reports/allure-results' }],
+              ['./failure-summary-reporter.ts'],
+            ],
+
+            use: {
+              baseURL: 'http://localhost:3451',
+              testIdAttribute: 'data-testid',
+              actionTimeout: 10_000,
+              navigationTimeout: 15_000,
+              trace: 'on-first-retry',
+              screenshot: 'only-on-failure',
+              video: 'retain-on-failure',
+              locale: 'en-GB',
+              timezoneId: 'Europe/London',
+            },
+
+            webServer: {
+              command: 'node practice-web.mjs',
+              url: 'http://localhost:3451',
+              env: { PORT: '3451' },
+              reuseExistingServer: !isCI,
+              timeout: 60_000,
+              stdout: 'ignore',
+            },
+
+            projects: [
+              { name: 'setup', testMatch: /.*\.setup\.ts/ },
+              {
+                name: 'chromium',
+                use: { ...devices['Desktop Chrome'], storageState: '.auth/alice.json' },
+                dependencies: ['setup'],
+              },
+              {
+                name: 'mobile-smoke',
+                grep: /@smoke/,
+                use: { ...devices['Pixel 7'], storageState: '.auth/alice.json' },
+                dependencies: ['setup'],
+              },
+            ],
+          });
+      - type: paragraph
+        text: 'The reporter block of the config runs six reporters in one run: list for the console, html, junit, json, allure-playwright
+          and a custom one.'
+      - type: code
+        language: typescript
+        caption: failure-summary-reporter.ts
+        code: |
+          import type { Reporter, TestCase, TestResult, FullResult } from '@playwright/test/reporter';
+
+          export default class FailureSummaryReporter implements Reporter {
+            private failed: string[] = [];
+            private flaky = 0;
+
+            onTestEnd(test: TestCase, result: TestResult) {
+              if (test.outcome() === 'unexpected' && result.retry === test.retries) this.failed.push(test.titlePath().slice(1).join(' › '));
+              if (test.outcome() === 'flaky') this.flaky += 1;
+            }
+
+            onEnd(result: FullResult) {
+              console.log(`\nsummary: status=${result.status} failed=${this.failed.length} flaky=${this.flaky}`);
+              for (const title of this.failed) console.log(`  FAILED ${title}`);
+            }
+
+            printsToStdio() { return false; } // let the list reporter own the console
+          }
+      - type: paragraph
+        text: The custom reporter collects final failures (only the last retry counts) and flaky tests, and prints one summary
+          line at the end. `printsToStdio` returning false lets the list reporter keep the console.
+      - type: code
+        language: bash
+        caption: Producing and opening the reports
+        code: |
+          npm test                    # writes reports/html, reports/junit.xml, reports/results.json, reports/allure-results
+          npm run allure              # allure generate reports/allure-results --output reports/allure-report
+          npx allure open reports/allure-report
+          npx playwright show-report reports/html
+      - type: paragraph
+        text: In the run, all four report files were written and the Allure report was generated by the Allure 3 command line
+          from npm (no Java needed). The `github` reporter was not run outside GitHub Actions.
+      - type: table
+        caption: When a tester uses these
+        headers:
+        - Reporter
+        - When a tester uses it
+        - Typical failure
+        rows:
+        - - html
+          - Daily triage
+          - 'Opening automatically in CI — use `open: ''never''`'
+        - - junit
+          - CI test tabs
+          - Output path not matching the CI publish step
+        - - json
+          - Custom dashboards
+          - Parsing it instead of writing a reporter
+        - - allure
+          - Trends and history
+          - Not keeping the history folder between runs
+        - - custom
+          - Slack summary, metrics
+          - Printing to the console and clashing with list
+      - type: table
+        caption: In other languages
+        headers:
+        - Language
+        - Reporting
+        rows:
+        - - Java
+          - Playwright for Java runs under JUnit/TestNG, whose reports (and allure-junit5/allure-testng) apply
+        - - Python
+          - 'pytest-playwright: pytest''s `--junitxml`, `pytest-html` or `allure-pytest`'
+    common_mistakes:
+      blocks:
+      - type: list
+        items:
+        - Setting `reporter` on the command line and wondering why config reporters vanished — the CLI replaces them.
+        - Committing generated reports.
+        - Counting retried failures twice in a custom reporter — check `result.retry === test.retries`.
+    exercises_beginner:
+      blocks:
+      - type: exercise
+        prompt: Run once with only the dot reporter.
+        solution: '`npx playwright test --reporter=dot`.'
+    topic_assessment:
+      blocks:
+      - type: qa
+        items:
+        - q: Which reporter annotates GitHub pull requests?
+          a: github.
+        - q: How do you use several reporters?
+          a: An array of `[name, options]` tuples in `reporter`.
+  intermediate:
+    internals:
+      blocks:
+      - type: paragraph
+        text: 'Reporters run in the main process and receive events: `onBegin(config, suite)`, `onTestBegin`, `onStepBegin/End`,
+          `onTestEnd(test, result)`, `onEnd(result)`. `test.outcome()` is expected, unexpected, flaky or skipped. Allure-playwright
+          writes one JSON file per result plus attachments; the Allure CLI builds the site from them.'
+    practical_implementation:
+      blocks:
+      - type: steps
+        items:
+        - title: Local
+          text: list + html.
+        - title: CI
+          text: blob (if sharded) or junit + html, uploaded as artefacts.
+        - title: Trends
+          text: Allure with the history folder carried between runs.
+    scenarios:
+      blocks:
+      - type: qa
+        items:
+        - q: Managers want the pass rate per area each week.
+          a: Tag tests by area; a custom reporter or the JSON report aggregates by tag; Allure shows trends.
+    common_mistakes:
+      blocks:
+      - type: list
+        items:
+        - Writing a reporter that throws — it can break the run output.
+    exercises_intermediate:
+      blocks:
+      - type: exercise
+        prompt: Extend the custom reporter to print the slowest three tests.
+        solution: Record `result.duration` with the title in `onTestEnd`, sort in `onEnd`, print the top three.

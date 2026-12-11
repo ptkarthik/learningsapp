@@ -1,0 +1,275 @@
+slug: k6-outputs
+title: 'k6: Outputs and Results — Summary, JSON, CSV, Prometheus and handleSummary'
+summary: 'Get k6 results where you need them: the end-of-test summary, --summary-export, handleSummary for custom files, raw
+  JSON and CSV metric streams, and Prometheus remote write for dashboards — with the tags that make results searchable.'
+baseDifficulty: intermediate
+estMinutes: 30
+technologies:
+- performance-testing
+- javascript
+techVersionNote: k6 2.4.0 (grafana/k6 image) in Docker 29.10.1 against the practice API; scripts run on 2026-12-07.
+provenance:
+  authorKind: ai
+  model: claude-opus-5-5
+  promptVersion: deep-devops-1
+prerequisites:
+- slug: load-testing-with-k6
+  strength: recommended
+- slug: k6-checks-and-thresholds
+  strength: recommended
+objectives:
+  beginner:
+  - Read the end-of-test summary.
+  - Write JSON/CSV results and a summary file.
+  intermediate:
+  - Stream metrics to Prometheus.
+  - Use testid tags for comparisons.
+references:
+- url: https://grafana.com/docs/k6/latest/results-output/
+  title: Results output
+  publisher: Grafana k6 docs
+  isOfficial: true
+- url: https://grafana.com/docs/k6/latest/results-output/end-of-test/custom-summary/
+  title: Custom summary (handleSummary)
+  publisher: Grafana k6 docs
+  isOfficial: true
+- url: https://grafana.com/docs/k6/latest/results-output/real-time/prometheus-remote-write/
+  title: Prometheus remote write
+  publisher: Grafana k6 docs
+  isOfficial: true
+levels:
+  beginner:
+    what_is:
+      blocks:
+      - type: paragraph
+        text: 'k6 produces two kinds of results: the **end-of-test summary** (aggregated metrics and thresholds) and **real-time
+          outputs** (`--out`) that stream every metric data point to a file or a backend such as Prometheus.'
+    why_exists:
+      blocks:
+      - type: paragraph
+        text: CI needs a pass/fail and an artifact; performance engineers need time series to correlate latency with server
+          metrics.
+      - type: callout
+        tone: tip
+        text: Saving summary.json as a CI artifact, streaming to Prometheus/Grafana during long tests, and tagging runs with
+          a test id to compare builds.
+        title: When a tester uses this
+    analogy:
+      blocks:
+      - type: paragraph
+        text: The summary is the match score; real-time outputs are the full video of the match.
+    simple_explanation:
+      blocks:
+      - type: table
+        headers:
+        - Option
+        - Gives
+        rows:
+        - - (default)
+          - Text summary on stdout
+        - - '`--summary-export=file.json`'
+          - Summary metrics as JSON (legacy flag)
+        - - '`handleSummary(data)`'
+          - Your own summary files (JSON, text, JUnit XML, HTML)
+        - - '`--out json=points.json`'
+          - Every data point, one JSON object per line
+        - - '`--out csv=points.csv`'
+          - Every data point as CSV
+        - - '`-o experimental-prometheus-rw`'
+          - Stream to Prometheus remote write
+        - - '`--out opentelemetry`'
+          - OpenTelemetry (not run here)
+    practical_implementation:
+      blocks:
+      - type: paragraph
+        text: Examples run k6 from the official image against the practice books API (`ddo-api:3480` on the Docker network
+          `ddo-perf`; `localhost:3480` when run directly). `BASE_URL` is passed as an environment variable so the scripts
+          work in both places.
+      - type: code
+        language: javascript
+        caption: smoke.js
+        code: |
+          // smoke.js — small script used to try the outputs
+          import http from 'k6/http';
+          import { check, sleep } from 'k6';
+
+          export const options = { vus: 2, duration: '3s', tags: { testid: 'smoke-001' } };   // testid tags every metric
+
+          export default function () {
+            const res = http.get(`${__ENV.BASE_URL || 'http://localhost:3480'}/books?limit=2`, { tags: { name: 'GET /books' } });
+            check(res, { 'status 200': (r) => r.status === 200 });
+            sleep(0.1);
+          }
+      - type: heading
+        text: Worked example 1 — JSON, CSV and summary export
+      - type: code
+        language: bash
+        caption: Run with Docker
+        code: |
+          docker run --rm --network ddo-perf -v "$PWD:/scripts" -w /scripts \
+            -e BASE_URL=http://ddo-api:3480 grafana/k6:2.4.0 run --out json=results/points.json --out csv=results/points.csv --summary-export=results/export.json smoke.js
+      - type: code
+        language: text
+        caption: results/points.json (first lines)
+        code: |
+          {"type":"Metric","data":{"name":"http_reqs","type":"counter","contains":"default","thresholds":[],"submetrics":null},"metric":"http_reqs"}
+          {"metric":"http_reqs","type":"Point","data":{"time":"2026-12-07T12:55:56.977289813Z","value":1,"tags":{"expected_response":"true","group":"","method":"GET","name":"GET /books","proto":"HTTP/1.1","scenario":"default","status":"200","testid":
+          {"type":"Metric","data":{"name":"http_req_duration","type":"trend","contains":"time","thresholds":[],"submetrics":[{"name":"http_req_duration{expected_response:true}","suffix":"expected_response:true","tags":{"expected_response":"true"}}]},
+      - type: code
+        language: text
+        caption: results/points.csv (header + first row)
+        code: |
+          metric_name,timestamp,metric_value,check,error,error_code,expected_response,group,method,name,proto,scenario,service,status,subproto,tls_version,url,extra_tags,metadata
+          http_reqs,1796648156,1.000000,,,,true,,GET,GET /books,HTTP/1.1,default,,200,,,GET /books,testid=smoke-001,
+      - type: paragraph
+        text: 60 requests produced 846 `Point` lines in JSON and 847 lines in CSV (one per metric sample — each request emits
+          several metrics such as http_reqs, http_req_duration, http_req_waiting, data_sent). The `testid=smoke-001` tag from
+          options appears on every point. export.json had `checks.passes = 60`.
+      - type: heading
+        text: Worked example 2 — handleSummary
+      - type: code
+        language: javascript
+        caption: From journey.js
+        code: |
+          export function handleSummary(data) {
+            const m = data.metrics;
+            const line = `checks=${(m.checks.values.rate * 100).toFixed(1)}% p95=${m.http_req_duration.values['p(95)'].toFixed(1)}ms ` +
+              `created=${m.books_created.values.count}\n`;
+            return { stdout: line, 'results/summary.json': JSON.stringify(data, null, 2), 'results/summary.txt': line };
+          }
+      - type: code
+        language: text
+        caption: stdout
+        code: |
+          checks=100.0% p95=2.9ms created=3
+      - type: paragraph
+        text: When handleSummary exists, k6 does not print its default summary unless you return it (e.g. with `textSummary`
+          from the k6 jslib).
+      - type: heading
+        text: Worked example 3 — Prometheus remote write
+      - type: code
+        language: bash
+        caption: Prometheus with remote-write receiver, then k6 streaming to it
+        code: |
+          docker run -d --name ddo-prom --network ddo-perf -p 3488:9090 prom/prometheus:v3.16.0 \
+            --config.file=/etc/prometheus/prometheus.yml --web.enable-remote-write-receiver
+          docker run --rm --network ddo-perf -v "$PWD:/scripts" -w /scripts \
+            -e BASE_URL=http://ddo-api:3480 \
+            -e K6_PROMETHEUS_RW_SERVER_URL=http://ddo-prom:9090/api/v1/write \
+            -e K6_PROMETHEUS_RW_TREND_STATS="p(95),avg,max" \
+            grafana/k6:2.4.0 run -o experimental-prometheus-rw smoke.js
+      - type: code
+        language: text
+        caption: PromQL query and result
+        code: |
+          k6_http_reqs_total{testid="smoke-001"}
+          → name="GET /books" status="200" value 60
+      - type: paragraph
+        text: 'Trend metrics arrive as one series per stat: `k6_http_req_duration_p95`, `_avg`, `_max`. k6 2.4.0 printed a
+          deprecation warning for this output (planned removal in v3, OpenTelemetry recommended) — check before building dashboards
+          on it. A Grafana dashboard on top was not set up for this lesson.'
+    common_mistakes:
+      blocks:
+      - type: list
+        items:
+        - Streaming raw JSON for long tests — files grow to gigabytes.
+        - 'No testid tag: you cannot separate runs in Prometheus.'
+        - Defining handleSummary and losing the console summary.
+        - Comparing averages across runs instead of percentiles.
+        - Forgetting `--web.enable-remote-write-receiver` on Prometheus (writes are rejected).
+    exercises_beginner:
+      blocks:
+      - type: exercise
+        prompt: Save the summary to `results/summary.json` and still print the normal text summary.
+        solution: '`import { textSummary } from ''https://jslib.k6.io/k6-summary/0.1.0/index.js''; export function handleSummary(d)
+          { return { stdout: textSummary(d, { indent: '' '', enableColors: false }), ''results/summary.json'': JSON.stringify(d)
+          }; }`'
+      - type: exercise
+        prompt: Tag every metric of a run with the CI build number.
+        solution: '`k6 run --tag testid=build-$BUILD_NUMBER script.js` or `options.tags`.'
+    interview_questions:
+      blocks:
+      - type: qa
+        items:
+        - q: How do you get k6 results into CI?
+          a: Thresholds for pass/fail via exit code; handleSummary or --summary-export to write files uploaded as artifacts
+            (optionally JUnit XML for the CI test report).
+        - q: How do you watch a long test live?
+          a: Stream metrics to a time-series backend (Prometheus remote write, InfluxDB, OpenTelemetry, Grafana Cloud) and
+            view them in Grafana alongside server metrics.
+        - q: Summary vs --out?
+          a: Summary is aggregated at the end; --out streams every data point during the run.
+    topic_assessment:
+      blocks:
+      - type: qa
+        items:
+        - q: Which function customises end-of-test output?
+          a: handleSummary(data).
+        - q: Flag to write raw points as CSV?
+          a: '`--out csv=file.csv`.'
+        - q: What does Prometheus need to accept k6 remote writes?
+          a: '`--web.enable-remote-write-receiver`.'
+  intermediate:
+    internals:
+      blocks:
+      - type: paragraph
+        text: k6 collects samples from VUs into a metrics engine. Outputs receive batches of samples periodically (every second
+          by default); the summary is computed from the engine at the end. Trend percentiles in the summary come from all
+          samples; in Prometheus they are pre-aggregated per flush, or sent as native histograms (`K6_PROMETHEUS_RW_TREND_AS_NATIVE_HISTOGRAM=true`).
+      - type: paragraph
+        text: The `data` object given to handleSummary contains `metrics` (with `values` and `thresholds`), `root_group` (groups
+          and checks) and `state`.
+    practical_implementation:
+      blocks:
+      - type: heading
+        text: JUnit XML for CI test reports (not run)
+      - type: code
+        language: javascript
+        caption: handleSummary with the k6 jslib junit helper
+        code: |
+          import { jUnit } from 'https://jslib.k6.io/k6-summary/0.1.0/index.js';
+          export function handleSummary(data) {
+            return { 'results/junit.xml': jUnit(data) };   // one testcase per threshold
+          }
+      - type: heading
+        text: Fields worth knowing in summary.json
+      - type: table
+        headers:
+        - Path
+        - Example from our run
+        rows:
+        - - '`metrics.http_req_duration.values[''p(95)'']`'
+          - '2.94'
+        - - '`metrics.checks.values.rate`'
+          - '1'
+        - - '`metrics.books_created.thresholds[''count==3''].ok`'
+          - 'true'
+        - - '`root_group.groups[0].checks`'
+          - login 200 / has token …
+    scenarios:
+      blocks:
+      - type: steps
+        items:
+        - title: Prometheus shows only averages
+          text: Set K6_PROMETHEUS_RW_TREND_STATS (e.g. `p(95),p(99),avg,max`) or native histograms.
+        - title: CI artifact empty
+          text: Paths in handleSummary are relative to the working directory inside the container; mount the folder.
+    common_mistakes:
+      blocks:
+      - type: list
+        items:
+        - High-cardinality tags (user ids, full URLs) in time-series outputs.
+        - Relying on deprecated outputs without checking the release notes.
+    exercises_intermediate:
+      blocks:
+      - type: exercise
+        prompt: Fail a nightly job if p95 grew more than 20% compared with yesterday.
+        solution: Save summary.json per run (artifact or storage), then a small script compares `metrics.http_req_duration.values['p(95)']`
+          of today and yesterday and exits non-zero above 1.2×.
+    interview_questions:
+      blocks:
+      - type: qa
+        items:
+        - q: How do you correlate k6 latency with server CPU?
+          a: Stream k6 metrics to the same time-series system as server metrics (Prometheus/Grafana), tag the run, and view
+            them on one dashboard by time.

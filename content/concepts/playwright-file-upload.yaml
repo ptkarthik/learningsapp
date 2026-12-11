@@ -1,0 +1,327 @@
+slug: playwright-file-upload
+title: File Upload in Playwright
+summary: Upload with setInputFiles — one file from disk, several files, files built in memory, hidden inputs behind styled
+  buttons, clearing the selection — check what the server received, and handle uploads through the file chooser event.
+baseDifficulty: intermediate
+estMinutes: 30
+technologies:
+- playwright
+- typescript
+techVersionNote: '@playwright/test 1.65.2 with bundled Chromium, Node.js 24, Windows 11; practice web (port 3450) and practice
+  widgets (port 3453) started by webServer. Examples run.'
+provenance:
+  authorKind: ai
+  model: claude-opus-5-5
+  promptVersion: deep-playwright-2
+prerequisites:
+- slug: playwright-role-locators
+  strength: recommended
+objectives:
+  beginner:
+  - Upload one or several files with setInputFiles.
+  - Clear a file input.
+  intermediate:
+  - Upload through hidden inputs and the filechooser event.
+  - Generate test files in memory.
+references:
+- url: https://playwright.dev/docs/input
+  title: Actions
+  publisher: Playwright
+  isOfficial: true
+- url: https://playwright.dev/docs/actionability
+  title: Auto-waiting and actionability
+  publisher: Playwright
+  isOfficial: true
+- url: https://playwright.dev/docs/api/class-locator#locator-set-input-files
+  title: locator.setInputFiles
+  publisher: Playwright
+  isOfficial: true
+- url: https://playwright.dev/docs/api/class-filechooser
+  title: FileChooser
+  publisher: Playwright
+  isOfficial: true
+levels:
+  beginner:
+    what_is:
+      blocks:
+      - type: paragraph
+        text: '`locator.setInputFiles(files)` sets the files of an `<input type="file">` without opening the operating system
+          dialog. Files can be paths, arrays of paths, or `{ name, mimeType, buffer }` objects created in the test. When the
+          page opens the picker itself, wait for the `filechooser` event and call `setFiles` on it.'
+    why_exists:
+      blocks:
+      - type: paragraph
+        text: Avatars, CSV imports, invoices, attachments — uploads carry size limits, type checks and parsing bugs. Tests
+          must drive them without a native dialog, with files that are generated, not left lying around in the repository.
+    analogy:
+      blocks:
+      - type: paragraph
+        text: Handing the document straight to the clerk instead of walking them to your filing cabinet.
+    simple_explanation:
+      blocks:
+      - type: table
+        headers:
+        - Call
+        - Effect
+        rows:
+        - - '`setInputFiles(''path/to/file'')`'
+          - One file from disk (relative to the working directory)
+        - - '`setInputFiles([a, b])`'
+          - Several files (input needs `multiple`)
+        - - '`setInputFiles({ name, mimeType, buffer })`'
+          - A file made in memory
+        - - '`setInputFiles([])`'
+          - Clear the selection
+        - - '`page.waitForEvent(''filechooser'')` + `setFiles`'
+          - When the page creates or opens the picker
+    practical_implementation:
+      blocks:
+      - type: paragraph
+        text: 'Setup for every example in this lesson: one npm project with `@playwright/test`, the practice web shop (`practice-web.mjs`,
+          from the Selenium introduction lesson) and the practice widgets site (`practice-widgets.mjs`, published with the
+          Selenium deep-dive lessons) next to this config. `webServer` starts both. Install with `npm install` and `npx playwright
+          install chromium`, run with `npx playwright test`.'
+      - type: code
+        language: json
+        caption: package.json
+        code: |
+          {
+            "name": "playwright-deep-practice",
+            "private": true,
+            "scripts": {
+              "test": "playwright test"
+            },
+            "devDependencies": {
+              "@playwright/test": "1.65.2",
+              "@types/node": "26.6.11"
+            }
+          }
+      - type: code
+        language: typescript
+        caption: playwright.config.ts
+        code: |
+          import { defineConfig, devices } from '@playwright/test';
+
+          export default defineConfig({
+            testDir: './tests',
+            fullyParallel: true,
+            reporter: 'list',
+            use: { baseURL: 'http://localhost:3450', trace: 'retain-on-failure' },
+            webServer: [
+              { command: 'node practice-web.mjs', url: 'http://localhost:3450', env: { PORT: '3450' }, reuseExistingServer: !process.env.CI },
+              { command: 'node practice-widgets.mjs', url: 'http://localhost:3453', env: { PORT: '3453' }, reuseExistingServer: !process.env.CI },
+            ],
+            projects: [{ name: 'chromium', use: { ...devices['Desktop Chrome'] } }],
+          });
+      - type: code
+        language: text
+        caption: tests/files/cv.csv
+        code: |
+          name,role
+          Asha,QA
+      - type: paragraph
+        text: The beforeEach opens the upload page. One file from disk; `path.join(__dirname, …)` makes the path independent
+          of where the command runs.
+      - type: code
+        language: typescript
+        caption: Worked example 1 — one file from disk
+        code: |
+          test('one file from disk', async ({ page }) => {
+            await page.getByLabel('Single file').setInputFiles(path.join(__dirname, 'files', 'cv.csv'));
+            await expect(page.locator('#selected-files')).toHaveText('cv.csv');
+          });
+      - type: paragraph
+        text: Several files built in memory — no fixtures folder needed, and you control name, type and content (empty files,
+          huge files, wrong types).
+      - type: code
+        language: typescript
+        caption: Worked example 2 — several files, built in memory
+        code: |
+          test('several files, built in memory', async ({ page }) => {
+            await page.getByLabel('Several files').setInputFiles([
+              { name: 'a.txt', mimeType: 'text/plain', buffer: Buffer.from('first') },
+              { name: 'b.json', mimeType: 'application/json', buffer: Buffer.from('{"ok":true}') },
+            ]);
+            await expect(page.locator('#selected-files')).toHaveText('a.txt, b.json');
+          });
+      - type: paragraph
+        text: The avatar input is hidden behind a styled label. setInputFiles works on hidden inputs, so there is no need
+          to click the label.
+      - type: code
+        language: typescript
+        caption: Worked example 3 — a hidden input behind a styled label
+        code: |
+          test('a hidden input behind a styled label', async ({ page }) => {
+            await expect(page.locator('#avatar-input')).toBeHidden();
+            await page.locator('#avatar-input').setInputFiles({ name: 'me.png', mimeType: 'image/png', buffer: Buffer.from([137, 80, 78, 71]) });
+            await expect(page.locator('#selected-files')).toHaveText('me.png');
+          });
+      - type: paragraph
+        text: An empty array clears the selection; the page reports "none" again.
+      - type: code
+        language: typescript
+        caption: Worked example 4 — clear the selection with an empty array
+        code: |
+          test('clear the selection with an empty array', async ({ page }) => {
+            const single = page.getByLabel('Single file');
+            await single.setInputFiles({ name: 'x.txt', mimeType: 'text/plain', buffer: Buffer.from('x') });
+            await single.setInputFiles([]);
+            await expect(page.locator('#selected-files')).toHaveText('none');
+          });
+      - type: paragraph
+        text: 'Submit and check the server side: the response page names the uploaded file.'
+      - type: code
+        language: typescript
+        caption: Worked example 5 — upload and check what the server received
+        code: |
+          test('upload and check what the server received', async ({ page }) => {
+            await page.getByLabel('Single file').setInputFiles({ name: 'report.txt', mimeType: 'text/plain', buffer: Buffer.from('12345') });
+            await page.getByRole('button', { name: 'Upload' }).click();
+            await expect(page.locator('body')).toContainText('report.txt');
+          });
+      - type: paragraph
+        text: 'The file chooser route: clicking the label opens the picker, Playwright intercepts it as a `filechooser` event,
+          and `setFiles` answers it. `isMultiple()` tells you whether the picker accepts several files.'
+      - type: code
+        language: typescript
+        caption: 'Worked example 6 — file chooser: when the button creates the input itself'
+        code: |
+          test('file chooser: when the button creates the input itself', async ({ page }) => {
+            await page.getByText('Choose avatar').click({ trial: true }); // the label is clickable
+            const chooserPromise = page.waitForEvent('filechooser');
+            await page.getByText('Choose avatar').click();
+            const chooser = await chooserPromise;
+            expect(chooser.isMultiple()).toBe(false);
+            await chooser.setFiles({ name: 'avatar.png', mimeType: 'image/png', buffer: Buffer.from([137, 80]) });
+            await expect(page.locator('#selected-files')).toHaveText('avatar.png');
+          });
+      - type: paragraph
+        text: 'The complete file, ready to run:'
+      - type: code
+        language: typescript
+        caption: tests/file-upload.spec.ts
+        code: |
+          import { test, expect } from '@playwright/test';
+          import path from 'node:path';
+
+          const W = 'http://localhost:3453';
+
+          test.beforeEach(async ({ page }) => page.goto(`${W}/upload`));
+
+          test('one file from disk', async ({ page }) => {
+            await page.getByLabel('Single file').setInputFiles(path.join(__dirname, 'files', 'cv.csv'));
+            await expect(page.locator('#selected-files')).toHaveText('cv.csv');
+          });
+
+          test('several files, built in memory', async ({ page }) => {
+            await page.getByLabel('Several files').setInputFiles([
+              { name: 'a.txt', mimeType: 'text/plain', buffer: Buffer.from('first') },
+              { name: 'b.json', mimeType: 'application/json', buffer: Buffer.from('{"ok":true}') },
+            ]);
+            await expect(page.locator('#selected-files')).toHaveText('a.txt, b.json');
+          });
+
+          test('a hidden input behind a styled label', async ({ page }) => {
+            await expect(page.locator('#avatar-input')).toBeHidden();
+            await page.locator('#avatar-input').setInputFiles({ name: 'me.png', mimeType: 'image/png', buffer: Buffer.from([137, 80, 78, 71]) });
+            await expect(page.locator('#selected-files')).toHaveText('me.png');
+          });
+
+          test('clear the selection with an empty array', async ({ page }) => {
+            const single = page.getByLabel('Single file');
+            await single.setInputFiles({ name: 'x.txt', mimeType: 'text/plain', buffer: Buffer.from('x') });
+            await single.setInputFiles([]);
+            await expect(page.locator('#selected-files')).toHaveText('none');
+          });
+
+          test('upload and check what the server received', async ({ page }) => {
+            await page.getByLabel('Single file').setInputFiles({ name: 'report.txt', mimeType: 'text/plain', buffer: Buffer.from('12345') });
+            await page.getByRole('button', { name: 'Upload' }).click();
+            await expect(page.locator('body')).toContainText('report.txt');
+          });
+
+          test('file chooser: when the button creates the input itself', async ({ page }) => {
+            await page.getByText('Choose avatar').click({ trial: true }); // the label is clickable
+            const chooserPromise = page.waitForEvent('filechooser');
+            await page.getByText('Choose avatar').click();
+            const chooser = await chooserPromise;
+            expect(chooser.isMultiple()).toBe(false);
+            await chooser.setFiles({ name: 'avatar.png', mimeType: 'image/png', buffer: Buffer.from([137, 80]) });
+            await expect(page.locator('#selected-files')).toHaveText('avatar.png');
+          });
+      - type: table
+        caption: When a tester uses these
+        headers:
+        - Technique
+        - When a tester uses it
+        - Typical failure
+        rows:
+        - - path
+          - Real sample documents
+          - Path relative to the wrong folder in CI
+        - - buffer
+          - 'Edge cases: empty, oversized, wrong type'
+          - Wrong mimeType so the app rejects it for the wrong reason
+        - - hidden input
+          - Styled upload buttons
+          - Trying to click the button and handle a native dialog
+        - - filechooser
+          - Inputs created on click, drag-and-drop zones with a picker
+          - Starting the wait after the click
+    common_mistakes:
+      blocks:
+      - type: list
+        items:
+        - Committing large binary fixtures when a buffer would do.
+        - Asserting only the file name shown in the UI — check the upload result too.
+        - Forgetting `multiple` on the input when passing an array.
+    exercises_beginner:
+      blocks:
+      - type: exercise
+        prompt: Upload an empty file named empty.txt and assert the name shows.
+        solution: '`setInputFiles({ name: ''empty.txt'', mimeType: ''text/plain'', buffer: Buffer.alloc(0) })`.'
+      - type: exercise
+        prompt: Upload two files to the single-file input. What happens?
+        solution: It fails with an error saying a non-multiple file input accepts only a single file.
+    topic_assessment:
+      blocks:
+      - type: qa
+        items:
+        - q: How do you clear a file input?
+          a: '`setInputFiles([])`.'
+        - q: Does setInputFiles work on hidden inputs?
+          a: Yes.
+        - q: Which event fires when the page opens a file picker?
+          a: '`filechooser`.'
+  intermediate:
+    internals:
+      blocks:
+      - type: paragraph
+        text: setInputFiles sets the files directly on the input element through the browser protocol and fires `input` and
+          `change` events. Files from disk are streamed to the browser; buffers are sent inline. The filechooser event is
+          raised instead of showing the OS dialog whenever the page calls `input.click()` on a file input.
+    practical_implementation:
+      blocks:
+      - type: steps
+        items:
+        - title: Generate edge files
+          text: Helpers like `fileOfSize(5 * 1024 * 1024)` and `csvWithRows(n)` return `{ name, mimeType, buffer }`.
+        - title: Check limits
+          text: Upload just under and just over the size limit and assert the message.
+    scenarios:
+      blocks:
+      - type: qa
+        items:
+        - q: An import accepts a CSV with a byte-order mark and shows a broken first column name.
+          a: Generate the file with a BOM in a buffer and assert the parsed header; this is a classic import bug.
+    common_mistakes:
+      blocks:
+      - type: list
+        items:
+        - Testing only the happy-path file type.
+    exercises_intermediate:
+      blocks:
+      - type: exercise
+        prompt: Write a test that uploads a 6 MB buffer and expects a size error (adapt to your app).
+        solution: '`Buffer.alloc(6 * 1024 * 1024)` with a plausible name and mime type; assert the error message with a web-first
+          assertion.'

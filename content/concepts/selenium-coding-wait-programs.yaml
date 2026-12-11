@@ -1,0 +1,1103 @@
+slug: selenium-coding-wait-programs
+title: 'Selenium Coding Programs: Implicit, Explicit, Fluent and Custom Waits'
+summary: Complete Selenium 4 Java programs for synchronisation — implicit wait, WebDriverWait with ExpectedConditions (visibility, clickable, invisibility, text, title, URL, attribute, number of elements, frame, alert, staleness), FluentWait with polling and ignored exceptions, custom lambda conditions, waiting for AJAX and spinners, jQuery and fetch idle, retries for stale elements, and a reusable WaitUtils class — each with full code, a one-line explanation and expected output.
+baseDifficulty: intermediate
+estMinutes: 31
+technologies:
+- selenium
+- java
+techVersionNote: Selenium 4.x (Java 17+). Needs a browser, so output is expected output; code compile-checked against Selenium 4.26.
+provenance:
+  authorKind: ai
+  model: claude-opus-5-5
+  promptVersion: iq-1
+prerequisites:
+- slug: selenium-waits
+  strength: recommended
+objectives:
+  beginner:
+  - Answer the fresher-level questions on this topic clearly, with a small example.
+  intermediate:
+  - Answer 2–5-year-experience questions, including output and coding questions.
+  advanced:
+  - 'Handle senior and scenario questions: trade-offs, internals and design.'
+references:
+- url: https://www.selenium.dev/documentation/
+  title: Selenium documentation
+  publisher: Selenium project
+  isOfficial: true
+- url: https://www.w3.org/TR/webdriver2/
+  title: WebDriver (W3C specification)
+  publisher: W3C
+  isOfficial: true
+levels:
+  beginner:
+    simple_explanation:
+      blocks:
+      - type: heading
+        text: How to use this bank
+      - type: list
+        items:
+        - ★ marks the most-asked programs.
+        - 'Selenium 4 waits take a Duration: new WebDriverWait(driver, Duration.ofSeconds(10)).'
+        - Never mix implicit and explicit waits; keep implicit at zero and wait explicitly.
+        - Thread.sleep is the wrong answer in interviews unless you explain why it is only for debugging.
+    interview_questions:
+      blocks:
+      - type: heading
+        text: Implicit and explicit waits
+      - type: qa
+        items:
+        - q: '★ Program: Implicit wait for an element added after a delay'
+          a: |
+            Implicit wait makes every findElement poll up to the timeout.
+            ```java
+            import java.time.Duration;
+            import org.openqa.selenium.By;
+            import org.openqa.selenium.WebDriver;
+            import org.openqa.selenium.chrome.ChromeDriver;
+
+            public class ImplicitWaitDemo {
+                public static void main(String[] args) {
+                    String html = "<script>setTimeout(()=>{let p=document.createElement('p');p.id='late';p.textContent='Loaded';document.body.appendChild(p)},2000)</script>";
+                    WebDriver driver = new ChromeDriver();
+                    try {
+                        driver.manage().timeouts().implicitlyWait(Duration.ofSeconds(5));
+                        driver.get("data:text/html," + html);
+                        System.out.println(driver.findElement(By.id("late")).getText());
+                    } finally {
+                        driver.quit();
+                    }
+                }
+            }
+            ```
+            Expected output:
+            ```text
+            Loaded
+            ```
+            Why: implicit wait only waits for presence in the DOM, not visibility or clickability, and applies to the whole session.
+        - q: '★ Program: Explicit wait for visibility with WebDriverWait'
+          a: |
+            Wait for one condition on one element.
+            ```java
+            import java.time.Duration;
+            import org.openqa.selenium.By;
+            import org.openqa.selenium.WebDriver;
+            import org.openqa.selenium.WebElement;
+            import org.openqa.selenium.chrome.ChromeDriver;
+            import org.openqa.selenium.support.ui.ExpectedConditions;
+            import org.openqa.selenium.support.ui.WebDriverWait;
+
+            public class ExplicitVisibility {
+                public static void main(String[] args) {
+                    String html = "<div id='msg' style='display:none'>Saved!</div><script>setTimeout(()=>document.getElementById('msg').style.display='block',1500)</script>";
+                    WebDriver driver = new ChromeDriver();
+                    try {
+                        driver.get("data:text/html," + html);
+                        WebDriverWait wait = new WebDriverWait(driver, Duration.ofSeconds(10));
+                        WebElement msg = wait.until(ExpectedConditions.visibilityOfElementLocated(By.id("msg")));
+                        System.out.println("Visible text: " + msg.getText());
+                    } finally {
+                        driver.quit();
+                    }
+                }
+            }
+            ```
+            Expected output:
+            ```text
+            Visible text: Saved!
+            ```
+            Why: the element exists from the start, so an implicit wait would return it hidden; visibility is the right condition.
+        - q: '★ Program: Wait until an element is clickable, then click'
+          a: |
+            elementToBeClickable checks visible and enabled.
+            ```java
+            import java.time.Duration;
+            import org.openqa.selenium.By;
+            import org.openqa.selenium.WebDriver;
+            import org.openqa.selenium.chrome.ChromeDriver;
+            import org.openqa.selenium.support.ui.ExpectedConditions;
+            import org.openqa.selenium.support.ui.WebDriverWait;
+
+            public class WaitClickable {
+                public static void main(String[] args) {
+                    String html = "<button id='pay' disabled onclick=\"document.title='paid'\">Pay</button>"
+                            + "<script>setTimeout(()=>document.getElementById('pay').disabled=false,1500)</script>";
+                    WebDriver driver = new ChromeDriver();
+                    try {
+                        driver.get("data:text/html," + html);
+                        new WebDriverWait(driver, Duration.ofSeconds(10))
+                                .until(ExpectedConditions.elementToBeClickable(By.id("pay"))).click();
+                        System.out.println("Title after click: " + driver.getTitle());
+                    } finally {
+                        driver.quit();
+                    }
+                }
+            }
+            ```
+            Expected output:
+            ```text
+            Title after click: paid
+            ```
+            Why: "clickable" does not check overlays; a spinner covering the button can still cause ElementClickInterceptedException.
+        - q: '★ Program: Wait for a loading spinner to disappear'
+          a: |
+            invisibilityOfElementLocated returns true once the element is hidden or removed.
+            ```java
+            import java.time.Duration;
+            import org.openqa.selenium.By;
+            import org.openqa.selenium.WebDriver;
+            import org.openqa.selenium.chrome.ChromeDriver;
+            import org.openqa.selenium.support.ui.ExpectedConditions;
+            import org.openqa.selenium.support.ui.WebDriverWait;
+
+            public class WaitSpinnerGone {
+                public static void main(String[] args) {
+                    String html = "<div class='spinner'>Loading...</div><div id='data' style='display:none'>42 orders</div>"
+                            + "<script>setTimeout(()=>{document.querySelector('.spinner').remove();document.getElementById('data').style.display='block'},2000)</script>";
+                    WebDriver driver = new ChromeDriver();
+                    try {
+                        driver.get("data:text/html," + html);
+                        WebDriverWait wait = new WebDriverWait(driver, Duration.ofSeconds(10));
+                        boolean gone = wait.until(ExpectedConditions.invisibilityOfElementLocated(By.cssSelector(".spinner")));
+                        System.out.println("Spinner gone: " + gone + ", data: " + driver.findElement(By.id("data")).getText());
+                    } finally {
+                        driver.quit();
+                    }
+                }
+            }
+            ```
+            Expected output:
+            ```text
+            Spinner gone: true, data: 42 orders
+            ```
+            Why: waiting for the spinner to go is often more reliable than waiting for the data, which may render empty first.
+        - q: '★ Program: Wait for text to appear in an element'
+          a: |
+            textToBePresentInElementLocated polls the element's text.
+            ```java
+            import java.time.Duration;
+            import org.openqa.selenium.By;
+            import org.openqa.selenium.WebDriver;
+            import org.openqa.selenium.chrome.ChromeDriver;
+            import org.openqa.selenium.support.ui.ExpectedConditions;
+            import org.openqa.selenium.support.ui.WebDriverWait;
+
+            public class WaitForText {
+                public static void main(String[] args) {
+                    String html = "<span id='status'>Processing</span><script>setTimeout(()=>document.getElementById('status').textContent='Completed',1500)</script>";
+                    WebDriver driver = new ChromeDriver();
+                    try {
+                        driver.get("data:text/html," + html);
+                        new WebDriverWait(driver, Duration.ofSeconds(10))
+                                .until(ExpectedConditions.textToBePresentInElementLocated(By.id("status"), "Completed"));
+                        System.out.println("Status: " + driver.findElement(By.id("status")).getText());
+                    } finally {
+                        driver.quit();
+                    }
+                }
+            }
+            ```
+            Expected output:
+            ```text
+            Status: Completed
+            ```
+            Why: the match is "contains", so "Completed" also matches "Completed with warnings".
+        - q: 'Program: Wait for the title and URL to change'
+          a: |
+            titleIs, titleContains, urlToBe and urlContains handle navigation.
+            ```java
+            import java.time.Duration;
+            import org.openqa.selenium.WebDriver;
+            import org.openqa.selenium.chrome.ChromeDriver;
+            import org.openqa.selenium.support.ui.ExpectedConditions;
+            import org.openqa.selenium.support.ui.WebDriverWait;
+
+            public class WaitTitleAndUrl {
+                public static void main(String[] args) {
+                    WebDriver driver = new ChromeDriver();
+                    try {
+                        driver.get("https://demo.example.test/login");
+                        // ... submit login form here ...
+                        WebDriverWait wait = new WebDriverWait(driver, Duration.ofSeconds(10));
+                        wait.until(ExpectedConditions.urlContains("/dashboard"));
+                        wait.until(ExpectedConditions.titleContains("Dashboard"));
+                        System.out.println("Landed on " + driver.getCurrentUrl());
+                    } finally {
+                        driver.quit();
+                    }
+                }
+            }
+            ```
+            Expected output:
+            ```text
+            Landed on https://demo.example.test/dashboard
+            ```
+            Why: after a submit, waiting for the URL avoids reading elements from the old page.
+        - q: 'Program: Wait for a number of elements'
+          a: |
+            numberOfElementsToBe and numberOfElementsToBeMoreThan wait for lists to fill.
+            ```java
+            import java.time.Duration;
+            import java.util.List;
+            import org.openqa.selenium.By;
+            import org.openqa.selenium.WebDriver;
+            import org.openqa.selenium.WebElement;
+            import org.openqa.selenium.chrome.ChromeDriver;
+            import org.openqa.selenium.support.ui.ExpectedConditions;
+            import org.openqa.selenium.support.ui.WebDriverWait;
+
+            public class WaitElementCount {
+                public static void main(String[] args) {
+                    String html = "<ul id='r'></ul><script>let i=0;let t=setInterval(()=>{let li=document.createElement('li');li.textContent='item'+(++i);document.getElementById('r').appendChild(li);if(i==5)clearInterval(t)},300)</script>";
+                    WebDriver driver = new ChromeDriver();
+                    try {
+                        driver.get("data:text/html," + html);
+                        List<WebElement> items = new WebDriverWait(driver, Duration.ofSeconds(10))
+                                .until(ExpectedConditions.numberOfElementsToBe(By.cssSelector("#r li"), 5));
+                        System.out.println("Items: " + items.size() + ", last: " + items.get(4).getText());
+                    } finally {
+                        driver.quit();
+                    }
+                }
+            }
+            ```
+            Expected output:
+            ```text
+            Items: 5, last: item5
+            ```
+            Why: search results and infinite lists render in batches; waiting for the count stops "list has 0 items" flakiness.
+        - q: 'Program: Wait for an attribute value'
+          a: |
+            attributeToBe and attributeContains watch an attribute change.
+            ```java
+            import java.time.Duration;
+            import org.openqa.selenium.By;
+            import org.openqa.selenium.WebDriver;
+            import org.openqa.selenium.chrome.ChromeDriver;
+            import org.openqa.selenium.support.ui.ExpectedConditions;
+            import org.openqa.selenium.support.ui.WebDriverWait;
+
+            public class WaitAttribute {
+                public static void main(String[] args) {
+                    String html = "<div id='upload' class='progress'>0%</div><script>setTimeout(()=>document.getElementById('upload').className='progress done',1500)</script>";
+                    WebDriver driver = new ChromeDriver();
+                    try {
+                        driver.get("data:text/html," + html);
+                        new WebDriverWait(driver, Duration.ofSeconds(10))
+                                .until(ExpectedConditions.attributeContains(By.id("upload"), "class", "done"));
+                        System.out.println("class = " + driver.findElement(By.id("upload")).getAttribute("class"));
+                    } finally {
+                        driver.quit();
+                    }
+                }
+            }
+            ```
+            Expected output:
+            ```text
+            class = progress done
+            ```
+            Why: progress bars and toggles often signal completion with a class or aria attribute, not text.
+        - q: 'Program: Wait for an alert to be present'
+          a: |
+            alertIsPresent returns the Alert once it appears.
+            ```java
+            import java.time.Duration;
+            import org.openqa.selenium.Alert;
+            import org.openqa.selenium.WebDriver;
+            import org.openqa.selenium.chrome.ChromeDriver;
+            import org.openqa.selenium.support.ui.ExpectedConditions;
+            import org.openqa.selenium.support.ui.WebDriverWait;
+
+            public class WaitAlert {
+                public static void main(String[] args) {
+                    WebDriver driver = new ChromeDriver();
+                    try {
+                        driver.get("data:text/html,<script>setTimeout(()=>alert('Session expiring'),1000)</script>");
+                        Alert alert = new WebDriverWait(driver, Duration.ofSeconds(5)).until(ExpectedConditions.alertIsPresent());
+                        System.out.println("Alert: " + alert.getText());
+                        alert.accept();
+                    } finally {
+                        driver.quit();
+                    }
+                }
+            }
+            ```
+            Expected output:
+            ```text
+            Alert: Session expiring
+            ```
+            Why: switching to an alert that is not there yet throws NoAlertPresentException; wait first.
+        - q: 'Program: Wait for a frame and switch to it'
+          a: |
+            frameToBeAvailableAndSwitchToIt waits and switches in one step.
+            ```java
+            import java.time.Duration;
+            import org.openqa.selenium.By;
+            import org.openqa.selenium.WebDriver;
+            import org.openqa.selenium.chrome.ChromeDriver;
+            import org.openqa.selenium.support.ui.ExpectedConditions;
+            import org.openqa.selenium.support.ui.WebDriverWait;
+
+            public class WaitFrame {
+                public static void main(String[] args) {
+                    String html = "<script>setTimeout(()=>{let f=document.createElement('iframe');f.id='pay';f.srcdoc='<p id=x>Card form</p>';document.body.appendChild(f)},1000)</script>";
+                    WebDriver driver = new ChromeDriver();
+                    try {
+                        driver.get("data:text/html," + html);
+                        new WebDriverWait(driver, Duration.ofSeconds(5)).until(ExpectedConditions.frameToBeAvailableAndSwitchToIt(By.id("pay")));
+                        System.out.println("Inside frame: " + driver.findElement(By.id("x")).getText());
+                        driver.switchTo().defaultContent();
+                    } finally {
+                        driver.quit();
+                    }
+                }
+            }
+            ```
+            Expected output:
+            ```text
+            Inside frame: Card form
+            ```
+            Why: payment and chat widgets load their iframes late; this condition removes a common NoSuchFrameException.
+  intermediate:
+    interview_questions:
+      blocks:
+      - type: heading
+        text: FluentWait and custom conditions
+      - type: qa
+        items:
+        - q: '★ Program: FluentWait with polling interval and ignored exceptions'
+          a: |
+            FluentWait lets you set timeout, polling and which exceptions to ignore.
+            ```java
+            import java.time.Duration;
+            import org.openqa.selenium.By;
+            import org.openqa.selenium.NoSuchElementException;
+            import org.openqa.selenium.WebDriver;
+            import org.openqa.selenium.WebElement;
+            import org.openqa.selenium.chrome.ChromeDriver;
+            import org.openqa.selenium.support.ui.FluentWait;
+            import org.openqa.selenium.support.ui.Wait;
+
+            public class FluentWaitDemo {
+                public static void main(String[] args) {
+                    String html = "<script>setTimeout(()=>document.body.innerHTML='<b id=done>Report ready</b>',2500)</script>";
+                    WebDriver driver = new ChromeDriver();
+                    try {
+                        driver.get("data:text/html," + html);
+                        Wait<WebDriver> wait = new FluentWait<>(driver)
+                                .withTimeout(Duration.ofSeconds(10))
+                                .pollingEvery(Duration.ofMillis(500))
+                                .ignoring(NoSuchElementException.class)
+                                .withMessage("report never became ready");
+                        WebElement done = wait.until(d -> d.findElement(By.id("done")));
+                        System.out.println(done.getText());
+                    } finally {
+                        driver.quit();
+                    }
+                }
+            }
+            ```
+            Expected output:
+            ```text
+            Report ready
+            ```
+            Why: WebDriverWait is a FluentWait that already ignores NoSuchElementException and polls every 500 ms by default.
+        - q: '★ Program: Custom condition with a lambda'
+          a: |
+            until() takes any Function<WebDriver, T>; it stops when the result is non-null and not false.
+            ```java
+            import java.time.Duration;
+            import org.openqa.selenium.By;
+            import org.openqa.selenium.WebDriver;
+            import org.openqa.selenium.chrome.ChromeDriver;
+            import org.openqa.selenium.support.ui.WebDriverWait;
+
+            public class LambdaCondition {
+                public static void main(String[] args) {
+                    String html = "<span id='count'>0</span><script>let n=0;setInterval(()=>document.getElementById('count').textContent=++n,200)</script>";
+                    WebDriver driver = new ChromeDriver();
+                    try {
+                        driver.get("data:text/html," + html);
+                        Integer value = new WebDriverWait(driver, Duration.ofSeconds(10)).until(d -> {
+                            int n = Integer.parseInt(d.findElement(By.id("count")).getText());
+                            return n >= 10 ? n : null;
+                        });
+                        System.out.println("Counter reached " + (value >= 10 ? "10 or more" : value));
+                    } finally {
+                        driver.quit();
+                    }
+                }
+            }
+            ```
+            Expected output:
+            ```text
+            Counter reached 10 or more
+            ```
+            Why: returning the value (not just true) lets the wait hand you the result directly.
+        - q: '★ Program: Custom ExpectedCondition class'
+          a: |
+            Implement ExpectedCondition when you want a reusable, named condition.
+            ```java
+            import java.time.Duration;
+            import org.openqa.selenium.By;
+            import org.openqa.selenium.WebDriver;
+            import org.openqa.selenium.chrome.ChromeDriver;
+            import org.openqa.selenium.support.ui.ExpectedCondition;
+            import org.openqa.selenium.support.ui.WebDriverWait;
+
+            public class CustomExpectedCondition {
+                static ExpectedCondition<Boolean> valueNotEmpty(By locator) {
+                    return new ExpectedCondition<>() {
+                        public Boolean apply(WebDriver d) {
+                            String v = d.findElement(locator).getAttribute("value");
+                            return v != null && !v.isEmpty();
+                        }
+                        public String toString() { return "value of " + locator + " to be non-empty"; }
+                    };
+                }
+                public static void main(String[] args) {
+                    String html = "<input id='city'><script>setTimeout(()=>document.getElementById('city').value='Chennai',1200)</script>";
+                    WebDriver driver = new ChromeDriver();
+                    try {
+                        driver.get("data:text/html," + html);
+                        new WebDriverWait(driver, Duration.ofSeconds(5)).until(valueNotEmpty(By.id("city")));
+                        System.out.println("Autofilled city: " + driver.findElement(By.id("city")).getAttribute("value"));
+                    } finally {
+                        driver.quit();
+                    }
+                }
+            }
+            ```
+            Expected output:
+            ```text
+            Autofilled city: Chennai
+            ```
+            Why: toString() appears in the TimeoutException message, so failures say exactly what was awaited.
+        - q: '★ Program: Combine conditions with and(), or() and not()'
+          a: |
+            ExpectedConditions has logical combinators.
+            ```java
+            import java.time.Duration;
+            import org.openqa.selenium.By;
+            import org.openqa.selenium.WebDriver;
+            import org.openqa.selenium.chrome.ChromeDriver;
+            import org.openqa.selenium.support.ui.ExpectedConditions;
+            import org.openqa.selenium.support.ui.WebDriverWait;
+
+            public class CombinedConditions {
+                public static void main(String[] args) {
+                    String html = "<div id='ok' style='display:none'>Success</div><script>setTimeout(()=>document.getElementById('ok').style.display='block',1000)</script>";
+                    WebDriver driver = new ChromeDriver();
+                    try {
+                        driver.get("data:text/html," + html);
+                        WebDriverWait wait = new WebDriverWait(driver, Duration.ofSeconds(5));
+                        wait.until(ExpectedConditions.or(
+                                ExpectedConditions.visibilityOfElementLocated(By.id("ok")),
+                                ExpectedConditions.visibilityOfElementLocated(By.id("error"))));
+                        boolean success = !driver.findElements(By.id("ok")).isEmpty() && driver.findElement(By.id("ok")).isDisplayed();
+                        System.out.println(success ? "Outcome: success" : "Outcome: error");
+                        wait.until(ExpectedConditions.not(ExpectedConditions.titleIs("Loading")));
+                    } finally {
+                        driver.quit();
+                    }
+                }
+            }
+            ```
+            Expected output:
+            ```text
+            Outcome: success
+            ```
+            Why: or() waits for whichever result arrives first — success or error — so a failed save fails fast instead of timing out.
+        - q: '★ Program: Wait for an element to become stale after a page refresh'
+          a: |
+            stalenessOf confirms the old DOM was replaced.
+            ```java
+            import java.time.Duration;
+            import org.openqa.selenium.By;
+            import org.openqa.selenium.WebDriver;
+            import org.openqa.selenium.WebElement;
+            import org.openqa.selenium.chrome.ChromeDriver;
+            import org.openqa.selenium.support.ui.ExpectedConditions;
+            import org.openqa.selenium.support.ui.WebDriverWait;
+
+            public class WaitStaleness {
+                public static void main(String[] args) {
+                    WebDriver driver = new ChromeDriver();
+                    try {
+                        driver.get("https://demo.example.test/products");
+                        WebElement firstRow = driver.findElement(By.cssSelector("table tbody tr"));
+                        driver.findElement(By.id("sort-by-price")).click();
+                        new WebDriverWait(driver, Duration.ofSeconds(10)).until(ExpectedConditions.stalenessOf(firstRow));
+                        System.out.println("Table re-rendered; new first row: " + driver.findElement(By.cssSelector("table tbody tr")).getText());
+                    } finally {
+                        driver.quit();
+                    }
+                }
+            }
+            ```
+            Expected output:
+            ```text
+            Table re-rendered; new first row: USB cable 4.99
+            ```
+            Why: without this, you may read the old table before the re-render and get a passing-but-wrong result.
+        - q: '★ Program: Wait for jQuery and fetch/XHR requests to finish'
+          a: |
+            Check jQuery.active, or count requests with a small page hook.
+            ```java
+            import java.time.Duration;
+            import org.openqa.selenium.JavascriptExecutor;
+            import org.openqa.selenium.WebDriver;
+            import org.openqa.selenium.chrome.ChromeDriver;
+            import org.openqa.selenium.support.ui.WebDriverWait;
+
+            public class WaitAjaxIdle {
+                static void waitForJQuery(WebDriver d) {
+                    new WebDriverWait(d, Duration.ofSeconds(15)).until(x -> (Boolean) ((JavascriptExecutor) x)
+                            .executeScript("return window.jQuery ? jQuery.active === 0 : true"));
+                }
+                public static void main(String[] args) {
+                    WebDriver driver = new ChromeDriver();
+                    try {
+                        driver.get("https://demo.example.test/orders");
+                        waitForJQuery(driver);
+                        System.out.println("AJAX idle, readyState = "
+                                + ((JavascriptExecutor) driver).executeScript("return document.readyState"));
+                    } finally {
+                        driver.quit();
+                    }
+                }
+            }
+            ```
+            Expected output:
+            ```text
+            AJAX idle, readyState = complete
+            ```
+            Why: jQuery.active only counts jQuery calls; for fetch-based apps wait on a UI signal or use BiDi network events.
+        - q: 'Program: Wait until an element''s text stops changing'
+          a: |
+            Poll until two reads in a row match, for counters and animations.
+            ```java
+            import java.time.Duration;
+            import java.util.concurrent.atomic.AtomicReference;
+            import org.openqa.selenium.By;
+            import org.openqa.selenium.WebDriver;
+            import org.openqa.selenium.chrome.ChromeDriver;
+            import org.openqa.selenium.support.ui.FluentWait;
+
+            public class WaitTextStable {
+                public static void main(String[] args) {
+                    String html = "<span id='total'>0</span><script>let v=0;let t=setInterval(()=>{v+=25;document.getElementById('total').textContent=v;if(v>=200)clearInterval(t)},150)</script>";
+                    WebDriver driver = new ChromeDriver();
+                    try {
+                        driver.get("data:text/html," + html);
+                        AtomicReference<String> last = new AtomicReference<>("");
+                        String stable = new FluentWait<>(driver).withTimeout(Duration.ofSeconds(10)).pollingEvery(Duration.ofMillis(400))
+                                .until(d -> {
+                                    String now = d.findElement(By.id("total")).getText();
+                                    return now.equals(last.getAndSet(now)) ? now : null;
+                                });
+                        System.out.println("Stable total: " + stable);
+                    } finally {
+                        driver.quit();
+                    }
+                }
+            }
+            ```
+            Expected output:
+            ```text
+            Stable total: 200
+            ```
+            Why: animated totals give a different number on each read; comparing successive polls finds the settled value.
+        - q: '★ Program: Catch TimeoutException and report a clear message'
+          a: |
+            Wrap waits so failures explain what was missing.
+            ```java
+            import java.time.Duration;
+            import org.openqa.selenium.By;
+            import org.openqa.selenium.TimeoutException;
+            import org.openqa.selenium.WebDriver;
+            import org.openqa.selenium.chrome.ChromeDriver;
+            import org.openqa.selenium.support.ui.ExpectedConditions;
+            import org.openqa.selenium.support.ui.WebDriverWait;
+
+            public class TimeoutHandling {
+                public static void main(String[] args) {
+                    WebDriver driver = new ChromeDriver();
+                    try {
+                        driver.get("data:text/html,<p>No toast here</p>");
+                        WebDriverWait wait = new WebDriverWait(driver, Duration.ofSeconds(2));
+                        wait.withMessage("toast 'Order placed' did not appear");
+                        try {
+                            wait.until(ExpectedConditions.visibilityOfElementLocated(By.cssSelector(".toast")));
+                        } catch (TimeoutException e) {
+                            System.out.println("Caught TimeoutException: " + e.getMessage().lines().findFirst().orElse(""));
+                        }
+                    } finally {
+                        driver.quit();
+                    }
+                }
+            }
+            ```
+            Expected output:
+            ```text
+            Caught TimeoutException: Expected condition failed: toast 'Order placed' did not appear (tried for 2 second(s) with 500 milliseconds interval)
+            ```
+            Why: WebDriverWait throws TimeoutException (not NoSuchElementException) — a frequent interview trap.
+        - q: 'Program: Wait with a custom polling interval on WebDriverWait'
+          a: |
+            The 4-argument constructor sets the sleep between polls.
+            ```java
+            import java.time.Duration;
+            import org.openqa.selenium.By;
+            import org.openqa.selenium.WebDriver;
+            import org.openqa.selenium.chrome.ChromeDriver;
+            import org.openqa.selenium.support.ui.ExpectedConditions;
+            import org.openqa.selenium.support.ui.WebDriverWait;
+
+            public class WaitPolling {
+                public static void main(String[] args) {
+                    WebDriver driver = new ChromeDriver();
+                    try {
+                        driver.get("data:text/html,<script>setTimeout(()=>document.body.innerHTML='<i id=k>ready</i>',700)</script>");
+                        WebDriverWait wait = new WebDriverWait(driver, Duration.ofSeconds(5), Duration.ofMillis(100));
+                        System.out.println(wait.until(ExpectedConditions.presenceOfElementLocated(By.id("k"))).getText());
+                    } finally {
+                        driver.quit();
+                    }
+                }
+            }
+            ```
+            Expected output:
+            ```text
+            ready
+            ```
+            Why: shorter polling reacts faster but sends more commands; 250–500 ms is a sensible default.
+        - q: 'Program: Wait for the page to finish loading after a click'
+          a: |
+            Wait for readyState after clicking a link that loads a new page.
+            ```java
+            import java.time.Duration;
+            import org.openqa.selenium.By;
+            import org.openqa.selenium.JavascriptExecutor;
+            import org.openqa.selenium.WebDriver;
+            import org.openqa.selenium.chrome.ChromeDriver;
+            import org.openqa.selenium.support.ui.ExpectedConditions;
+            import org.openqa.selenium.support.ui.WebDriverWait;
+
+            public class WaitAfterClick {
+                public static void main(String[] args) {
+                    WebDriver driver = new ChromeDriver();
+                    try {
+                        driver.get("https://demo.example.test/");
+                        String oldUrl = driver.getCurrentUrl();
+                        driver.findElement(By.linkText("Contact")).click();
+                        WebDriverWait wait = new WebDriverWait(driver, Duration.ofSeconds(10));
+                        wait.until(ExpectedConditions.not(ExpectedConditions.urlToBe(oldUrl)));
+                        wait.until(d -> "complete".equals(((JavascriptExecutor) d).executeScript("return document.readyState")));
+                        System.out.println("Loaded: " + driver.getTitle());
+                    } finally {
+                        driver.quit();
+                    }
+                }
+            }
+            ```
+            Expected output:
+            ```text
+            Loaded: Demo Shop - Contact
+            ```
+            Why: checking readyState right after click may read the OLD page's "complete"; wait for the URL change first.
+  advanced:
+    interview_questions:
+      blocks:
+      - type: heading
+        text: Reusable wait utilities and flakiness fixes
+      - type: qa
+        items:
+        - q: '★ Program: WaitUtils helper class'
+          a: |
+            Centralise waits so page objects call one-liners.
+            ```java
+            import java.time.Duration;
+            import java.util.List;
+            import org.openqa.selenium.By;
+            import org.openqa.selenium.WebDriver;
+            import org.openqa.selenium.WebElement;
+            import org.openqa.selenium.chrome.ChromeDriver;
+            import org.openqa.selenium.support.ui.ExpectedConditions;
+            import org.openqa.selenium.support.ui.WebDriverWait;
+
+            public class WaitUtilsDemo {
+                static final class WaitUtils {
+                    private final WebDriverWait wait;
+                    WaitUtils(WebDriver d, int seconds) { wait = new WebDriverWait(d, Duration.ofSeconds(seconds)); }
+                    WebElement visible(By by) { return wait.until(ExpectedConditions.visibilityOfElementLocated(by)); }
+                    WebElement clickable(By by) { return wait.until(ExpectedConditions.elementToBeClickable(by)); }
+                    boolean gone(By by) { return wait.until(ExpectedConditions.invisibilityOfElementLocated(by)); }
+                    List<WebElement> allVisible(By by) { return wait.until(ExpectedConditions.visibilityOfAllElementsLocatedBy(by)); }
+                    void click(By by) { clickable(by).click(); }
+                    void type(By by, String text) { WebElement e = visible(by); e.clear(); e.sendKeys(text); }
+                }
+                public static void main(String[] args) {
+                    WebDriver driver = new ChromeDriver();
+                    try {
+                        driver.get("data:text/html,<input id='q'><button id='go' onclick=\"document.getElementById('r').textContent='3 results'\">Go</button><p id='r'></p>");
+                        WaitUtils w = new WaitUtils(driver, 10);
+                        w.type(By.id("q"), "keyboard");
+                        w.click(By.id("go"));
+                        System.out.println(w.visible(By.id("r")).getText());
+                    } finally {
+                        driver.quit();
+                    }
+                }
+            }
+            ```
+            Expected output:
+            ```text
+            3 results
+            ```
+            Why: one wait class means one place to change timeouts and logging for the whole framework.
+        - q: '★ Program: Retry a click on StaleElementReferenceException'
+          a: |
+            Re-find the element and try again when the DOM re-renders under you.
+            ```java
+            import java.time.Duration;
+            import org.openqa.selenium.By;
+            import org.openqa.selenium.StaleElementReferenceException;
+            import org.openqa.selenium.WebDriver;
+            import org.openqa.selenium.chrome.ChromeDriver;
+            import org.openqa.selenium.support.ui.WebDriverWait;
+
+            public class StaleRetry {
+                static void safeClick(WebDriver d, By by) {
+                    new WebDriverWait(d, Duration.ofSeconds(10))
+                            .ignoring(StaleElementReferenceException.class)
+                            .until(x -> { x.findElement(by).click(); return true; });
+                }
+                public static void main(String[] args) {
+                    String html = "<div id='box'><button id='b' onclick=\"document.title='clicked'\">Like</button></div>"
+                            + "<script>setTimeout(()=>document.getElementById('box').innerHTML=document.getElementById('box').innerHTML,300)</script>";
+                    WebDriver driver = new ChromeDriver();
+                    try {
+                        driver.get("data:text/html," + html);
+                        safeClick(driver, By.id("b"));
+                        System.out.println("Title: " + driver.getTitle());
+                    } finally {
+                        driver.quit();
+                    }
+                }
+            }
+            ```
+            Expected output:
+            ```text
+            Title: clicked
+            ```
+            Why: the fix for staleness is to re-locate — never cache a WebElement across a re-render.
+        - q: 'Program: Generic retry helper for flaky UI steps'
+          a: |
+            Run any action up to N times with a short pause.
+            ```java
+            import java.util.function.Supplier;
+            import org.openqa.selenium.WebDriverException;
+
+            public class RetryHelper {
+                static <T> T retry(int attempts, long pauseMs, Supplier<T> action) {
+                    WebDriverException last = null;
+                    for (int i = 1; i <= attempts; i++) {
+                        try {
+                            return action.get();
+                        } catch (WebDriverException e) {
+                            last = e;
+                            System.out.println("attempt " + i + " failed: " + e.getClass().getSimpleName());
+                            try { Thread.sleep(pauseMs); } catch (InterruptedException ie) { Thread.currentThread().interrupt(); }
+                        }
+                    }
+                    throw last;
+                }
+                public static void main(String[] args) {
+                    int[] calls = {0};
+                    String result = retry(3, 100, () -> {
+                        if (++calls[0] < 3) throw new org.openqa.selenium.StaleElementReferenceException("re-rendered");
+                        return "clicked on attempt " + calls[0];
+                    });
+                    System.out.println(result);
+                }
+            }
+            ```
+            Expected output:
+            ```text
+            attempt 1 failed: StaleElementReferenceException
+            attempt 2 failed: StaleElementReferenceException
+            clicked on attempt 3
+            ```
+            Why: retry only known-transient exceptions; retrying assertion failures hides real bugs. This program runs without a browser.
+        - q: '★ Program: Why implicit + explicit waits together are a problem'
+          a: |
+            Show how an implicit wait stretches an explicit invisibility wait.
+            ```java
+            import java.time.Duration;
+            import org.openqa.selenium.By;
+            import org.openqa.selenium.WebDriver;
+            import org.openqa.selenium.chrome.ChromeDriver;
+            import org.openqa.selenium.support.ui.ExpectedConditions;
+            import org.openqa.selenium.support.ui.WebDriverWait;
+
+            public class MixedWaitsProblem {
+                public static void main(String[] args) {
+                    WebDriver driver = new ChromeDriver();
+                    try {
+                        driver.get("data:text/html,<p>nothing to wait for</p>");
+                        driver.manage().timeouts().implicitlyWait(Duration.ofSeconds(5));
+                        long t0 = System.currentTimeMillis();
+                        new WebDriverWait(driver, Duration.ofSeconds(10))
+                                .until(ExpectedConditions.invisibilityOfElementLocated(By.id("spinner")));
+                        System.out.println("invisibility took about " + Math.round((System.currentTimeMillis() - t0) / 1000.0) + "s");
+                        driver.manage().timeouts().implicitlyWait(Duration.ZERO);
+                        t0 = System.currentTimeMillis();
+                        new WebDriverWait(driver, Duration.ofSeconds(10))
+                                .until(ExpectedConditions.invisibilityOfElementLocated(By.id("spinner")));
+                        System.out.println("with implicit=0 it took about " + Math.round((System.currentTimeMillis() - t0) / 1000.0) + "s");
+                    } finally {
+                        driver.quit();
+                    }
+                }
+            }
+            ```
+            Expected output:
+            ```text
+            invisibility took about 5s
+            with implicit=0 it took about 0s
+            ```
+            Why: each findElement inside the explicit wait first waits the implicit 5 s for an element that will never exist.
+        - q: 'Program: Wait for a file to finish downloading'
+          a: |
+            Poll the folder until the file exists and no .crdownload remains.
+            ```java
+            import java.io.File;
+            import java.time.Duration;
+            import org.openqa.selenium.WebDriver;
+            import org.openqa.selenium.chrome.ChromeDriver;
+            import org.openqa.selenium.support.ui.FluentWait;
+
+            public class WaitForDownload {
+                static File waitForFile(WebDriver d, File dir, String name) {
+                    return new FluentWait<>(d).withTimeout(Duration.ofSeconds(30)).pollingEvery(Duration.ofMillis(500))
+                            .until(x -> {
+                                File f = new File(dir, name);
+                                File partial = new File(dir, name + ".crdownload");
+                                return f.exists() && !partial.exists() && f.length() > 0 ? f : null;
+                            });
+                }
+                public static void main(String[] args) {
+                    WebDriver driver = new ChromeDriver();
+                    try {
+                        driver.get("https://demo.example.test/reports");
+                        File f = waitForFile(driver, new File(System.getProperty("user.home"), "Downloads"), "report.csv");
+                        System.out.println("Downloaded " + f.getName() + " (" + (f.length() > 0 ? "non-empty" : "empty") + ")");
+                    } finally {
+                        driver.quit();
+                    }
+                }
+            }
+            ```
+            Expected output:
+            ```text
+            Downloaded report.csv (non-empty)
+            ```
+            Why: FluentWait works on any input — here it polls the file system, not the browser.
+        - q: 'Program: Wait for a toast to appear and then disappear'
+          a: |
+            Assert the message while it is visible, then wait for it to go.
+            ```java
+            import java.time.Duration;
+            import org.openqa.selenium.By;
+            import org.openqa.selenium.WebDriver;
+            import org.openqa.selenium.chrome.ChromeDriver;
+            import org.openqa.selenium.support.ui.ExpectedConditions;
+            import org.openqa.selenium.support.ui.WebDriverWait;
+
+            public class ToastLifecycle {
+                public static void main(String[] args) {
+                    String html = "<script>setTimeout(()=>{let t=document.createElement('div');t.className='toast';t.textContent='Profile updated';document.body.appendChild(t);setTimeout(()=>t.remove(),1500)},500)</script>";
+                    WebDriver driver = new ChromeDriver();
+                    try {
+                        driver.get("data:text/html," + html);
+                        WebDriverWait wait = new WebDriverWait(driver, Duration.ofSeconds(5));
+                        String text = wait.until(ExpectedConditions.visibilityOfElementLocated(By.className("toast"))).getText();
+                        wait.until(ExpectedConditions.invisibilityOfElementLocated(By.className("toast")));
+                        System.out.println("Saw toast '" + text + "' and it disappeared");
+                    } finally {
+                        driver.quit();
+                    }
+                }
+            }
+            ```
+            Expected output:
+            ```text
+            Saw toast 'Profile updated' and it disappeared
+            ```
+            Why: read the text inside the same wait step — toasts often vanish before a second command runs.
+        - q: 'Program: Wait for an element to be in the viewport'
+          a: |
+            Use getBoundingClientRect in a custom condition after scrolling.
+            ```java
+            import java.time.Duration;
+            import org.openqa.selenium.By;
+            import org.openqa.selenium.JavascriptExecutor;
+            import org.openqa.selenium.WebDriver;
+            import org.openqa.selenium.WebElement;
+            import org.openqa.selenium.chrome.ChromeDriver;
+            import org.openqa.selenium.support.ui.WebDriverWait;
+
+            public class WaitInViewport {
+                public static void main(String[] args) {
+                    WebDriver driver = new ChromeDriver();
+                    try {
+                        driver.get("data:text/html,<div style='height:3000px'></div><button id='end'>Footer CTA</button>");
+                        WebElement btn = driver.findElement(By.id("end"));
+                        JavascriptExecutor js = (JavascriptExecutor) driver;
+                        js.executeScript("arguments[0].scrollIntoView({behavior:'smooth'})", btn);
+                        new WebDriverWait(driver, Duration.ofSeconds(5)).until(d -> (Boolean) js.executeScript(
+                                "const r=arguments[0].getBoundingClientRect();return r.top>=0&&r.bottom<=window.innerHeight", btn));
+                        System.out.println("Button is in viewport");
+                    } finally {
+                        driver.quit();
+                    }
+                }
+            }
+            ```
+            Expected output:
+            ```text
+            Button is in viewport
+            ```
+            Why: smooth scrolling is animated, so clicking immediately can hit the wrong spot; wait for the element to settle.
+        - q: 'Program: Wait for a new window to open'
+          a: |
+            numberOfWindowsToBe waits for the popup before switching.
+            ```java
+            import java.time.Duration;
+            import org.openqa.selenium.By;
+            import org.openqa.selenium.WebDriver;
+            import org.openqa.selenium.chrome.ChromeDriver;
+            import org.openqa.selenium.support.ui.ExpectedConditions;
+            import org.openqa.selenium.support.ui.WebDriverWait;
+
+            public class WaitNewWindow {
+                public static void main(String[] args) {
+                    WebDriver driver = new ChromeDriver();
+                    try {
+                        driver.get("https://demo.example.test/");
+                        String main = driver.getWindowHandle();
+                        driver.findElement(By.linkText("Help centre")).click();
+                        new WebDriverWait(driver, Duration.ofSeconds(10)).until(ExpectedConditions.numberOfWindowsToBe(2));
+                        for (String h : driver.getWindowHandles()) if (!h.equals(main)) driver.switchTo().window(h);
+                        System.out.println("Switched to: " + driver.getTitle());
+                    } finally {
+                        driver.quit();
+                    }
+                }
+            }
+            ```
+            Expected output:
+            ```text
+            Switched to: Demo Shop - Help Centre
+            ```
+            Why: getWindowHandles() called too early returns only the original window.
+        - q: 'Program: Wait until a dropdown has loaded its options'
+          a: |
+            Cascading dropdowns fill after the parent changes.
+            ```java
+            import java.time.Duration;
+            import org.openqa.selenium.By;
+            import org.openqa.selenium.WebDriver;
+            import org.openqa.selenium.chrome.ChromeDriver;
+            import org.openqa.selenium.support.ui.Select;
+            import org.openqa.selenium.support.ui.WebDriverWait;
+
+            public class WaitDropdownOptions {
+                public static void main(String[] args) {
+                    String html = "<select id='state'><option>Select</option></select>"
+                            + "<script>setTimeout(()=>{['Kerala','Goa'].forEach(s=>{let o=document.createElement('option');o.text=s;document.getElementById('state').add(o)})},1000)</script>";
+                    WebDriver driver = new ChromeDriver();
+                    try {
+                        driver.get("data:text/html," + html);
+                        Select state = new Select(driver.findElement(By.id("state")));
+                        new WebDriverWait(driver, Duration.ofSeconds(5)).until(d -> state.getOptions().size() > 1);
+                        state.selectByVisibleText("Goa");
+                        System.out.println("Selected: " + state.getFirstSelectedOption().getText());
+                    } finally {
+                        driver.quit();
+                    }
+                }
+            }
+            ```
+            Expected output:
+            ```text
+            Selected: Goa
+            ```
+            Why: selecting before options arrive throws NoSuchElementException ("Cannot locate option").
+        - q: 'Program: Measure how long an element takes to appear'
+          a: |
+            Time a wait to spot slow pages in a test log.
+            ```java
+            import java.time.Duration;
+            import org.openqa.selenium.By;
+            import org.openqa.selenium.WebDriver;
+            import org.openqa.selenium.chrome.ChromeDriver;
+            import org.openqa.selenium.support.ui.ExpectedConditions;
+            import org.openqa.selenium.support.ui.WebDriverWait;
+
+            public class TimeAWait {
+                public static void main(String[] args) {
+                    WebDriver driver = new ChromeDriver();
+                    try {
+                        driver.get("data:text/html,<script>setTimeout(()=>document.body.innerHTML='<h2 id=d>Dashboard</h2>',1200)</script>");
+                        long start = System.nanoTime();
+                        new WebDriverWait(driver, Duration.ofSeconds(10)).until(ExpectedConditions.visibilityOfElementLocated(By.id("d")));
+                        long ms = (System.nanoTime() - start) / 1_000_000;
+                        System.out.println("Dashboard appeared within 2s: " + (ms < 2000));
+                    } finally {
+                        driver.quit();
+                    }
+                }
+            }
+            ```
+            Expected output:
+            ```text
+            Dashboard appeared within 2s: true
+            ```
+            Why: functional tests are not load tests, but logging wait times reveals pages that are getting slower.
+        - q: 'Program: Wait that ignores ElementClickInterceptedException'
+          a: |
+            Retry the click while an overlay fades out.
+            ```java
+            import java.time.Duration;
+            import org.openqa.selenium.By;
+            import org.openqa.selenium.ElementClickInterceptedException;
+            import org.openqa.selenium.WebDriver;
+            import org.openqa.selenium.chrome.ChromeDriver;
+            import org.openqa.selenium.support.ui.WebDriverWait;
+
+            public class WaitPastOverlay {
+                public static void main(String[] args) {
+                    String html = "<button id='b' onclick=\"document.title='ok'\">Continue</button>"
+                            + "<div id='ov' style='position:fixed;top:0;left:0;width:100%;height:100%;background:#0003'></div>"
+                            + "<script>setTimeout(()=>document.getElementById('ov').remove(),1200)</script>";
+                    WebDriver driver = new ChromeDriver();
+                    try {
+                        driver.get("data:text/html," + html.replace("#", "%23"));
+                        new WebDriverWait(driver, Duration.ofSeconds(5))
+                                .ignoring(ElementClickInterceptedException.class)
+                                .until(d -> { d.findElement(By.id("b")).click(); return true; });
+                        System.out.println("Title: " + driver.getTitle());
+                    } finally {
+                        driver.quit();
+                    }
+                }
+            }
+            ```
+            Expected output:
+            ```text
+            Title: ok
+            ```
+            Why: '#' must be encoded as %23 in data: URLs, or the browser treats the rest as a fragment.

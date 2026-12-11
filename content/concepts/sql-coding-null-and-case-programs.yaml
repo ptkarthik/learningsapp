@@ -1,0 +1,713 @@
+slug: sql-coding-null-and-case-programs
+title: 'SQL Coding Programs: NULL Handling and CASE Expressions'
+summary: 'Complete, runnable SQL programs on NULL — IS NULL vs = NULL, three-valued logic, NULL in arithmetic, concatenation, aggregates, ORDER BY, DISTINCT, joins and NOT IN, COALESCE, NULLIF, IFNULL, NULL-safe comparison — and on CASE: simple and searched CASE, CASE in SELECT, WHERE, ORDER BY, GROUP BY and UPDATE, IIF and bucketing — each with its own setup, the real result table and MySQL/PostgreSQL notes.'
+baseDifficulty: intermediate
+estMinutes: 34
+technologies:
+- sql
+techVersionNote: Queries run on SQLite 3.45; notes cover MySQL 8 and PostgreSQL 16+. Written content-first; answers not yet audited.
+provenance:
+  authorKind: ai
+  model: claude-opus-5-5
+  promptVersion: iq-1
+prerequisites:
+- slug: sql-for-testers-basics
+  strength: recommended
+objectives:
+  beginner:
+  - Answer the fresher-level questions on this topic clearly, with a small example.
+  intermediate:
+  - Answer 2–5-year-experience questions, including output and coding questions.
+  advanced:
+  - 'Handle senior and scenario questions: trade-offs, internals and design.'
+references:
+- url: https://www.sqlite.org/lang.html
+  title: SQL As Understood By SQLite
+  publisher: SQLite
+  isOfficial: true
+- url: https://www.postgresql.org/docs/current/sql.html
+  title: The SQL Language (PostgreSQL documentation)
+  publisher: PostgreSQL Global Development Group
+  isOfficial: true
+- url: https://dev.mysql.com/doc/refman/8.4/en/sql-statements.html
+  title: 'MySQL 8.4 Reference Manual: SQL Statements'
+  publisher: Oracle
+  isOfficial: true
+levels:
+  beginner:
+    simple_explanation:
+      blocks:
+      - type: heading
+        text: How to use this bank
+      - type: list
+        items:
+        - ★ marks the most-asked queries.
+        - NULL means unknown — any comparison with NULL is unknown, and WHERE keeps only rows that are TRUE.
+        - Use IS NULL / IS NOT NULL, never = NULL.
+        - CASE evaluates WHEN branches top to bottom and returns the first match; without ELSE it returns NULL.
+    interview_questions:
+      blocks:
+      - type: heading
+        text: NULL basics
+      - type: qa
+        items:
+        - q: '★ Query: = NULL vs IS NULL'
+          a: |
+            `col = NULL` is never true; IS NULL is the correct test.
+            ```sql
+            CREATE TABLE employees (id INTEGER, name TEXT, manager_id INTEGER);
+            INSERT INTO employees VALUES (1,'Kavya',NULL),(2,'Asha',1),(3,'Ravi',NULL);
+            SELECT COUNT(*) AS eq_null FROM employees WHERE manager_id = NULL;
+            SELECT COUNT(*) AS is_null FROM employees WHERE manager_id IS NULL;
+            ```
+            Output:
+            ```text
+            eq_null
+            -------
+            0
+            (1 row)
+
+            is_null
+            -------
+            2
+            (1 row)
+            ```
+            Same in every database — the first query is the classic bug.
+        - q: '★ Query: IS NOT NULL'
+          a: |
+            Keep rows where a value is present.
+            ```sql
+            CREATE TABLE users (id INTEGER, email TEXT, phone TEXT);
+            INSERT INTO users VALUES (1,'a@x.com',NULL),(2,NULL,'98765'),(3,'c@x.com','91234');
+            SELECT id FROM users WHERE email IS NOT NULL AND phone IS NOT NULL;
+            ```
+            Output:
+            ```text
+            id
+            --
+            3
+            (1 row)
+            ```
+            Same everywhere.
+        - q: '★ Query: Three-valued logic (TRUE, FALSE, UNKNOWN)'
+          a: |
+            Comparisons with NULL produce NULL (unknown); AND/OR follow special rules.
+            ```sql
+            SELECT NULL = NULL AS eq, NULL <> 1 AS ne, (NULL AND 0) AS null_and_false, (NULL OR 1) AS null_or_true, (NULL AND 1) AS null_and_true;
+            ```
+            Output:
+            ```text
+            eq   | ne   | null_and_false | null_or_true | null_and_true
+            -----+------+----------------+--------------+--------------
+            NULL | NULL | 0              | 1            | NULL
+            (1 row)
+            ```
+            FALSE AND unknown = FALSE; TRUE OR unknown = TRUE; everything else with unknown stays unknown. PostgreSQL shows booleans as t/f/NULL.
+        - q: '★ Query: NULL in arithmetic and concatenation'
+          a: |
+            Any arithmetic with NULL gives NULL.
+            ```sql
+            CREATE TABLE pay (name TEXT, salary INTEGER, bonus INTEGER);
+            INSERT INTO pay VALUES ('Asha',50000,5000),('Ravi',60000,NULL);
+            SELECT name, salary + bonus AS total, salary + COALESCE(bonus, 0) AS total_fixed, 'Bonus: ' || bonus AS label FROM pay;
+            ```
+            Output:
+            ```text
+            name | total | total_fixed | label
+            -----+-------+-------------+------------
+            Asha | 55000 | 55000       | Bonus: 5000
+            Ravi | NULL  | 60000       | NULL
+            (2 rows)
+            ```
+            Same in PostgreSQL. MySQL's CONCAT also returns NULL if any argument is NULL.
+        - q: '★ Query: Aggregates ignore NULL'
+          a: |
+            SUM, AVG, MIN, MAX and COUNT(col) skip NULLs — AVG divides by the non-NULL count.
+            ```sql
+            CREATE TABLE ratings (product TEXT, stars INTEGER);
+            INSERT INTO ratings VALUES ('pen',5),('pen',NULL),('pen',3),('pen',NULL);
+            SELECT COUNT(*) AS all_rows, COUNT(stars) AS rated, SUM(stars) AS total, AVG(stars) AS avg_rated,
+                   AVG(COALESCE(stars, 0)) AS avg_as_zero FROM ratings;
+            ```
+            Output:
+            ```text
+            all_rows | rated | total | avg_rated | avg_as_zero
+            ---------+-------+-------+-----------+------------
+            4        | 2     | 8     | 4.0       | 2.0
+            (1 row)
+            ```
+            Interviewers ask "what is AVG of 5, NULL, 3?" — 4, not 2.67.
+        - q: 'Query: NULL in DISTINCT and GROUP BY'
+          a: |
+            All NULLs are treated as one group.
+            ```sql
+            CREATE TABLE employees (name TEXT, dept TEXT);
+            INSERT INTO employees VALUES ('a','QA'),('b',NULL),('c','QA'),('d',NULL),('e','Dev');
+            SELECT DISTINCT dept FROM employees ORDER BY dept;
+            SELECT dept, COUNT(*) AS cnt FROM employees GROUP BY dept ORDER BY dept;
+            ```
+            Output:
+            ```text
+            dept
+            ----
+            NULL
+            Dev
+            QA
+            (3 rows)
+
+            dept | cnt
+            -----+----
+            NULL | 2
+            Dev  | 1
+            QA   | 2
+            (3 rows)
+            ```
+            Same in MySQL and PostgreSQL (NULLs sort first in SQLite/MySQL, last in PostgreSQL ASC).
+        - q: 'Query: NULL in UNIQUE columns'
+          a: |
+            Most databases allow several NULLs in a UNIQUE column.
+            ```sql
+            CREATE TABLE users (id INTEGER, passport TEXT UNIQUE);
+            INSERT INTO users VALUES (1,NULL),(2,NULL),(3,'P123');
+            SELECT COUNT(*) AS rows_with_null_passport FROM users WHERE passport IS NULL;
+            INSERT INTO users VALUES (4,'P123'); -- expect error
+            ```
+            Output:
+            ```text
+            rows_with_null_passport
+            -----------------------
+            2
+            (1 row)
+
+            Error: UNIQUE constraint failed: users.passport
+            ```
+            MySQL and PostgreSQL also allow multiple NULLs; PostgreSQL 15+ can forbid it with `UNIQUE NULLS NOT DISTINCT`. SQL Server allows only one NULL.
+      - type: heading
+        text: COALESCE, IFNULL and NULLIF
+      - type: qa
+        items:
+        - q: '★ Query: COALESCE — first non-NULL value'
+          a: |
+            COALESCE returns the first argument that is not NULL.
+            ```sql
+            CREATE TABLE contacts (name TEXT, mobile TEXT, office TEXT, email TEXT);
+            INSERT INTO contacts VALUES ('Asha','9876',NULL,'a@x.com'),('Ravi',NULL,'0201','r@x.com'),('Meera',NULL,NULL,'m@x.com'),('Om',NULL,NULL,NULL);
+            SELECT name, COALESCE(mobile, office, email, 'no contact') AS best_contact FROM contacts;
+            ```
+            Output:
+            ```text
+            name  | best_contact
+            ------+-------------
+            Asha  | 9876
+            Ravi  | 0201
+            Meera | m@x.com
+            Om    | no contact
+            (4 rows)
+            ```
+            Standard SQL — same in MySQL and PostgreSQL.
+        - q: 'Query: IFNULL and IIF (two-argument shortcuts)'
+          a: |
+            IFNULL(a, b) = COALESCE(a, b); IIF(cond, a, b) is a short CASE.
+            ```sql
+            CREATE TABLE stock (item TEXT, qty INTEGER);
+            INSERT INTO stock VALUES ('pen',5),('ink',NULL),('pad',0);
+            SELECT item, IFNULL(qty, 0) AS qty, IIF(IFNULL(qty, 0) > 0, 'in stock', 'out of stock') AS status FROM stock;
+            ```
+            Output:
+            ```text
+            item | qty | status
+            -----+-----+-------------
+            pen  | 5   | in stock
+            ink  | 0   | out of stock
+            pad  | 0   | out of stock
+            (3 rows)
+            ```
+            MySQL: IFNULL and IF(cond, a, b). PostgreSQL: only COALESCE and CASE. SQL Server: ISNULL and IIF. Oracle: NVL.
+        - q: '★ Query: NULLIF to avoid division by zero'
+          a: |
+            NULLIF(a, b) returns NULL when a = b; dividing by NULL gives NULL instead of an error.
+            ```sql
+            CREATE TABLE campaigns (name TEXT, clicks INTEGER, impressions INTEGER);
+            INSERT INTO campaigns VALUES ('A',50,1000),('B',0,0),('C',30,600);
+            SELECT name, ROUND(100.0 * clicks / NULLIF(impressions, 0), 2) AS ctr_pct FROM campaigns;
+            ```
+            Output:
+            ```text
+            name | ctr_pct
+            -----+--------
+            A    | 5.0
+            B    | NULL
+            C    | 5.0
+            (3 rows)
+            ```
+            SQLite returns NULL for division by zero anyway, but PostgreSQL raises "division by zero" and MySQL (strict mode) warns — NULLIF makes the query portable.
+        - q: 'Query: NULLIF to turn empty strings into NULL'
+          a: |
+            Clean blank values before counting.
+            ```sql
+            CREATE TABLE users (name TEXT, city TEXT);
+            INSERT INTO users VALUES ('a','Pune'),('b',''),('c','  '),('d',NULL);
+            SELECT COUNT(city) AS non_null, COUNT(NULLIF(TRIM(city), '')) AS really_filled FROM users;
+            ```
+            Output:
+            ```text
+            non_null | really_filled
+            ---------+--------------
+            3        | 1
+            (1 row)
+            ```
+            Oracle treats '' as NULL automatically; MySQL, PostgreSQL and SQLite do not.
+        - q: 'Query: COALESCE for a default in a LEFT JOIN'
+          a: |
+            Replace the NULL that LEFT JOIN produces with 0.
+            ```sql
+            CREATE TABLE products (id INTEGER, title TEXT);
+            CREATE TABLE sales (product_id INTEGER, qty INTEGER);
+            INSERT INTO products VALUES (1,'pen'),(2,'ink'),(3,'pad');
+            INSERT INTO sales VALUES (1,5),(1,2),(3,1);
+            SELECT p.title, COALESCE(SUM(s.qty), 0) AS sold FROM products p LEFT JOIN sales s ON s.product_id = p.id GROUP BY p.id, p.title ORDER BY p.id;
+            ```
+            Output:
+            ```text
+            title | sold
+            ------+-----
+            pen   | 7
+            ink   | 0
+            pad   | 1
+            (3 rows)
+            ```
+            Same everywhere.
+  intermediate:
+    interview_questions:
+      blocks:
+      - type: heading
+        text: NULL traps
+      - type: qa
+        items:
+        - q: '★ Query: NOT IN with a NULL in the list'
+          a: |
+            NOT IN returns no rows when the list contains NULL.
+            ```sql
+            CREATE TABLE t (v INTEGER);
+            INSERT INTO t VALUES (1),(2),(3);
+            SELECT COUNT(*) AS plain_not_in FROM t WHERE v NOT IN (1, 5);
+            SELECT COUNT(*) AS not_in_with_null FROM t WHERE v NOT IN (1, NULL);
+            ```
+            Output:
+            ```text
+            plain_not_in
+            ------------
+            2
+            (1 row)
+
+            not_in_with_null
+            ----------------
+            0
+            (1 row)
+            ```
+            `v NOT IN (1, NULL)` = `v <> 1 AND v <> NULL` → never TRUE. Same in every database.
+        - q: '★ Query: <> filter silently drops NULL rows'
+          a: |
+            `status <> 'CLOSED'` does not return rows where status is NULL.
+            ```sql
+            CREATE TABLE tickets (id INTEGER, status TEXT);
+            INSERT INTO tickets VALUES (1,'OPEN'),(2,'CLOSED'),(3,NULL),(4,'OPEN');
+            SELECT COUNT(*) AS not_closed_naive FROM tickets WHERE status <> 'CLOSED';
+            SELECT COUNT(*) AS not_closed_correct FROM tickets WHERE status <> 'CLOSED' OR status IS NULL;
+            ```
+            Output:
+            ```text
+            not_closed_naive
+            ----------------
+            2
+            (1 row)
+
+            not_closed_correct
+            ------------------
+            3
+            (1 row)
+            ```
+            A frequent source of wrong test counts. PostgreSQL: `status IS DISTINCT FROM 'CLOSED'`.
+        - q: '★ Query: NULL-safe equality'
+          a: |
+            Compare values treating two NULLs as equal.
+            ```sql
+            CREATE TABLE a (id INTEGER, city TEXT);
+            CREATE TABLE b (id INTEGER, city TEXT);
+            INSERT INTO a VALUES (1,'Pune'),(2,NULL),(3,'Goa');
+            INSERT INTO b VALUES (1,'Pune'),(2,NULL),(3,'Agra');
+            SELECT a.id, a.city = b.city AS plain_eq, a.city IS b.city AS null_safe_eq FROM a JOIN b ON b.id = a.id;
+            ```
+            Output:
+            ```text
+            id | plain_eq | null_safe_eq
+            ---+----------+-------------
+            1  | 1        | 1
+            2  | NULL     | 1
+            3  | 0        | 0
+            (3 rows)
+            ```
+            PostgreSQL: `IS NOT DISTINCT FROM`; MySQL: `<=>`. SQLite: `IS` / `IS NOT`.
+        - q: 'Query: Joining on a nullable column loses rows'
+          a: |
+            NULL keys never match in a join.
+            ```sql
+            CREATE TABLE left_t (k TEXT, v INTEGER);
+            CREATE TABLE right_t (k TEXT, w INTEGER);
+            INSERT INTO left_t VALUES ('a',1),(NULL,2);
+            INSERT INTO right_t VALUES ('a',10),(NULL,20);
+            SELECT COUNT(*) AS inner_matches FROM left_t l JOIN right_t r ON l.k = r.k;
+            SELECT COUNT(*) AS null_safe_matches FROM left_t l JOIN right_t r ON l.k IS r.k;
+            ```
+            Output:
+            ```text
+            inner_matches
+            -------------
+            1
+            (1 row)
+
+            null_safe_matches
+            -----------------
+            2
+            (1 row)
+            ```
+            When comparing two tables in QA, NULL-safe joins stop NULL-key rows looking "missing".
+        - q: 'Query: COUNT(DISTINCT) ignores NULL'
+          a: |
+            NULL is not counted as a distinct value.
+            ```sql
+            CREATE TABLE t (v TEXT);
+            INSERT INTO t VALUES ('a'),('b'),(NULL),('a'),(NULL);
+            SELECT COUNT(DISTINCT v) AS distinct_non_null, (SELECT COUNT(*) FROM (SELECT DISTINCT v FROM t)) AS distinct_rows FROM t;
+            ```
+            Output:
+            ```text
+            distinct_non_null | distinct_rows
+            ------------------+--------------
+            2                 | 3
+            (1 row)
+            ```
+            DISTINCT rows include one NULL row; COUNT(DISTINCT v) does not count it.
+        - q: 'Query: NULL and string length/comparison functions'
+          a: |
+            Most functions return NULL for NULL input.
+            ```sql
+            SELECT UPPER(NULL) AS up, LENGTH(NULL) AS len, SUBSTR(NULL, 1, 2) AS sub, NULL LIKE '%' AS like_any, COALESCE(NULL LIKE '%', 0) AS fixed;
+            ```
+            Output:
+            ```text
+            up   | len  | sub  | like_any | fixed
+            -----+------+------+----------+------
+            NULL | NULL | NULL | NULL     | 0
+            (1 row)
+            ```
+            `col LIKE '%'` does not match NULL — use `col IS NULL OR …` when you want everything.
+        - q: 'Query: Percentage of NULLs per column (data-quality profile)'
+          a: |
+            Count NULLs column by column.
+            ```sql
+            CREATE TABLE customers (id INTEGER, email TEXT, phone TEXT, city TEXT);
+            INSERT INTO customers VALUES (1,'a@x',NULL,'Pune'),(2,NULL,NULL,'Goa'),(3,'c@x','999',NULL),(4,'d@x',NULL,'Agra');
+            SELECT ROUND(100.0 * SUM(email IS NULL) / COUNT(*), 1) AS email_null_pct,
+                   ROUND(100.0 * SUM(phone IS NULL) / COUNT(*), 1) AS phone_null_pct,
+                   ROUND(100.0 * SUM(city IS NULL) / COUNT(*), 1) AS city_null_pct
+            FROM customers;
+            ```
+            Output:
+            ```text
+            email_null_pct | phone_null_pct | city_null_pct
+            ---------------+----------------+--------------
+            25.0           | 75.0           | 25.0
+            (1 row)
+            ```
+            PostgreSQL: `SUM(CASE WHEN email IS NULL THEN 1 ELSE 0 END)` or `COUNT(*) FILTER (WHERE email IS NULL)`.
+      - type: heading
+        text: CASE expressions
+      - type: qa
+        items:
+        - q: '★ Query: Searched CASE — salary bands'
+          a: |
+            CASE WHEN … THEN … ELSE … END returns a value per row.
+            ```sql
+            CREATE TABLE employees (name TEXT, salary INTEGER);
+            INSERT INTO employees VALUES ('Asha',35000),('Ravi',62000),('Meera',95000),('Om',50000);
+            SELECT name, salary,
+              CASE WHEN salary >= 90000 THEN 'High' WHEN salary >= 50000 THEN 'Medium' ELSE 'Low' END AS band
+            FROM employees ORDER BY salary;
+            ```
+            Output:
+            ```text
+            name  | salary | band
+            ------+--------+-------
+            Asha  | 35000  | Low
+            Om    | 50000  | Medium
+            Ravi  | 62000  | Medium
+            Meera | 95000  | High
+            (4 rows)
+            ```
+            Order matters: the first true WHEN wins. Same everywhere.
+        - q: '★ Query: Simple CASE — map codes to labels'
+          a: |
+            `CASE col WHEN value THEN …` compares one expression with several values.
+            ```sql
+            CREATE TABLE responses (id INTEGER, code INTEGER);
+            INSERT INTO responses VALUES (1,200),(2,404),(3,500),(4,201),(5,302);
+            SELECT id, code, CASE code WHEN 200 THEN 'OK' WHEN 201 THEN 'Created' WHEN 404 THEN 'Not Found' WHEN 500 THEN 'Server Error' ELSE 'Other' END AS label FROM responses;
+            ```
+            Output:
+            ```text
+            id | code | label
+            ---+------+-------------
+            1  | 200  | OK
+            2  | 404  | Not Found
+            3  | 500  | Server Error
+            4  | 201  | Created
+            5  | 302  | Other
+            (5 rows)
+            ```
+            Simple CASE cannot match NULL (`CASE x WHEN NULL` never fires) — use `CASE WHEN x IS NULL`.
+        - q: 'Query: CASE without ELSE returns NULL'
+          a: |
+            Missing ELSE means NULL for unmatched rows.
+            ```sql
+            CREATE TABLE t (v INTEGER);
+            INSERT INTO t VALUES (1),(2),(3);
+            SELECT v, CASE WHEN v = 1 THEN 'one' WHEN v = 2 THEN 'two' END AS word FROM t;
+            ```
+            Output:
+            ```text
+            v | word
+            --+-----
+            1 | one
+            2 | two
+            3 | NULL
+            (3 rows)
+            ```
+            Always add ELSE when the consumer cannot handle NULL.
+        - q: 'Query: CASE in WHERE (conditional filter)'
+          a: |
+            Different rule per category.
+            ```sql
+            CREATE TABLE orders (id INTEGER, tier TEXT, amount INTEGER);
+            INSERT INTO orders VALUES (1,'gold',400),(2,'gold',600),(3,'silver',900),(4,'silver',1200),(5,'basic',2000);
+            SELECT id, tier, amount FROM orders
+            WHERE amount > CASE tier WHEN 'gold' THEN 500 WHEN 'silver' THEN 1000 ELSE 1500 END ORDER BY id;
+            ```
+            Output:
+            ```text
+            id | tier   | amount
+            ---+--------+-------
+            2  | gold   | 600
+            4  | silver | 1200
+            5  | basic  | 2000
+            (3 rows)
+            ```
+            Same everywhere.
+        - q: 'Query: CASE inside an aggregate (count by condition)'
+          a: |
+            Count rows per band without GROUP BY on the band.
+            ```sql
+            CREATE TABLE api_calls (endpoint TEXT, ms INTEGER);
+            INSERT INTO api_calls VALUES ('/a',120),('/a',900),('/b',300),('/b',2100),('/a',50),('/b',700);
+            SELECT endpoint,
+              SUM(CASE WHEN ms < 200 THEN 1 ELSE 0 END) AS fast,
+              SUM(CASE WHEN ms BETWEEN 200 AND 1000 THEN 1 ELSE 0 END) AS ok,
+              SUM(CASE WHEN ms > 1000 THEN 1 ELSE 0 END) AS slow
+            FROM api_calls GROUP BY endpoint ORDER BY endpoint;
+            ```
+            Output:
+            ```text
+            endpoint | fast | ok | slow
+            ---------+------+----+-----
+            /a       | 2    | 1  | 0
+            /b       | 0    | 2  | 1
+            (2 rows)
+            ```
+            Same everywhere.
+  advanced:
+    interview_questions:
+      blocks:
+      - type: heading
+        text: CASE in DML and tricky cases
+      - type: qa
+        items:
+        - q: '★ Query: UPDATE with CASE — different raise per department'
+          a: |
+            One statement applies several rules.
+            ```sql
+            CREATE TABLE employees (id INTEGER, dept TEXT, salary INTEGER);
+            INSERT INTO employees VALUES (1,'QA',50000),(2,'Dev',70000),(3,'Ops',40000),(4,'HR',45000);
+            UPDATE employees SET salary = CASE dept WHEN 'QA' THEN salary * 110 / 100 WHEN 'Dev' THEN salary * 105 / 100 ELSE salary END;
+            SELECT * FROM employees;
+            ```
+            Output:
+            ```text
+            id | dept | salary
+            ---+------+-------
+            1  | QA   | 55000
+            2  | Dev  | 73500
+            3  | Ops  | 40000
+            4  | HR   | 45000
+            (4 rows)
+            ```
+            Without ELSE salary, Ops and HR would be set to NULL — a dangerous bug.
+        - q: 'Query: CASE with ORDER BY — NULLs last in any database'
+          a: |
+            Sort NULL keys after the others without NULLS LAST.
+            ```sql
+            CREATE TABLE tasks (title TEXT, due TEXT);
+            INSERT INTO tasks VALUES ('a','2026-03-05'),('b',NULL),('c','2026-03-01'),('d',NULL);
+            SELECT title, due FROM tasks ORDER BY CASE WHEN due IS NULL THEN 1 ELSE 0 END, due, title;
+            ```
+            Output:
+            ```text
+            title | due
+            ------+-----------
+            c     | 2026-03-01
+            a     | 2026-03-05
+            b     | NULL
+            d     | NULL
+            (4 rows)
+            ```
+            Portable to MySQL, which has no NULLS LAST.
+        - q: 'Query: CASE in GROUP BY (group by a derived category)'
+          a: |
+            Build the category with CASE and group by it.
+            ```sql
+            CREATE TABLE orders (id INTEGER, amount INTEGER);
+            INSERT INTO orders VALUES (1,50),(2,150),(3,90),(4,700),(5,1200),(6,300);
+            SELECT CASE WHEN amount < 100 THEN 'small' WHEN amount < 1000 THEN 'medium' ELSE 'large' END AS size, COUNT(*) AS orders, SUM(amount) AS total
+            FROM orders GROUP BY size ORDER BY MIN(amount);
+            ```
+            Output:
+            ```text
+            size   | orders | total
+            -------+--------+------
+            small  | 2      | 140
+            medium | 3      | 1150
+            large  | 1      | 1200
+            (3 rows)
+            ```
+            PostgreSQL allows grouping by the output alias too; for full portability repeat the CASE in GROUP BY.
+        - q: 'Query: Nested CASE'
+          a: |
+            CASE can return another CASE.
+            ```sql
+            CREATE TABLE tests (name TEXT, status TEXT, retries INTEGER);
+            INSERT INTO tests VALUES ('t1','PASS',0),('t2','PASS',2),('t3','FAIL',3),('t4','SKIP',0);
+            SELECT name, CASE status
+              WHEN 'PASS' THEN CASE WHEN retries > 0 THEN 'flaky pass' ELSE 'clean pass' END
+              WHEN 'FAIL' THEN 'failed' ELSE 'not run' END AS verdict FROM tests;
+            ```
+            Output:
+            ```text
+            name | verdict
+            -----+-----------
+            t1   | clean pass
+            t2   | flaky pass
+            t3   | failed
+            t4   | not run
+            (4 rows)
+            ```
+            Same everywhere.
+        - q: 'Query: CASE returning mixed types'
+          a: |
+            SQLite allows mixed result types; strict databases need one compatible type.
+            ```sql
+            SELECT CASE WHEN 1 = 1 THEN 10 ELSE 'ten' END AS v, typeof(CASE WHEN 1 = 1 THEN 10 ELSE 'ten' END) AS t;
+            ```
+            Output:
+            ```text
+            v  | t
+            ---+--------
+            10 | integer
+            (1 row)
+            ```
+            PostgreSQL raises "CASE types integer and text cannot be matched"; MySQL converts to a string. Cast branches explicitly.
+        - q: 'Query: Short-circuit evaluation in CASE'
+          a: |
+            Later branches are not evaluated once a WHEN matches — safe for guards.
+            ```sql
+            CREATE TABLE ratios (a INTEGER, b INTEGER);
+            INSERT INTO ratios VALUES (10,2),(5,0),(9,3);
+            SELECT a, b, CASE WHEN b = 0 THEN 'n/a' ELSE CAST(a / b AS TEXT) END AS ratio FROM ratios;
+            ```
+            Output:
+            ```text
+            a  | b | ratio
+            ---+---+------
+            10 | 2 | 5
+            5  | 0 | n/a
+            9  | 3 | 3
+            (3 rows)
+            ```
+            PostgreSQL can still fold constant expressions early, so do not rely on CASE to hide errors in constants.
+        - q: 'Query: Flag rows with any NULL in required columns'
+          a: |
+            Combine IS NULL checks with CASE for a validation report.
+            ```sql
+            CREATE TABLE orders (id INTEGER, customer_id INTEGER, amount INTEGER, created TEXT);
+            INSERT INTO orders VALUES (1,10,100,'2026-03-01'),(2,NULL,50,'2026-03-02'),(3,11,NULL,NULL),(4,12,75,'2026-03-04');
+            SELECT id,
+              TRIM(CASE WHEN customer_id IS NULL THEN 'customer_id ' ELSE '' END ||
+                   CASE WHEN amount IS NULL THEN 'amount ' ELSE '' END ||
+                   CASE WHEN created IS NULL THEN 'created' ELSE '' END) AS missing
+            FROM orders WHERE customer_id IS NULL OR amount IS NULL OR created IS NULL;
+            ```
+            Output:
+            ```text
+            id | missing
+            ---+---------------
+            2  | customer_id
+            3  | amount created
+            (2 rows)
+            ```
+            MySQL: use CONCAT_WS(' ', IF(customer_id IS NULL,'customer_id',NULL), …).
+        - q: 'Query: Boolean expressions return 0/1 in SQLite'
+          a: |
+            Comparisons can be summed directly.
+            ```sql
+            CREATE TABLE results (status TEXT);
+            INSERT INTO results VALUES ('PASS'),('FAIL'),('PASS'),(NULL);
+            SELECT SUM(status = 'PASS') AS passes, SUM(status = 'FAIL') AS fails, SUM(status IS NULL) AS unknown FROM results;
+            ```
+            Output:
+            ```text
+            passes | fails | unknown
+            -------+-------+--------
+            2      | 1     | 1
+            (1 row)
+            ```
+            Works in MySQL too. PostgreSQL needs `SUM((status = 'PASS')::int)` or CASE.
+        - q: 'Query: GREATEST/LEAST with NULL'
+          a: |
+            SQLite's multi-argument MAX/MIN return NULL if any argument is NULL.
+            ```sql
+            SELECT MAX(3, 7, 5) AS greatest, MIN(3, 7, 5) AS least, MAX(3, NULL, 5) AS with_null, MAX(3, COALESCE(NULL, 0), 5) AS fixed;
+            ```
+            Output:
+            ```text
+            greatest | least | with_null | fixed
+            ---------+-------+-----------+------
+            7        | 3     | NULL      | 5
+            (1 row)
+            ```
+            MySQL GREATEST returns NULL too; PostgreSQL GREATEST ignores NULLs and returns 5.
+        - q: 'Query: Replacing NULL in output for reports'
+          a: |
+            Show a readable placeholder without changing the data.
+            ```sql
+            CREATE TABLE defects (id INTEGER, assignee TEXT, fixed_in TEXT);
+            INSERT INTO defects VALUES (1,'asha','1.2'),(2,NULL,NULL),(3,'ravi',NULL);
+            SELECT id, COALESCE(assignee, '(unassigned)') AS assignee, COALESCE(fixed_in, 'open') AS fixed_in FROM defects;
+            ```
+            Output:
+            ```text
+            id | assignee     | fixed_in
+            ---+--------------+---------
+            1  | asha         | 1.2
+            2  | (unassigned) | open
+            3  | ravi         | open
+            (3 rows)
+            ```
+            Same in all three.

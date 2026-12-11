@@ -1,0 +1,317 @@
+slug: selenium-bidi-console-logs
+title: Selenium BiDi Console Logs and JavaScript Errors — Catch Front-end Errors During UI Tests
+summary: Turn on WebDriver BiDi and listen to the browser console and to uncaught JavaScript exceptions while a test runs,
+  so front-end errors fail the test instead of going unnoticed.
+baseDifficulty: intermediate
+estMinutes: 30
+technologies:
+- selenium
+- java
+- python
+techVersionNote: Selenium 4.54.0 (Java and Python), JUnit 6.1.3, Surefire 3.6.1, Java 21 (release 17), pytest 9.2.0, Chrome
+  158 headless.
+provenance:
+  authorKind: ai
+  model: claude-opus-5-5
+  promptVersion: deep-selenium-1
+prerequisites:
+- slug: selenium-browser-options
+  strength: recommended
+- slug: selenium-practice-widgets-site
+  strength: recommended
+objectives:
+  beginner:
+  - Collect console messages and JavaScript errors during a test.
+  intermediate:
+  - Fail tests on front-end errors from a base class.
+references:
+- url: https://www.selenium.dev/documentation/webdriver/bidi/
+  title: WebDriver BiDi
+  publisher: Selenium
+  isOfficial: true
+- url: https://www.selenium.dev/documentation/webdriver/bidi/logging/
+  title: BiDi logging
+  publisher: Selenium
+  isOfficial: true
+- url: https://w3c.github.io/webdriver-bidi/
+  title: WebDriver BiDi specification
+  publisher: W3C
+  isOfficial: true
+levels:
+  beginner:
+    what_is:
+      blocks:
+      - type: paragraph
+        text: 'WebDriver BiDi is the two-way successor of classic WebDriver: besides sending commands, the browser pushes
+          events to the test. `LogInspector` (Java) and `driver.script` handlers (Python) receive console messages (`console.log/warn/error`)
+          and uncaught JavaScript exceptions as they happen.'
+    why_exists:
+      blocks:
+      - type: paragraph
+        text: 'A page can look fine while its JavaScript throws errors: a widget silently stops working, analytics breaks,
+          a later click does nothing. Collecting console errors during every UI test turns these hidden failures into visible
+          ones.'
+    simple_explanation:
+      blocks:
+      - type: table
+        headers:
+        - Step
+        - Java
+        - Python
+        rows:
+        - - Enable BiDi
+          - '`options.enableBiDi()`'
+          - '`options.enable_bidi = True`'
+        - - Console messages
+          - '`new LogInspector(driver).onConsoleEntry(list::add)`'
+          - '`driver.script.add_console_message_handler(list.append)`'
+        - - Uncaught errors
+          - '`logs.onJavaScriptException(list::add)`'
+          - '`driver.script.add_javascript_error_handler(list.append)`'
+        - - Entry details
+          - '`getLevel()`, `getText()`, `getStackTrace()`'
+          - '`.level`, `.text`, `.stacktrace`'
+    practical_implementation:
+      blocks:
+      - type: callout
+        tone: note
+        text: 'Run the practice widgets site first (`node practice-widgets.mjs`, lesson selenium-practice-widgets-site). The
+          tests read its address from the `WIDGETS_URL` environment variable and default to http://localhost:3335. Java: `mvn
+          test -Dtest=ClassName`. Python: `pip install selenium pytest`, then `pytest tests/` from the project folder.'
+      - type: code
+        language: xml
+        caption: pom.xml
+        code: |
+          <?xml version="1.0" encoding="UTF-8"?>
+          <project xmlns="http://maven.apache.org/POM/4.0.0">
+            <modelVersion>4.0.0</modelVersion>
+            <groupId>com.example</groupId>
+            <artifactId>widget-tests</artifactId>
+            <version>1.0-SNAPSHOT</version>
+
+            <properties>
+              <maven.compiler.release>17</maven.compiler.release>
+              <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
+            </properties>
+
+            <dependencies>
+              <dependency>
+                <groupId>org.seleniumhq.selenium</groupId>
+                <artifactId>selenium-java</artifactId>
+                <version>4.54.0</version>
+                <scope>test</scope>
+              </dependency>
+              <dependency>
+                <groupId>org.junit.jupiter</groupId>
+                <artifactId>junit-jupiter</artifactId>
+                <version>6.1.3</version>
+                <scope>test</scope>
+              </dependency>
+            </dependencies>
+
+            <build>
+              <plugins>
+                <plugin>
+                  <groupId>org.apache.maven.plugins</groupId>
+                  <artifactId>maven-surefire-plugin</artifactId>
+                  <version>3.6.1</version>
+                </plugin>
+              </plugins>
+            </build>
+          </project>
+      - type: code
+        language: java
+        caption: src/test/java/com/example/widgets/WidgetsBase.java
+        code: |
+          package com.example.widgets;
+
+          import java.time.Duration;
+          import org.junit.jupiter.api.AfterEach;
+          import org.junit.jupiter.api.BeforeEach;
+          import org.openqa.selenium.WebDriver;
+          import org.openqa.selenium.chrome.ChromeDriver;
+          import org.openqa.selenium.chrome.ChromeOptions;
+          import org.openqa.selenium.support.ui.WebDriverWait;
+
+          /** Starts a headless Chrome for each test and points it at the practice widgets site. */
+          abstract class WidgetsBase {
+
+              static final String BASE_URL = System.getenv().getOrDefault("WIDGETS_URL", "http://localhost:3335");
+              WebDriver driver;
+              WebDriverWait wait;
+
+              ChromeOptions options() {
+                  return new ChromeOptions().addArguments("--headless=new", "--window-size=1280,900");
+              }
+
+              @BeforeEach
+              void startBrowser() {
+                  driver = new ChromeDriver(options());
+                  wait = new WebDriverWait(driver, Duration.ofSeconds(5));
+              }
+
+              @AfterEach
+              void quitBrowser() {
+                  if (driver != null) {
+                      driver.quit();
+                  }
+              }
+
+              void open(String path) {
+                  driver.get(BASE_URL + path);
+              }
+          }
+      - type: code
+        language: python
+        caption: tests/conftest.py
+        code: |
+          import os
+
+          import pytest
+          from selenium import webdriver
+          from selenium.webdriver.support.ui import WebDriverWait
+
+          BASE_URL = os.environ.get("WIDGETS_URL", "http://localhost:3335")
+
+
+          @pytest.fixture
+          def driver():
+              options = webdriver.ChromeOptions()
+              options.add_argument("--headless=new")
+              options.add_argument("--window-size=1280,900")
+              driver = webdriver.Chrome(options=options)
+              yield driver
+              driver.quit()
+
+
+          @pytest.fixture
+          def wait(driver):
+              return WebDriverWait(driver, 5)
+
+
+          @pytest.fixture
+          def open_page(driver):
+              return lambda path: driver.get(BASE_URL + path)
+      - type: code
+        language: java
+        caption: src/test/java/com/example/widgets/ConsoleLogsTest.java
+        code: |
+          package com.example.widgets;
+
+          import static org.junit.jupiter.api.Assertions.assertEquals;
+
+          import java.util.List;
+          import java.util.Set;
+          import java.util.concurrent.CopyOnWriteArrayList;
+          import java.util.stream.Collectors;
+          import org.junit.jupiter.api.Test;
+          import org.openqa.selenium.By;
+          import org.openqa.selenium.WebDriver;
+          import org.openqa.selenium.bidi.log.ConsoleLogEntry;
+          import org.openqa.selenium.bidi.log.JavascriptLogEntry;
+          import org.openqa.selenium.bidi.module.LogInspector;
+          import org.openqa.selenium.chrome.ChromeOptions;
+
+          class ConsoleLogsTest extends WidgetsBase {
+
+              @Override
+              ChromeOptions options() {
+                  ChromeOptions options = super.options();
+                  options.enableBiDi();                                         // opens the WebDriver BiDi connection
+                  return options;
+              }
+
+              @Test
+              void collectConsoleMessagesAndJavaScriptErrors() {
+                  List<ConsoleLogEntry> console = new CopyOnWriteArrayList<>();
+                  List<JavascriptLogEntry> errors = new CopyOnWriteArrayList<>();
+                  try (LogInspector logs = new LogInspector(driver)) {
+                      logs.onConsoleEntry(console::add);
+                      logs.onJavaScriptException(errors::add);
+
+                      open("/console-errors");
+                      driver.findElement(By.id("throw-error")).click();
+                      wait.until(d -> console.size() >= 3 && !errors.isEmpty());
+                  }
+
+                  assertEquals(Set.of("info:page loaded", "warn:deprecated widget used", "error:price service slow"),
+                      console.stream().map(e -> e.getLevel() + ":" + e.getText()).collect(Collectors.toSet())); // order may vary
+                  assertEquals("Error: Checkout crashed", errors.get(0).getText());
+              }
+          }
+      - type: code
+        language: python
+        caption: tests/test_console_logs.py
+        code: |
+          from selenium import webdriver
+          from selenium.webdriver.common.by import By
+          from selenium.webdriver.support.ui import WebDriverWait
+
+          from conftest import BASE_URL
+
+
+          def test_console_messages_and_javascript_errors():
+              options = webdriver.ChromeOptions()
+              options.add_argument("--headless=new")
+              options.enable_bidi = True
+              driver = webdriver.Chrome(options=options)
+              messages, errors = [], []
+              try:
+                  driver.script.add_console_message_handler(messages.append)
+                  driver.script.add_javascript_error_handler(errors.append)
+                  driver.get(BASE_URL + "/console-errors")
+                  driver.find_element(By.ID, "throw-error").click()
+                  WebDriverWait(driver, 5).until(lambda d: len(messages) >= 3 and errors)
+
+                  assert {m.text for m in messages} == {"page loaded", "deprecated widget used", "price service slow"}
+                  assert errors[0].text == "Error: Checkout crashed"
+              finally:
+                  driver.quit()
+      - type: callout
+        tone: tip
+        text: 'When a tester uses this: Register the error listener in the base test and, after each test, fail (or warn)
+          when any JavaScript exception was collected. Keep an allow-list for known third-party noise. Attach the console
+          messages to the report of failed tests.'
+      - type: callout
+        tone: note
+        text: 'The order of console events is not guaranteed: in one of our runs the error arrived before the warning. Compare
+          as a set, or sort by timestamp.'
+    common_mistakes:
+      blocks:
+      - type: list
+        items:
+        - '**Forgetting enableBiDi()** — creating LogInspector fails because the session has no BiDi connection (no webSocketUrl).'
+        - '**Registering listeners after get()** — messages logged during page load are missed.'
+        - '**Asserting the exact order of events** — they arrive asynchronously.'
+        - '**Waiting with Thread.sleep for events** — use a WebDriverWait on the collected list size.'
+    exercises_beginner:
+      blocks:
+      - type: exercise
+        prompt: Collect only console errors (not log or warn) on /console-errors.
+        solution: In the handler, keep entries where `getLevel() == LogLevel.ERROR`; you get `price service slow`.
+    topic_assessment:
+      blocks:
+      - type: qa
+        items:
+        - q: What is the difference between a console error and a JavaScript exception event?
+          a: console.error is a message the code chose to log; a JavaScript exception is an uncaught error thrown by the code.
+  intermediate:
+    internals:
+      blocks:
+      - type: paragraph
+        text: With BiDi enabled the driver returns a `webSocketUrl` capability; Selenium opens a WebSocket and subscribes
+          to `log.entryAdded`. Events are dispatched on a background thread ("BiDi Connection"), so use thread-safe collections
+          such as CopyOnWriteArrayList. BiDi is a W3C standard implemented by Chrome, Edge and Firefox, unlike the Chrome-only
+          DevTools Protocol.
+    scenarios:
+      blocks:
+      - type: paragraph
+        text: A checkout redesign passed every functional test, but the console showed "Cannot read properties of undefined"
+          on the payment step. With the error listener in the base class, the regression suite failed the same day, pointing
+          at a missing null check that broke Apple Pay for some users.
+    exercises_intermediate:
+      blocks:
+      - type: exercise
+        prompt: Add an @AfterEach to a BiDi base class that fails the test if any JavaScript exception was collected.
+        solution: Keep the LogInspector and list as fields created in @BeforeEach; in @AfterEach call `assertTrue(errors.isEmpty(),
+          () -> errors.stream().map(e -> e.getText()).toList().toString())` before quitting.

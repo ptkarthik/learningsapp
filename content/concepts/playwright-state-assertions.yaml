@@ -1,0 +1,336 @@
+slug: playwright-state-assertions
+title: 'Playwright State Assertions: Visible, Hidden, Enabled, Checked and More'
+summary: Every web-first state assertion — toBeVisible, toBeHidden, toBeAttached, toBeEnabled, toBeDisabled, toBeEditable,
+  toBeChecked, toBeFocused, toBeEmpty, toBeInViewport — with what each really checks and the pairs that confuse testers.
+baseDifficulty: intermediate
+estMinutes: 30
+technologies:
+- playwright
+- typescript
+techVersionNote: '@playwright/test 1.65.2 with bundled Chromium, Node.js 24, Windows 11; practice web (port 3450) and practice
+  widgets (port 3453) started by webServer. Examples run.'
+provenance:
+  authorKind: ai
+  model: claude-opus-5-5
+  promptVersion: deep-playwright-2
+prerequisites:
+- slug: playwright-assertions-and-waiting
+  strength: recommended
+objectives:
+  beginner:
+  - Assert element state with web-first assertions.
+  - Tell hidden from detached and disabled from read-only.
+  intermediate:
+  - Assert transient states (toasts, spinners) safely.
+  - Use toBeInViewport with ratio.
+references:
+- url: https://playwright.dev/docs/test-assertions
+  title: Assertions
+  publisher: Playwright
+  isOfficial: true
+- url: https://playwright.dev/docs/api/class-locatorassertions
+  title: LocatorAssertions
+  publisher: Playwright
+  isOfficial: true
+levels:
+  beginner:
+    what_is:
+      blocks:
+      - type: paragraph
+        text: 'State assertions check *how an element is*, not what it says: shown or not, in the DOM or not, usable or not,
+          checked, focused, empty, on screen. Like all web-first assertions they retry until true or until the expect timeout
+          (5 s by default).'
+    why_exists:
+      blocks:
+      - type: paragraph
+        text: 'Many requirements are about state: "the Save button is disabled until the form is valid", "the spinner disappears",
+          "the error field gets focus". Checking them with the exact matcher gives a precise failure message instead of a
+          vague timeout.'
+    analogy:
+      blocks:
+      - type: paragraph
+        text: 'A building inspector''s checklist: is the door there, is it open, is it locked, can a person walk through it.'
+    simple_explanation:
+      blocks:
+      - type: table
+        headers:
+        - Assertion
+        - Passes when
+        rows:
+        - - '`toBeVisible()`'
+          - In the DOM, non-empty box, not `visibility:hidden`
+        - - '`toBeHidden()`'
+          - Not visible **or** not in the DOM
+        - - '`toBeAttached()`'
+          - In the DOM, visible or not
+        - - '`toBeEnabled()` / `toBeDisabled()`'
+          - Form control (or ARIA) enabled / disabled
+        - - '`toBeEditable()`'
+          - Enabled **and** not read-only
+        - - '`toBeChecked({ checked? })`'
+          - Checkbox/radio state
+        - - '`toBeFocused()`'
+          - Has keyboard focus
+        - - '`toBeEmpty()`'
+          - Input with no value, or element with no text and no children
+        - - '`toBeInViewport({ ratio? })`'
+          - Intersects the viewport (by at least the ratio)
+    practical_implementation:
+      blocks:
+      - type: paragraph
+        text: 'Setup for every example in this lesson: one npm project with `@playwright/test`, the practice web shop (`practice-web.mjs`,
+          from the Selenium introduction lesson) and the practice widgets site (`practice-widgets.mjs`, published with the
+          Selenium deep-dive lessons) next to this config. `webServer` starts both. Install with `npm install` and `npx playwright
+          install chromium`, run with `npx playwright test`.'
+      - type: code
+        language: json
+        caption: package.json
+        code: |
+          {
+            "name": "playwright-deep-practice",
+            "private": true,
+            "scripts": {
+              "test": "playwright test"
+            },
+            "devDependencies": {
+              "@playwright/test": "1.65.2",
+              "@types/node": "26.6.11"
+            }
+          }
+      - type: code
+        language: typescript
+        caption: playwright.config.ts
+        code: |
+          import { defineConfig, devices } from '@playwright/test';
+
+          export default defineConfig({
+            testDir: './tests',
+            fullyParallel: true,
+            reporter: 'list',
+            use: { baseURL: 'http://localhost:3450', trace: 'retain-on-failure' },
+            webServer: [
+              { command: 'node practice-web.mjs', url: 'http://localhost:3450', env: { PORT: '3450' }, reuseExistingServer: !process.env.CI },
+              { command: 'node practice-widgets.mjs', url: 'http://localhost:3453', env: { PORT: '3453' }, reuseExistingServer: !process.env.CI },
+            ],
+            projects: [{ name: 'chromium', use: { ...devices['Desktop Chrome'] } }],
+          });
+      - type: paragraph
+        text: Hidden versus detached. `#finish` exists but is hidden; a missing element is also "hidden", but only `not.toBeAttached`
+          proves it is gone from the DOM. After Start, the heading becomes visible — the assertion waits the 1.5 s.
+      - type: code
+        language: typescript
+        caption: Worked example 1 — visible, hidden and attached
+        code: |
+          test('visible, hidden and attached', async ({ page }) => {
+            await page.goto('/dynamic');
+            await expect(page.locator('#finish')).toBeAttached();          // in the DOM
+            await expect(page.locator('#finish')).toBeHidden();            // but not shown
+            await expect(page.locator('#does-not-exist')).toBeHidden();    // missing also counts as hidden
+            await expect(page.locator('#does-not-exist')).not.toBeAttached();
+            await page.getByRole('button', { name: 'Start' }).click();
+            await expect(page.getByRole('heading', { name: 'Hello World!' })).toBeVisible();
+          });
+      - type: paragraph
+        text: Enabled, disabled and editable. A read-only field is enabled but not editable — the distinction a security or
+          permissions test often needs.
+      - type: code
+        language: typescript
+        caption: Worked example 2 — enabled, disabled and editable
+        code: |
+          test('enabled, disabled and editable', async ({ page }) => {
+            await page.goto(`${W}/forms`);
+            await expect(page.getByLabel('Username')).toBeEnabled();
+            await expect(page.getByLabel('Username')).toBeEditable();
+            await expect(page.getByLabel('Disabled field')).toBeDisabled();
+            await expect(page.getByLabel('Read-only code')).toBeEnabled();      // read-only is still enabled...
+            await expect(page.getByLabel('Read-only code')).not.toBeEditable(); // ...but not editable
+          });
+      - type: paragraph
+        text: Checked, including the `checked` option that lets data decide the expected state.
+      - type: code
+        language: typescript
+        caption: Worked example 3 — checked, with the checked option for data-driven steps
+        code: |
+          test('checked, with the checked option for data-driven steps', async ({ page }) => {
+            await page.goto(`${W}/forms`);
+            await expect(page.getByLabel('Newsletter')).toBeChecked();
+            await expect(page.getByLabel('I accept the terms')).toBeChecked({ checked: false });
+            await expect(page.getByLabel('I accept the terms')).not.toBeChecked();
+          });
+      - type: paragraph
+        text: 'Focused and empty: an empty textarea, focus moved to it, and an empty cart list (no children, no text).'
+      - type: code
+        language: typescript
+        caption: Worked example 4 — focused and empty
+        code: |
+          test('focused and empty', async ({ page }) => {
+            await page.goto('/form');
+            await expect(page.getByLabel('Comments')).toBeEmpty();
+            await page.getByLabel('Comments').focus();
+            await expect(page.getByLabel('Comments')).toBeFocused();
+            await page.goto('/cart');
+            await expect(page.locator('#cart-items')).toBeEmpty(); // no child elements and no text
+          });
+      - type: paragraph
+        text: 'In the viewport: the far button is not, until scrolled; the sticky header stays fully in view (`ratio: 1`).'
+      - type: code
+        language: typescript
+        caption: Worked example 5 — in the viewport, and how much of it
+        code: |
+          test('in the viewport, and how much of it', async ({ page }) => {
+            await page.goto(`${W}/scroll`);
+            await expect(page.locator('#far-button')).not.toBeInViewport();
+            await page.locator('#far-button').scrollIntoViewIfNeeded();
+            await expect(page.locator('#far-button')).toBeInViewport();
+            await expect(page.locator('#sticky-header')).toBeInViewport({ ratio: 1 }); // fully in view
+          });
+      - type: paragraph
+        text: 'A transient toast: assert it is visible first, then hidden — the second assertion waits for the page to remove
+          it. The late button becomes enabled without any explicit wait.'
+      - type: code
+        language: typescript
+        caption: Worked example 6 — waiting for a state change to finish
+        code: |
+          test('waiting for a state change to finish', async ({ page }) => {
+            await page.goto(`${W}/dynamic`);
+            await expect(page.getByRole('status')).toBeVisible();
+            await expect(page.getByRole('status')).toBeHidden({ timeout: 4000 }); // the toast removes itself after 2 s
+            await expect(page.getByRole('button', { name: 'Enabled after 2 s' })).toBeEnabled();
+          });
+      - type: paragraph
+        text: 'The complete file, ready to run:'
+      - type: code
+        language: typescript
+        caption: tests/state-assertions.spec.ts
+        code: |
+          import { test, expect } from '@playwright/test';
+
+          const W = 'http://localhost:3453';
+
+          test('visible, hidden and attached', async ({ page }) => {
+            await page.goto('/dynamic');
+            await expect(page.locator('#finish')).toBeAttached();          // in the DOM
+            await expect(page.locator('#finish')).toBeHidden();            // but not shown
+            await expect(page.locator('#does-not-exist')).toBeHidden();    // missing also counts as hidden
+            await expect(page.locator('#does-not-exist')).not.toBeAttached();
+            await page.getByRole('button', { name: 'Start' }).click();
+            await expect(page.getByRole('heading', { name: 'Hello World!' })).toBeVisible();
+          });
+
+          test('enabled, disabled and editable', async ({ page }) => {
+            await page.goto(`${W}/forms`);
+            await expect(page.getByLabel('Username')).toBeEnabled();
+            await expect(page.getByLabel('Username')).toBeEditable();
+            await expect(page.getByLabel('Disabled field')).toBeDisabled();
+            await expect(page.getByLabel('Read-only code')).toBeEnabled();      // read-only is still enabled...
+            await expect(page.getByLabel('Read-only code')).not.toBeEditable(); // ...but not editable
+          });
+
+          test('checked, with the checked option for data-driven steps', async ({ page }) => {
+            await page.goto(`${W}/forms`);
+            await expect(page.getByLabel('Newsletter')).toBeChecked();
+            await expect(page.getByLabel('I accept the terms')).toBeChecked({ checked: false });
+            await expect(page.getByLabel('I accept the terms')).not.toBeChecked();
+          });
+
+          test('focused and empty', async ({ page }) => {
+            await page.goto('/form');
+            await expect(page.getByLabel('Comments')).toBeEmpty();
+            await page.getByLabel('Comments').focus();
+            await expect(page.getByLabel('Comments')).toBeFocused();
+            await page.goto('/cart');
+            await expect(page.locator('#cart-items')).toBeEmpty(); // no child elements and no text
+          });
+
+          test('in the viewport, and how much of it', async ({ page }) => {
+            await page.goto(`${W}/scroll`);
+            await expect(page.locator('#far-button')).not.toBeInViewport();
+            await page.locator('#far-button').scrollIntoViewIfNeeded();
+            await expect(page.locator('#far-button')).toBeInViewport();
+            await expect(page.locator('#sticky-header')).toBeInViewport({ ratio: 1 }); // fully in view
+          });
+
+          test('waiting for a state change to finish', async ({ page }) => {
+            await page.goto(`${W}/dynamic`);
+            await expect(page.getByRole('status')).toBeVisible();
+            await expect(page.getByRole('status')).toBeHidden({ timeout: 4000 }); // the toast removes itself after 2 s
+            await expect(page.getByRole('button', { name: 'Enabled after 2 s' })).toBeEnabled();
+          });
+      - type: table
+        caption: When a tester uses these
+        headers:
+        - Assertion
+        - When a tester uses it
+        - Typical failure
+        rows:
+        - - toBeVisible / toBeHidden
+          - Messages, spinners, modals
+          - Asserting hidden before the spinner even appeared — passes too early
+        - - toBeAttached
+          - Hidden templates, removed rows
+          - Using it to mean "the user sees it"
+        - - toBeDisabled / toBeEditable
+          - Permissions, validation rules
+          - Custom controls disabled only by CSS class
+        - - toBeFocused
+          - Accessibility, error handling
+          - Focus moved inside an iframe
+        - - toBeInViewport
+          - Scroll-to-error, back-to-top
+          - Sticky headers covering the element
+    common_mistakes:
+      blocks:
+      - type: list
+        items:
+        - '`expect(await locator.isVisible()).toBe(true)` — reads once, no retry.'
+        - Using `not.toBeVisible` to prove deletion — use `not.toBeAttached` or `toHaveCount(0)`.
+        - Raising timeouts globally for one slow spinner.
+    exercises_beginner:
+      blocks:
+      - type: exercise
+        prompt: On `/forms`, assert the disabled field is disabled and the username is editable.
+        solution: '`toBeDisabled()` on getByLabel(''Disabled field''), `toBeEditable()` on getByLabel(''Username'').'
+      - type: exercise
+        prompt: On `/dynamic` (web shop), click Start and assert the loader disappears.
+        solution: '`await expect(page.getByText(''Loading…'')).toBeHidden();`'
+    topic_assessment:
+      blocks:
+      - type: qa
+        items:
+        - q: Does toBeHidden pass for an element that does not exist?
+          a: Yes.
+        - q: Is a read-only input editable?
+          a: No — it is enabled but not editable.
+        - q: What does toBeEmpty check on a list element?
+          a: No text and no child elements.
+  intermediate:
+    internals:
+      blocks:
+      - type: paragraph
+        text: 'Visibility follows a precise rule: a non-empty bounding box and no `visibility: hidden`. Opacity 0 counts as
+          visible; an element covered by another is visible (it is the click that fails). Enabled checks native `disabled`
+          (including inside a disabled fieldset) and `aria-disabled`.'
+    practical_implementation:
+      blocks:
+      - type: steps
+        items:
+        - title: Assert the end state
+          text: 'For loaders: assert the content is visible, not that the loader is hidden.'
+        - title: Positive then negative
+          text: 'For toasts: visible with text, then hidden.'
+    scenarios:
+      blocks:
+      - type: qa
+        items:
+        - q: 'An "opacity: 0" error message passes toBeVisible but users cannot see it.'
+          a: Playwright counts it visible by design. Add a CSS assertion (`toHaveCSS('opacity', '1')`) or a screenshot check.
+    common_mistakes:
+      blocks:
+      - type: list
+        items:
+        - Checking `toBeEnabled` on a div-based button without `aria-disabled` — it is always "enabled".
+    exercises_intermediate:
+      blocks:
+      - type: exercise
+        prompt: Prove the toast on the widgets `/dynamic` page is removed from the DOM, not just hidden.
+        solution: '`await expect(page.getByRole(''status'')).not.toBeAttached({ timeout: 4000 });`'

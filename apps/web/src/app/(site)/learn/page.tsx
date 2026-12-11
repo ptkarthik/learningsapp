@@ -11,7 +11,7 @@ export const dynamic = 'force-dynamic';
 export default async function CataloguePage() {
   const categories = (await serverApi<CategoryDto[]>('/catalogue')) ?? [];
   return (
-    <div className="space-y-8">
+    <div className="mx-auto max-w-6xl space-y-8">
       <header>
         <h1 className="text-2xl font-semibold tracking-tight">Catalogue</h1>
         <p className="mt-1 text-fg-muted">

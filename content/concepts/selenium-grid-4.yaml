@@ -1,0 +1,262 @@
+slug: selenium-grid-4
+title: Selenium Grid 4 — Standalone, Hub and Node, Docker, Configuration, Queue and Parallel Cross-browser Runs
+summary: Start Selenium Grid 4 as standalone, hub-and-node and in Docker, configure nodes with TOML stereotypes, understand
+  the router, distributor and session queue, and run the same tests in parallel on several browsers.
+baseDifficulty: intermediate
+estMinutes: 40
+technologies:
+- selenium
+- java
+- docker
+techVersionNote: Examples not yet run. Written for Selenium 4.54.0, Java 17+, Chrome 158.
+provenance:
+  authorKind: ai
+  model: claude-opus-5-5
+  promptVersion: deep-selenium-1
+prerequisites:
+- slug: selenium-remote-webdriver
+  strength: recommended
+- slug: selenium-grid-and-ci
+  strength: recommended
+- slug: docker-selenium-grid
+  strength: recommended
+objectives:
+  beginner:
+  - Start a standalone Grid and run a test on it.
+  intermediate:
+  - Configure nodes and run parallel cross-browser tests sized to the Grid.
+references:
+- url: https://www.selenium.dev/documentation/grid/
+  title: Selenium Grid
+  publisher: Selenium
+  isOfficial: true
+- url: https://github.com/SeleniumHQ/docker-selenium
+  title: docker-selenium
+  publisher: SeleniumHQ
+  isOfficial: true
+levels:
+  beginner:
+    what_is:
+      blocks:
+      - type: paragraph
+        text: Selenium Grid 4 is a server that accepts RemoteWebDriver sessions and runs them on browsers on one or more machines
+          (nodes). Tests talk to one address; the Grid finds a free node with a matching browser, starts the session there
+          and forwards every command.
+    why_exists:
+      blocks:
+      - type: paragraph
+        text: A single machine runs a handful of browsers at a time and only its own browsers. A Grid spreads tests over many
+          machines (parallel runs, shorter feedback) and offers browsers and platforms that the test machine does not have
+          (cross-browser runs).
+    simple_explanation:
+      blocks:
+      - type: table
+        headers:
+        - Mode
+        - Command
+        - When
+        rows:
+        - - Standalone
+          - '`standalone`'
+          - One machine; local experiments; small CI
+        - - Hub and node
+          - '`hub` + `node --hub …`'
+          - Classic setup over several machines
+        - - Distributed
+          - router, distributor, sessions, sessionqueue, event-bus, node
+          - Large, scalable installations (Kubernetes)
+        - - Docker
+          - selenium/hub + selenium/node-* images
+          - Reproducible CI; video recording
+      - type: table
+        headers:
+        - Component
+        - Job
+        rows:
+        - - Router
+          - Entry point (port 4444); sends new-session requests to the queue and commands to the right node
+        - - Session queue
+          - Holds new-session requests until a slot is free (default request timeout 300 s)
+        - - Distributor
+          - Matches requested capabilities to node stereotypes and starts sessions
+        - - Session map
+          - Remembers which node owns each session id
+        - - Event bus
+          - Internal messages between components (ports 4442/4443)
+        - - Node
+          - Runs browsers; offers slots described by stereotypes
+    practical_implementation:
+      blocks:
+      - type: callout
+        tone: note
+        text: Examples not yet run in this lesson. Java and Docker are required; check the latest 4.x server version on GitHub
+          releases or Docker Hub before copying the commands.
+      - type: code
+        language: bash
+        caption: Start a Grid
+        code: |
+          # 1. Download the server once (check the latest 4.x version first)
+          curl -LO https://github.com/SeleniumHQ/selenium/releases/download/selenium-4.54.0/selenium-server-4.54.0.jar
+
+          # 2a. Standalone: everything in one process, drivers fetched by Selenium Manager
+          java -jar selenium-server-4.54.0.jar standalone --port 4444 --selenium-manager true
+
+          # 2b. Hub and node on separate machines
+          java -jar selenium-server-4.54.0.jar hub
+          java -jar selenium-server-4.54.0.jar node --hub http://hub-host:4444 --max-sessions 4
+
+          # 3. Is it ready? (also open http://localhost:4444/ui in a browser)
+          curl -s http://localhost:4444/status
+      - type: code
+        language: toml
+        caption: node-config.toml
+        code: |
+          # node-config.toml  —  java -jar selenium-server-4.54.0.jar node --config node-config.toml
+          [node]
+          detect-drivers = false
+          max-sessions = 4
+          session-timeout = 300
+
+          [[node.driver-configuration]]
+          display-name = "Chrome headless"
+          stereotype = '{"browserName": "chrome", "goog:chromeOptions": {"args": ["--headless=new"]}}'
+          max-sessions = 3
+
+          [[node.driver-configuration]]
+          display-name = "Firefox"
+          stereotype = '{"browserName": "firefox"}'
+          max-sessions = 1
+      - type: code
+        language: yaml
+        caption: docker-compose.yml
+        code: |
+          # docker-compose.yml  —  docker compose up -d ; docker compose down
+          services:
+            selenium-hub:
+              image: selenium/hub:4.54.0
+              ports: ["4442:4442", "4443:4443", "4444:4444"]
+            chrome:
+              image: selenium/node-chrome:4.54.0
+              shm_size: 2gb
+              depends_on: [selenium-hub]
+              environment:
+                SE_EVENT_BUS_HOST: selenium-hub
+                SE_EVENT_BUS_PUBLISH_PORT: "4442"
+                SE_EVENT_BUS_SUBSCRIBE_PORT: "4443"
+                SE_NODE_MAX_SESSIONS: "2"
+            firefox:
+              image: selenium/node-firefox:4.54.0
+              shm_size: 2gb
+              depends_on: [selenium-hub]
+              environment:
+                SE_EVENT_BUS_HOST: selenium-hub
+                SE_EVENT_BUS_PUBLISH_PORT: "4442"
+                SE_EVENT_BUS_SUBSCRIBE_PORT: "4443"
+      - type: code
+        language: properties
+        caption: src/test/resources/junit-platform.properties
+        code: |
+          junit.jupiter.execution.parallel.enabled=true
+          junit.jupiter.execution.parallel.mode.default=same_thread
+          junit.jupiter.execution.parallel.config.strategy=fixed
+          junit.jupiter.execution.parallel.config.fixed.parallelism=4
+      - type: code
+        language: java
+        caption: src/test/java/com/example/remote/GridCrossBrowserTest.java
+        code: |
+          package com.example.remote;
+
+          import static org.junit.jupiter.api.Assertions.assertTrue;
+
+          import java.net.URI;
+          import java.net.http.HttpClient;
+          import java.net.http.HttpRequest;
+          import java.net.http.HttpResponse;
+          import java.util.stream.Stream;
+          import org.junit.jupiter.api.parallel.Execution;
+          import org.junit.jupiter.api.parallel.ExecutionMode;
+          import org.junit.jupiter.params.ParameterizedTest;
+          import org.junit.jupiter.params.provider.MethodSource;
+          import org.openqa.selenium.MutableCapabilities;
+          import org.openqa.selenium.WebDriver;
+          import org.openqa.selenium.chrome.ChromeOptions;
+          import org.openqa.selenium.firefox.FirefoxOptions;
+          import org.openqa.selenium.remote.RemoteWebDriver;
+
+          @Execution(ExecutionMode.CONCURRENT)      // needs junit.jupiter.execution.parallel.enabled=true
+          class GridCrossBrowserTest {
+              static final String GRID = System.getenv().getOrDefault("GRID_URL", "http://localhost:4444");
+
+              static Stream<MutableCapabilities> browsers() {
+                  return Stream.of(new ChromeOptions(), new FirefoxOptions());
+              }
+
+              @ParameterizedTest
+              @MethodSource("browsers")
+              void titleOnEveryBrowser(MutableCapabilities options) throws Exception {
+                  WebDriver driver = new RemoteWebDriver(URI.create(GRID).toURL(), options);
+                  try {
+                      driver.get("https://www.selenium.dev/");
+                      assertTrue(driver.getTitle().contains("Selenium"));
+                  } finally {
+                      driver.quit();
+                  }
+              }
+
+              @org.junit.jupiter.api.Test
+              void gridIsReady() throws Exception {
+                  String status = HttpClient.newHttpClient().send(
+                      HttpRequest.newBuilder(URI.create(GRID + "/status")).build(),
+                      HttpResponse.BodyHandlers.ofString()).body();
+                  assertTrue(status.contains("\"ready\": true") || status.contains("\"ready\":true"), status);
+              }
+          }
+      - type: callout
+        tone: tip
+        text: 'When a tester uses this: Use a Grid when the suite needs parallel browsers or browsers you do not have locally.
+          In CI, start it with Docker Compose before the tests, wait for /status ready, run with RemoteWebDriver, then stop
+          it. Set parallel test threads no higher than the Grid''s total slots, or tests wait in the queue.'
+    common_mistakes:
+      blocks:
+      - type: list
+        items:
+        - '**More test threads than Grid slots** — tests wait in the queue and time out with SessionNotCreatedException.'
+        - '**No shm_size in Docker** — Chrome crashes on big pages ("session deleted because of page crash").'
+        - '**Starting tests before the Grid reports ready** — first tests fail; poll /status.'
+        - '**Mixing server and client versions far apart** — keep Grid and selenium-java on the same 4.x line.'
+        - '**Leaving sessions open** — every missing quit() holds a slot until session-timeout.'
+    exercises_beginner:
+      blocks:
+      - type: exercise
+        prompt: Your Grid has two Chrome slots and you run 6 threads. What happens?
+        solution: Two sessions start; four requests wait in the session queue. If slots do not free up within the request
+          timeout (300 s), those requests fail with SessionNotCreatedException.
+    topic_assessment:
+      blocks:
+      - type: qa
+        items:
+        - q: What does a node stereotype describe?
+          a: The capabilities a slot offers (browser name, version, platform, options) — the distributor matches requests
+            against it.
+        - q: Where do you look to see sessions and the queue?
+          a: The Grid UI at http://host:4444/ui, or GET /status and the GraphQL endpoint /graphql.
+  intermediate:
+    internals:
+      blocks:
+      - type: paragraph
+        text: A new-session request goes router → session queue → distributor. The distributor checks node stereotypes, reserves
+          a slot, asks the node to start the browser and stores the session in the session map. Later commands go router →
+          session map lookup → node. Nodes send heartbeats over the event bus; a node that stops sending them is removed and
+          its sessions are lost.
+    scenarios:
+      blocks:
+      - type: paragraph
+        text: A nightly cross-browser run took 2 hours on one machine. Moving to a Docker Grid with 3 Chrome and 2 Firefox
+          containers and JUnit parallelism of 5 cut it to 28 minutes. The first attempt used 10 threads, and half the tests
+          timed out in the queue — matching threads to slots fixed that.
+    exercises_intermediate:
+      blocks:
+      - type: exercise
+        prompt: Write a node TOML that offers 2 Edge slots and nothing else.
+        solution: '`[node]` with `detect-drivers = false`, then one `[[node.driver-configuration]]` with `display-name = "Edge"`,
+          `stereotype = ''{"browserName": "MicrosoftEdge"}''` and `max-sessions = 2`.'

@@ -1,0 +1,158 @@
+slug: rest-assured-basic-auth
+title: 'REST Assured: HTTP Basic Authentication'
+summary: How HTTP Basic works, the difference between preemptive and challenged Basic in REST Assured, what the Authorization header contains, and the negative and security tests Basic auth needs.
+baseDifficulty: intermediate
+estMinutes: 30
+technologies:
+- api-testing
+- java
+techVersionNote: REST Assured 7.0.0 (json-path-gpath, xml-path-gpath), Jackson 2.23.0, JUnit 6.1.3, Java 17+. Written for the API labs; not yet run (audit pending).
+provenance:
+  authorKind: ai
+  model: claude-opus-5-5
+  promptVersion: deep-api-2
+prerequisites:
+- slug: api-practice-labs-setup
+  strength: required
+- slug: rest-assured-api-testing
+  strength: recommended
+objectives:
+  beginner:
+  - Send Basic credentials preemptively and on challenge.
+  - Test wrong, missing and malformed credentials.
+  - Explain why Basic needs HTTPS.
+references:
+- url: https://github.com/rest-assured/rest-assured/wiki/Usage
+  title: REST Assured — Usage guide
+  publisher: REST Assured
+  isOfficial: true
+- url: https://www.rfc-editor.org/rfc/rfc7617
+  title: RFC 7617 — The Basic HTTP Authentication Scheme
+  publisher: IETF
+  isOfficial: true
+levels:
+  beginner:
+    what_is:
+      blocks:
+      - type: paragraph
+        text: '**HTTP Basic** sends `username:password`, Base64-encoded, in the header `Authorization: Basic <value>`. Base64 is an encoding, **not encryption** — anyone who sees the header can decode the password, so Basic is only acceptable over HTTPS. Without credentials the server answers 401 with `WWW-Authenticate: Basic realm="..."`.'
+    why_exists:
+      blocks:
+      - type: heading
+        text: When a tester uses this
+      - type: list
+        items:
+        - Internal tools, admin APIs and older services.
+        - 'Token endpoints: OAuth clients often send their id and secret with Basic.'
+        - 'Security checks: Basic over plain HTTP, credentials in logs.'
+    simple_explanation:
+      blocks:
+      - type: table
+        caption: Basic in REST Assured
+        headers:
+        - Code
+        - Behaviour
+        rows:
+        - - '`auth().preemptive().basic(u, p)`'
+          - Sends the header on the first request (recommended)
+        - - '`auth().basic(u, p)`'
+          - Waits for a 401 challenge, then repeats the request with credentials
+        - - '`header("Authorization", "Basic " + base64)`'
+          - Manual — useful for malformed-header tests
+      - type: code
+        language: text
+        caption: Decoding a Basic header
+        code: |+
+          Authorization: Basic YWxpY2U6YWxpY2UtcGFzcw==
+          Base64-decode  ->  alice:alice-pass
+
+    practical_implementation:
+      blocks:
+      - type: paragraph
+        text: 'Start the auth lab first (`node auth-lab.mjs`, port 3463) — see *API Practice Labs: Setup*.'
+      - type: code
+        language: java
+        caption: src/test/java/com/example/api/BasicAuthTest.java
+        code: |
+          package com.example.api;
+
+          import static io.restassured.RestAssured.*;
+          import static org.hamcrest.Matchers.*;
+          import static org.junit.jupiter.api.Assertions.*;
+
+          import java.nio.charset.StandardCharsets;
+          import java.util.Base64;
+          import org.junit.jupiter.api.Test;
+
+          class BasicAuthTest extends AuthLabTest {
+
+              @Test // Example 1: preemptive Basic
+              void preemptive() {
+                  given().auth().preemptive().basic("alice", "alice-pass")
+                      .when().get("/basic/profile")
+                      .then().statusCode(200).body("username", equalTo("alice")).body("scheme", equalTo("Basic"));
+              }
+
+              @Test // Example 2: challenged Basic (two requests on the wire)
+              void challenged() {
+                  given().auth().basic("alice", "alice-pass")
+                      .when().get("/basic/profile").then().statusCode(200);
+              }
+
+              @Test // Example 3: the challenge itself
+              void missingCredentials() {
+                  get("/basic/profile").then().statusCode(401).header("WWW-Authenticate", "Basic realm=\"lab\"");
+              }
+
+              @Test // Example 4: wrong password
+              void wrongPassword() {
+                  given().auth().preemptive().basic("alice", "nope").get("/basic/profile")
+                      .then().statusCode(401).body("error", equalTo("Bad credentials"));
+              }
+
+              @Test // Example 5: manual header, including malformed values
+              void manualAndMalformed() {
+                  String good = Base64.getEncoder().encodeToString("alice:alice-pass".getBytes(StandardCharsets.UTF_8));
+                  given().header("Authorization", "Basic " + good).get("/basic/profile").then().statusCode(200);
+                  given().header("Authorization", "Basic not-base64!!").get("/basic/profile").then().statusCode(401);
+                  given().header("Authorization", "Basic").get("/basic/profile").then().statusCode(401);
+              }
+          }
+    common_mistakes:
+      blocks:
+      - type: list
+        items:
+        - '**Thinking Base64 protects the password.** It does not — only TLS does.'
+        - '**Using challenged mode against APIs that never send a challenge** (they return 403 or 404 instead): use preemptive.'
+        - '**Logging the Authorization header** in test reports. Blacklist it in logging.'
+        - '**Same error for unknown user and wrong password?** It should be — different messages let attackers enumerate users.'
+    exercises_beginner:
+      blocks:
+      - type: exercise
+        prompt: Check that an unknown user and a wrong password give exactly the same response body.
+        solution: |
+          ```java
+          String unknown = given().auth().preemptive().basic("nobody", "x").get("/basic/profile").asString();
+          String wrong = given().auth().preemptive().basic("alice", "x").get("/basic/profile").asString();
+          assertEquals(unknown, wrong);
+          ```
+    interview_questions:
+      blocks:
+      - type: qa
+        items:
+        - q: Is Basic authentication secure?
+          a: Only over HTTPS. The credentials are merely Base64-encoded and sent with every request.
+        - q: Preemptive versus challenged Basic in REST Assured?
+          a: Preemptive sends credentials immediately; challenged sends first without them and retries after a 401 with WWW-Authenticate.
+        - q: Which header does the server send to request Basic auth?
+          a: '`WWW-Authenticate: Basic realm="..."` with a 401.'
+    topic_assessment:
+      blocks:
+      - type: qa
+        items:
+        - q: What encoding does Basic use?
+          a: Base64 of `user:password`.
+        - q: Which REST Assured call sends Basic on the first request?
+          a: '`auth().preemptive().basic(u, p)`.'
+        - q: Status code without credentials?
+          a: '401.'

@@ -1,0 +1,305 @@
+slug: playwright-downloads
+title: File Downloads in Playwright
+summary: Wait for downloads, check the suggested file name, save and read the file, read it without saving through path()
+  and createReadStream(), handle slow downloads, recognise inline files that do not download, and verify the file through
+  the API.
+baseDifficulty: intermediate
+estMinutes: 30
+technologies:
+- playwright
+- typescript
+techVersionNote: '@playwright/test 1.65.2 with bundled Chromium, Node.js 24, Windows 11; practice web (port 3450) and practice
+  widgets (port 3453) started by webServer. Examples run.'
+provenance:
+  authorKind: ai
+  model: claude-opus-5-5
+  promptVersion: deep-playwright-2
+prerequisites:
+- slug: playwright-role-locators
+  strength: recommended
+objectives:
+  beginner:
+  - Wait for a download and save it.
+  - Assert the file name and contents.
+  intermediate:
+  - Handle slow downloads and inline files.
+  - Verify downloads through the API.
+references:
+- url: https://playwright.dev/docs/downloads
+  title: Downloads
+  publisher: Playwright
+  isOfficial: true
+- url: https://playwright.dev/docs/api/class-download
+  title: Download API
+  publisher: Playwright
+  isOfficial: true
+levels:
+  beginner:
+    what_is:
+      blocks:
+      - type: paragraph
+        text: 'When the browser downloads a file, Playwright emits a `download` event with a **Download** object: `suggestedFilename()`,
+          `url()`, `saveAs(path)`, `path()`, `createReadStream()` and `failure()`. You start waiting before the click that
+          triggers it.'
+    why_exists:
+      blocks:
+      - type: paragraph
+        text: 'Exports, reports, invoices and backups are features users depend on, and they break quietly: an empty CSV,
+          the wrong file name, a header row missing. Opening the file in the test is the only way to catch that.'
+    analogy:
+      blocks:
+      - type: paragraph
+        text: Asking the post room to call you when a parcel arrives (the event), then opening the parcel (reading the file)
+          rather than just signing for it.
+    simple_explanation:
+      blocks:
+      - type: steps
+        items:
+        - title: Start waiting
+          text: '`const downloadPromise = page.waitForEvent(''download'');`'
+        - title: Trigger
+          text: '`await page.locator(''#csv-link'').click();`'
+        - title: Collect
+          text: '`const download = await downloadPromise;`'
+        - title: Inspect
+          text: '`suggestedFilename()`, `saveAs(testInfo.outputPath(…))`, then read the file.'
+    practical_implementation:
+      blocks:
+      - type: paragraph
+        text: 'Setup for every example in this lesson: one npm project with `@playwright/test`, the practice web shop (`practice-web.mjs`,
+          from the Selenium introduction lesson) and the practice widgets site (`practice-widgets.mjs`, published with the
+          Selenium deep-dive lessons) next to this config. `webServer` starts both. Install with `npm install` and `npx playwright
+          install chromium`, run with `npx playwright test`.'
+      - type: code
+        language: json
+        caption: package.json
+        code: |
+          {
+            "name": "playwright-deep-practice",
+            "private": true,
+            "scripts": {
+              "test": "playwright test"
+            },
+            "devDependencies": {
+              "@playwright/test": "1.65.2",
+              "@types/node": "26.6.11"
+            }
+          }
+      - type: code
+        language: typescript
+        caption: playwright.config.ts
+        code: |
+          import { defineConfig, devices } from '@playwright/test';
+
+          export default defineConfig({
+            testDir: './tests',
+            fullyParallel: true,
+            reporter: 'list',
+            use: { baseURL: 'http://localhost:3450', trace: 'retain-on-failure' },
+            webServer: [
+              { command: 'node practice-web.mjs', url: 'http://localhost:3450', env: { PORT: '3450' }, reuseExistingServer: !process.env.CI },
+              { command: 'node practice-widgets.mjs', url: 'http://localhost:3453', env: { PORT: '3453' }, reuseExistingServer: !process.env.CI },
+            ],
+            projects: [{ name: 'chromium', use: { ...devices['Desktop Chrome'] } }],
+          });
+      - type: paragraph
+        text: The beforeEach opens the widgets download page. Wait, click, collect, save into the test's own output folder,
+          then read the CSV and check it has a header and data.
+      - type: code
+        language: typescript
+        caption: Worked example 1 — wait for the download, save it, read it
+        code: |
+          test('wait for the download, save it, read it', async ({ page }, testInfo) => {
+            const downloadPromise = page.waitForEvent('download');
+            await page.locator('#csv-link').click();
+            const download = await downloadPromise;
+            expect(download.suggestedFilename()).toBe('report.csv');
+            const file = testInfo.outputPath(download.suggestedFilename());
+            await download.saveAs(file);
+            const lines = (await fs.readFile(file, 'utf8')).trim().split('\n');
+            expect(lines[0]).toContain(',');           // a header row
+            expect(lines.length).toBeGreaterThan(1);   // and data
+          });
+      - type: paragraph
+        text: 'Reading without saving: `path()` gives the temporary file (deleted when the context closes); `createReadStream()`
+          streams it. The `Promise.all` form starts the wait and the click together.'
+      - type: code
+        language: typescript
+        caption: 'Worked example 2 — read the file without saving: path() and createReadStream()'
+        code: |
+          test('read the file without saving: path() and createReadStream()', async ({ page }) => {
+            const [download] = await Promise.all([page.waitForEvent('download'), page.locator('#txt-link').click()]);
+            const tempPath = await download.path(); // waits for completion; deleted when the context closes
+            expect((await fs.stat(tempPath)).size).toBeGreaterThan(0);
+            const chunks: Buffer[] = [];
+            for await (const chunk of await download.createReadStream()) chunks.push(chunk as Buffer);
+            expect(Buffer.concat(chunks).toString('utf8').length).toBeGreaterThan(0);
+          });
+      - type: paragraph
+        text: 'A slow download (2 seconds): give the wait a longer timeout; `failure()` waits for completion and returns null
+          on success.'
+      - type: code
+        language: typescript
+        caption: 'Worked example 3 — a slow download: failure() waits and returns null on success'
+        code: |
+          test('a slow download: failure() waits and returns null on success', async ({ page }) => {
+            const downloadPromise = page.waitForEvent('download', { timeout: 10_000 });
+            await page.locator('#slow-link').click();
+            const download = await downloadPromise;
+            expect(await download.failure()).toBeNull();
+            expect(download.url()).toBe(`${W}/download/slow-report.csv`);
+          });
+      - type: paragraph
+        text: 'Not every link downloads: a file served inline opens in the page. The test asserts navigation instead of a
+          download — knowing which one you expect is part of the requirement.'
+      - type: code
+        language: typescript
+        caption: Worked example 4 — a file served inline opens in the page instead of downloading
+        code: |
+          test('a file served inline opens in the page instead of downloading', async ({ page }) => {
+            await page.locator('#inline-link').click();
+            await expect(page).toHaveURL(`${W}/download/inline.txt`);
+            await expect(page.locator('body')).not.toBeEmpty();
+          });
+      - type: paragraph
+        text: 'Check the same file through the API: the `content-disposition: attachment` header is what makes the browser
+          download it.'
+      - type: code
+        language: typescript
+        caption: Worked example 5 — check the file through the API as well
+        code: |
+          test('check the file through the API as well', async ({ request }) => {
+            const res = await request.get(`${W}/download/report.csv`);
+            expect(res.ok()).toBeTruthy();
+            expect(res.headers()['content-disposition']).toContain('attachment');
+          });
+      - type: paragraph
+        text: 'The complete file, ready to run:'
+      - type: code
+        language: typescript
+        caption: tests/downloads.spec.ts
+        code: |
+          import { test, expect } from '@playwright/test';
+          import fs from 'node:fs/promises';
+
+          const W = 'http://localhost:3453';
+
+          test.beforeEach(async ({ page }) => page.goto(`${W}/download`));
+
+          test('wait for the download, save it, read it', async ({ page }, testInfo) => {
+            const downloadPromise = page.waitForEvent('download');
+            await page.locator('#csv-link').click();
+            const download = await downloadPromise;
+            expect(download.suggestedFilename()).toBe('report.csv');
+            const file = testInfo.outputPath(download.suggestedFilename());
+            await download.saveAs(file);
+            const lines = (await fs.readFile(file, 'utf8')).trim().split('\n');
+            expect(lines[0]).toContain(',');           // a header row
+            expect(lines.length).toBeGreaterThan(1);   // and data
+          });
+
+          test('read the file without saving: path() and createReadStream()', async ({ page }) => {
+            const [download] = await Promise.all([page.waitForEvent('download'), page.locator('#txt-link').click()]);
+            const tempPath = await download.path(); // waits for completion; deleted when the context closes
+            expect((await fs.stat(tempPath)).size).toBeGreaterThan(0);
+            const chunks: Buffer[] = [];
+            for await (const chunk of await download.createReadStream()) chunks.push(chunk as Buffer);
+            expect(Buffer.concat(chunks).toString('utf8').length).toBeGreaterThan(0);
+          });
+
+          test('a slow download: failure() waits and returns null on success', async ({ page }) => {
+            const downloadPromise = page.waitForEvent('download', { timeout: 10_000 });
+            await page.locator('#slow-link').click();
+            const download = await downloadPromise;
+            expect(await download.failure()).toBeNull();
+            expect(download.url()).toBe(`${W}/download/slow-report.csv`);
+          });
+
+          test('a file served inline opens in the page instead of downloading', async ({ page }) => {
+            await page.locator('#inline-link').click();
+            await expect(page).toHaveURL(`${W}/download/inline.txt`);
+            await expect(page.locator('body')).not.toBeEmpty();
+          });
+
+          test('check the file through the API as well', async ({ request }) => {
+            const res = await request.get(`${W}/download/report.csv`);
+            expect(res.ok()).toBeTruthy();
+            expect(res.headers()['content-disposition']).toContain('attachment');
+          });
+      - type: table
+        caption: When a tester uses these
+        headers:
+        - Technique
+        - When a tester uses it
+        - Typical failure
+        rows:
+        - - waitForEvent + click
+          - Every export
+          - Awaiting the click first — the event already happened
+        - - saveAs(outputPath)
+          - Keeping the file as evidence
+          - Fixed shared path across parallel workers
+        - - path()/stream
+          - Quick content checks
+          - Reading after the context closed — the temp file is gone
+        - - failure()
+          - Large or slow exports
+          - Reading a half-written file
+        - - API check
+          - Headers, content type, size
+          - Forgetting the API needs the same session cookie (use page.request)
+    common_mistakes:
+      blocks:
+      - type: list
+        items:
+        - Checking only that a download happened, not what is inside.
+        - Comparing whole files that contain dates — parse and compare fields.
+        - Using the default download folder of a real browser profile.
+    exercises_beginner:
+      blocks:
+      - type: exercise
+        prompt: Download notes.txt and assert its file name.
+        solution: '`const [d] = await Promise.all([page.waitForEvent(''download''), page.locator(''#txt-link'').click()]);
+          expect(d.suggestedFilename()).toBe(''notes.txt'');`'
+    topic_assessment:
+      blocks:
+      - type: qa
+        items:
+        - q: Why start waitForEvent before clicking?
+          a: The download event may fire during the click; a wait started later misses it.
+        - q: What does failure() return for a successful download?
+          a: null.
+        - q: Which header makes a browser download instead of display?
+          a: '`Content-Disposition: attachment`.'
+  intermediate:
+    internals:
+      blocks:
+      - type: paragraph
+        text: 'Playwright sets the browser to accept downloads into a temporary folder per context and reports each as a Download
+          object. The file is complete when `path()`, `saveAs()` or `failure()` resolve. Contexts created with `acceptDownloads:
+          false` cancel downloads instead.'
+    practical_implementation:
+      blocks:
+      - type: steps
+        items:
+        - title: Parse, do not eyeball
+          text: Use a CSV/Excel/PDF parser in the test to compare rows with test data.
+        - title: Attach the file
+          text: '`testInfo.attach(''export'', { path })` so the report holds it.'
+    scenarios:
+      blocks:
+      - type: qa
+        items:
+        - q: An export works in the UI but the file has 0 rows for one customer.
+          a: A download test that parses the CSV and compares the row count with the API catches this; a click-only test does
+            not.
+    common_mistakes:
+      blocks:
+      - type: list
+        items:
+        - Not cleaning up big downloads in long suites — save into outputPath so Playwright manages it.
+    exercises_intermediate:
+      blocks:
+      - type: exercise
+        prompt: Download report.csv and assert the number of data rows equals what the API returns for the same report.
+        solution: Parse the saved file, `request.get` the API, compare counts.

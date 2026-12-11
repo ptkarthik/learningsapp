@@ -1,0 +1,349 @@
+slug: playwright-frames-and-shadow-dom
+title: Iframes and Shadow DOM in Playwright
+summary: Reach elements inside iframes — frameLocator, nested frames, contentFrame, Frame objects by name and URL — and inside
+  web components with open shadow roots, and know what closed shadow roots and XPath cannot reach.
+baseDifficulty: intermediate
+estMinutes: 35
+technologies:
+- playwright
+- typescript
+techVersionNote: '@playwright/test 1.65.2 with bundled Chromium, Node.js 24, Windows 11; practice web (port 3450) and practice
+  widgets (port 3453) started by webServer. Examples run.'
+provenance:
+  authorKind: ai
+  model: claude-opus-5-5
+  promptVersion: deep-playwright-2
+prerequisites:
+- slug: playwright-role-locators
+  strength: recommended
+objectives:
+  beginner:
+  - Use frameLocator to act inside an iframe.
+  - Find elements inside open shadow DOM.
+  intermediate:
+  - Choose between FrameLocator and Frame.
+  - Explain the limits of closed shadow roots.
+references:
+- url: https://playwright.dev/docs/frames
+  title: Frames
+  publisher: Playwright
+  isOfficial: true
+- url: https://playwright.dev/docs/api/class-framelocator
+  title: FrameLocator API
+  publisher: Playwright
+  isOfficial: true
+- url: https://playwright.dev/docs/api/class-frame
+  title: Frame API
+  publisher: Playwright
+  isOfficial: true
+- url: https://playwright.dev/docs/locators#locate-in-shadow-dom
+  title: Locating in shadow DOM
+  publisher: Playwright
+  isOfficial: true
+levels:
+  beginner:
+    what_is:
+      blocks:
+      - type: paragraph
+        text: An **iframe** is a whole separate document inside the page — payment fields, editors, embedded reports. Locators
+          from `page` do not see inside it; you go through a **frame locator** or a **Frame** object. **Shadow DOM** is a
+          hidden subtree that web components attach to their host element; Playwright's CSS and getBy* locators enter open
+          shadow roots automatically.
+    why_exists:
+      blocks:
+      - type: paragraph
+        text: Checkout payment widgets, rich-text editors, chat widgets and design-system components live in iframes or shadow
+          roots. A test that cannot enter them cannot test the most business-critical parts of a page.
+    analogy:
+      blocks:
+      - type: paragraph
+        text: 'An iframe is a shop inside a shopping centre: you must walk through its door (frameLocator) to reach its shelves.
+          Shadow DOM is a display case: an open one you can reach into, a closed one only the shop staff can.'
+    simple_explanation:
+      blocks:
+      - type: table
+        headers:
+        - Need
+        - API
+        rows:
+        - - Act inside an iframe
+          - '`page.frameLocator(''#outer'')`'
+        - - Nested iframe
+          - '`page.frameLocator(''#outer'').frameLocator(''#inner'')`'
+        - - From an iframe locator you already have
+          - '`page.locator(''#sidebar'').contentFrame()`'
+        - - Frame object by name or URL
+          - '`page.frame({ name })`, `page.frame({ url })`, `page.frames()`'
+        - - Open shadow DOM
+          - 'Nothing special: getBy* and CSS pierce it'
+        - - Closed shadow DOM, XPath in shadow
+          - Not reachable
+    practical_implementation:
+      blocks:
+      - type: paragraph
+        text: 'Setup for every example in this lesson: one npm project with `@playwright/test`, the practice web shop (`practice-web.mjs`,
+          from the Selenium introduction lesson) and the practice widgets site (`practice-widgets.mjs`, published with the
+          Selenium deep-dive lessons) next to this config. `webServer` starts both. Install with `npm install` and `npx playwright
+          install chromium`, run with `npx playwright test`.'
+      - type: code
+        language: json
+        caption: package.json
+        code: |
+          {
+            "name": "playwright-deep-practice",
+            "private": true,
+            "scripts": {
+              "test": "playwright test"
+            },
+            "devDependencies": {
+              "@playwright/test": "1.65.2",
+              "@types/node": "26.6.11"
+            }
+          }
+      - type: code
+        language: typescript
+        caption: playwright.config.ts
+        code: |
+          import { defineConfig, devices } from '@playwright/test';
+
+          export default defineConfig({
+            testDir: './tests',
+            fullyParallel: true,
+            reporter: 'list',
+            use: { baseURL: 'http://localhost:3450', trace: 'retain-on-failure' },
+            webServer: [
+              { command: 'node practice-web.mjs', url: 'http://localhost:3450', env: { PORT: '3450' }, reuseExistingServer: !process.env.CI },
+              { command: 'node practice-widgets.mjs', url: 'http://localhost:3453', env: { PORT: '3453' }, reuseExistingServer: !process.env.CI },
+            ],
+            projects: [{ name: 'chromium', use: { ...devices['Desktop Chrome'] } }],
+          });
+      - type: paragraph
+        text: 'Nested iframes on the widgets `/frames` page: chain `frameLocator` twice to reach the note field. Page-level
+          locators still search only the main document.'
+      - type: code
+        language: typescript
+        caption: Worked example 1 — frameLocator into a nested iframe
+        code: |
+          test('frameLocator into a nested iframe', async ({ page }) => {
+            await page.goto(`${W}/frames`);
+            const inner = page.frameLocator('#outer').frameLocator('#inner');
+            await inner.getByLabel('Note').fill('regression passed');
+            await inner.getByRole('button', { name: 'Save' }).click();
+            await expect(inner.locator('#inner-result')).toHaveText('Saved: regression passed');
+            await expect(page.locator('#main-text')).toHaveText('Main document'); // page locators stay in the main document
+          });
+      - type: paragraph
+        text: '`contentFrame()` converts a locator for an `<iframe>` into a frame locator. Clicking the sidebar link navigates
+          only the iframe; the page URL is unchanged.'
+      - type: code
+        language: typescript
+        caption: Worked example 2 — contentFrame turns an iframe locator into a frame locator
+        code: |
+          test('contentFrame turns an iframe locator into a frame locator', async ({ page }) => {
+            await page.goto(`${W}/frames`);
+            const sidebar = page.locator('#sidebar').contentFrame();
+            await expect(sidebar.locator('#sidebar-text')).toHaveText('Sidebar frame');
+            await sidebar.getByRole('link', { name: 'Open inner page here' }).click(); // navigates the iframe only
+            await expect(sidebar.getByLabel('Note')).toBeVisible();
+            await expect(page).toHaveURL(`${W}/frames`);
+          });
+      - type: paragraph
+        text: 'Frame objects: list all frames (main + three), find one by name or by URL, and read its URL and parent — useful
+          when you need to check what a frame loaded.'
+      - type: code
+        language: typescript
+        caption: 'Worked example 3 — Frame objects: list, find by name or URL, read the URL'
+        code: |
+          test('Frame objects: list, find by name or URL, read the URL', async ({ page }) => {
+            await page.goto(`${W}/frames`);
+            expect(page.frames()).toHaveLength(4); // main + outer + inner + sidebar
+            const inner = page.frame({ name: 'inner-frame' })!;
+            expect(inner.url()).toBe(`${W}/frames/inner`);
+            expect(inner.parentFrame()!.name()).toBe('outer-frame');
+            const byUrl = page.frame({ url: /\/frames\/sidebar$/ })!;
+            await expect(byUrl.locator('#sidebar-text')).toBeVisible();
+          });
+      - type: paragraph
+        text: The single-frame editor on the practice web shop, entered by its `title` attribute — another way to identify
+          an iframe.
+      - type: code
+        language: typescript
+        caption: Worked example 4 — the single-frame practice page from the web shop
+        code: |
+          test('the single-frame practice page from the web shop', async ({ page }) => {
+            await page.goto('/frames');
+            await page.getByTitle('Editor').contentFrame().getByLabel('Note').fill('hi');
+            await page.frameLocator('#editor-frame').getByRole('button', { name: 'Save' }).click();
+            await expect(page.frameLocator('#editor-frame').locator('#saved')).toHaveText('Saved: hi');
+          });
+      - type: paragraph
+        text: 'Open shadow DOM, including a component inside another component''s shadow root: getBy* locators and CSS reach
+          all of it with no extra code.'
+      - type: code
+        language: typescript
+        caption: Worked example 5 — open shadow roots, nested too, are pierced automatically
+        code: |
+          test('open shadow roots, nested too, are pierced automatically', async ({ page }) => {
+            await page.goto(`${W}/shadow`);
+            await page.getByPlaceholder('Message').fill('hello');
+            await page.getByRole('button', { name: 'Send' }).click();
+            await expect(page.locator('#result')).toHaveText('Sent: hello');
+            await expect(page.locator('user-card .name')).toHaveText('tester');
+            await expect(page.locator('status-badge .badge')).toHaveText('online'); // a shadow root inside a shadow root
+          });
+      - type: paragraph
+        text: 'The limits: the button inside a closed shadow root is invisible to every locator, and XPath does not enter
+          even open roots.'
+      - type: code
+        language: typescript
+        caption: Worked example 6 — closed shadow roots and XPath stay out of reach
+        code: |
+          test('closed shadow roots and XPath stay out of reach', async ({ page }) => {
+            await page.goto(`${W}/shadow`);
+            await expect(page.getByRole('button', { name: 'Hidden button' })).toHaveCount(0);
+            await expect(page.locator('xpath=//button[@id="send"]')).toHaveCount(0);
+            await expect(page.locator('#send')).toHaveCount(1); // CSS does reach the open root
+          });
+      - type: paragraph
+        text: 'The complete file, ready to run:'
+      - type: code
+        language: typescript
+        caption: tests/frames-and-shadow-dom.spec.ts
+        code: |
+          import { test, expect } from '@playwright/test';
+
+          const W = 'http://localhost:3453';
+
+          test('frameLocator into a nested iframe', async ({ page }) => {
+            await page.goto(`${W}/frames`);
+            const inner = page.frameLocator('#outer').frameLocator('#inner');
+            await inner.getByLabel('Note').fill('regression passed');
+            await inner.getByRole('button', { name: 'Save' }).click();
+            await expect(inner.locator('#inner-result')).toHaveText('Saved: regression passed');
+            await expect(page.locator('#main-text')).toHaveText('Main document'); // page locators stay in the main document
+          });
+
+          test('contentFrame turns an iframe locator into a frame locator', async ({ page }) => {
+            await page.goto(`${W}/frames`);
+            const sidebar = page.locator('#sidebar').contentFrame();
+            await expect(sidebar.locator('#sidebar-text')).toHaveText('Sidebar frame');
+            await sidebar.getByRole('link', { name: 'Open inner page here' }).click(); // navigates the iframe only
+            await expect(sidebar.getByLabel('Note')).toBeVisible();
+            await expect(page).toHaveURL(`${W}/frames`);
+          });
+
+          test('Frame objects: list, find by name or URL, read the URL', async ({ page }) => {
+            await page.goto(`${W}/frames`);
+            expect(page.frames()).toHaveLength(4); // main + outer + inner + sidebar
+            const inner = page.frame({ name: 'inner-frame' })!;
+            expect(inner.url()).toBe(`${W}/frames/inner`);
+            expect(inner.parentFrame()!.name()).toBe('outer-frame');
+            const byUrl = page.frame({ url: /\/frames\/sidebar$/ })!;
+            await expect(byUrl.locator('#sidebar-text')).toBeVisible();
+          });
+
+          test('the single-frame practice page from the web shop', async ({ page }) => {
+            await page.goto('/frames');
+            await page.getByTitle('Editor').contentFrame().getByLabel('Note').fill('hi');
+            await page.frameLocator('#editor-frame').getByRole('button', { name: 'Save' }).click();
+            await expect(page.frameLocator('#editor-frame').locator('#saved')).toHaveText('Saved: hi');
+          });
+
+          test('open shadow roots, nested too, are pierced automatically', async ({ page }) => {
+            await page.goto(`${W}/shadow`);
+            await page.getByPlaceholder('Message').fill('hello');
+            await page.getByRole('button', { name: 'Send' }).click();
+            await expect(page.locator('#result')).toHaveText('Sent: hello');
+            await expect(page.locator('user-card .name')).toHaveText('tester');
+            await expect(page.locator('status-badge .badge')).toHaveText('online'); // a shadow root inside a shadow root
+          });
+
+          test('closed shadow roots and XPath stay out of reach', async ({ page }) => {
+            await page.goto(`${W}/shadow`);
+            await expect(page.getByRole('button', { name: 'Hidden button' })).toHaveCount(0);
+            await expect(page.locator('xpath=//button[@id="send"]')).toHaveCount(0);
+            await expect(page.locator('#send')).toHaveCount(1); // CSS does reach the open root
+          });
+      - type: table
+        caption: When a tester uses these
+        headers:
+        - Feature
+        - When a tester uses it
+        - Typical failure
+        rows:
+        - - frameLocator
+          - Payment forms, embedded editors and widgets
+          - '`page.locator(''#card-number'')` finds nothing — it is inside the iframe'
+        - - Nested frames
+          - Third-party widgets inside a frame
+          - Chaining only one level
+        - - Frame object
+          - Checking which URL a frame loaded
+          - Holding a Frame across navigation — it detaches
+        - - Shadow DOM
+          - Design-system components
+          - XPath locators silently find nothing
+    common_mistakes:
+      blocks:
+      - type: list
+        items:
+        - Waiting for an iframe with `waitForTimeout` — frame locators auto-wait for the frame and the element.
+        - Using index-based `page.frames()[1]` — order is not guaranteed; find by name or URL.
+        - Asking developers to switch off shadow DOM instead of using locators that pierce it.
+    exercises_beginner:
+      blocks:
+      - type: exercise
+        prompt: On the widgets `/frames` page, assert the text of the outer frame.
+        solution: '`await expect(page.frameLocator(''#outer'').locator(''#outer-text'')).toHaveText(''Outer frame'');`'
+      - type: exercise
+        prompt: On the widgets `/shadow` page, assert the badge says online.
+        solution: '`await expect(page.locator(''status-badge .badge'')).toHaveText(''online'');`'
+    topic_assessment:
+      blocks:
+      - type: qa
+        items:
+        - q: How do you reach an element in an iframe inside an iframe?
+          a: Chain `frameLocator` twice.
+        - q: Which locators pierce open shadow roots?
+          a: CSS and all getBy* locators; not XPath.
+        - q: Can tests reach a closed shadow root?
+          a: No.
+  intermediate:
+    internals:
+      blocks:
+      - type: paragraph
+        text: 'A FrameLocator is lazy: it re-finds the `<iframe>` and its content document on each use, so it survives reloads.
+          A Frame is a live handle to one document instance; it fires `framenavigated` and can detach. Shadow piercing is
+          built into Playwright''s selector engines: CSS and role/text engines walk `element.shadowRoot` of open roots; closed
+          roots have no `shadowRoot` reference at all.'
+    practical_implementation:
+      blocks:
+      - type: steps
+        items:
+        - title: Name your frames
+          text: Ask developers for `title` or `name` on iframes — good for accessibility and for locators.
+        - title: Wrap frames in page objects
+          text: A `PaymentFrame` class that takes `page.frameLocator('#payment')`.
+        - title: Cross-origin is fine
+          text: Playwright enters cross-origin iframes too; no browser flags are needed.
+    scenarios:
+      blocks:
+      - type: qa
+        items:
+        - q: A payment iframe sometimes loads slowly and the card field "is not found".
+          a: Use the frame locator with a normal web-first assertion on the field; give that assertion a longer timeout rather
+            than adding sleeps.
+        - q: A component library switched to closed shadow roots.
+          a: 'Test through visible behaviour and events, and ask for `mode: ''open''` in test builds; report it as a testability
+            issue.'
+    common_mistakes:
+      blocks:
+      - type: list
+        items:
+        - Mixing Frame and FrameLocator APIs on the same frame in one test.
+        - Expecting `page.getByText` to find text inside an iframe.
+    exercises_intermediate:
+      blocks:
+      - type: exercise
+        prompt: Using Frame objects only, assert that the inner frame's parent is the outer frame on `/frames`.
+        solution: '`expect(page.frame({ name: ''inner-frame'' })!.parentFrame()!.name()).toBe(''outer-frame'');`'

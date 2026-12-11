@@ -1,0 +1,410 @@
+slug: playwright-page-evaluate
+title: 'Running JavaScript in the Page: evaluate and Friends'
+summary: Every way a Playwright test runs code inside the browser — page.evaluate with arguments, locator.evaluate and evaluateAll,
+  async evaluate, evaluateHandle, addInitScript, exposeFunction, waitForFunction — plus console and page-error listeners,
+  and when not to use them.
+baseDifficulty: intermediate
+estMinutes: 40
+technologies:
+- playwright
+- typescript
+techVersionNote: '@playwright/test 1.65.2 with bundled Chromium, Node.js 24, Windows 11; practice web (port 3450) and practice
+  widgets (port 3453) started by webServer. Examples run.'
+provenance:
+  authorKind: ai
+  model: claude-opus-5-5
+  promptVersion: deep-playwright-2
+prerequisites:
+- slug: playwright-role-locators
+  strength: recommended
+objectives:
+  beginner:
+  - Read values from the page with evaluate.
+  - Pass arguments into the browser.
+  intermediate:
+  - Use addInitScript, exposeFunction and waitForFunction.
+  - Capture console messages and page errors as evidence.
+references:
+- url: https://playwright.dev/docs/evaluating
+  title: Evaluating JavaScript
+  publisher: Playwright
+  isOfficial: true
+- url: https://playwright.dev/docs/api/class-page#page-evaluate
+  title: page.evaluate
+  publisher: Playwright
+  isOfficial: true
+- url: https://playwright.dev/docs/api/class-page#page-add-init-script
+  title: page.addInitScript
+  publisher: Playwright
+  isOfficial: true
+- url: https://playwright.dev/docs/api/class-page#page-expose-function
+  title: page.exposeFunction
+  publisher: Playwright
+  isOfficial: true
+levels:
+  beginner:
+    what_is:
+      blocks:
+      - type: paragraph
+        text: '`page.evaluate(fn, arg)` serialises `fn`, runs it in the page and returns the (serialisable) result. Related
+          tools run code on elements (`locator.evaluate`, `evaluateAll`), keep references to browser objects (`evaluateHandle`),
+          run code before the page''s own scripts (`addInitScript`), let the page call the test (`exposeFunction`) or wait
+          for a JavaScript condition (`waitForFunction`).'
+    why_exists:
+      blocks:
+      - type: paragraph
+        text: 'Some things only JavaScript can see or set: localStorage, computed values, feature flags, analytics calls,
+          a value hidden in a canvas, a clean state before a test. Testers use evaluate for setup and evidence — not to click
+          buttons behind the user''s back.'
+    analogy:
+      blocks:
+      - type: paragraph
+        text: 'Passing a note under the door to someone inside the room: they read it, do the task, and pass back an answer.
+          Your own notes (variables) stay outside unless you write them on the note.'
+    simple_explanation:
+      blocks:
+      - type: table
+        headers:
+        - API
+        - Use
+        rows:
+        - - '`page.evaluate(fn, arg)`'
+          - Run code in the page, get a value
+        - - '`locator.evaluate(fn, arg)`'
+          - Run code on one element
+        - - '`locator.evaluateAll(fn)`'
+          - Run code on all matches
+        - - '`page.evaluateHandle(fn)`'
+          - Get a handle to a browser object
+        - - '`page.addInitScript(fn)`'
+          - Run before page scripts on every navigation
+        - - '`page.exposeFunction(name, fn)`'
+          - Page calls a Node function
+        - - '`page.waitForFunction(fn)`'
+          - Wait until fn returns truthy
+        - - '`page.on(''console'' | ''pageerror'')`'
+          - Collect logs and uncaught errors
+      - type: callout
+        tone: warning
+        text: The function runs in the browser. It cannot see variables from your test — pass them as the argument.
+    practical_implementation:
+      blocks:
+      - type: paragraph
+        text: 'Setup for every example in this lesson: one npm project with `@playwright/test`, the practice web shop (`practice-web.mjs`,
+          from the Selenium introduction lesson) and the practice widgets site (`practice-widgets.mjs`, published with the
+          Selenium deep-dive lessons) next to this config. `webServer` starts both. Install with `npm install` and `npx playwright
+          install chromium`, run with `npx playwright test`.'
+      - type: code
+        language: json
+        caption: package.json
+        code: |
+          {
+            "name": "playwright-deep-practice",
+            "private": true,
+            "scripts": {
+              "test": "playwright test"
+            },
+            "devDependencies": {
+              "@playwright/test": "1.65.2",
+              "@types/node": "26.6.11"
+            }
+          }
+      - type: code
+        language: typescript
+        caption: playwright.config.ts
+        code: |
+          import { defineConfig, devices } from '@playwright/test';
+
+          export default defineConfig({
+            testDir: './tests',
+            fullyParallel: true,
+            reporter: 'list',
+            use: { baseURL: 'http://localhost:3450', trace: 'retain-on-failure' },
+            webServer: [
+              { command: 'node practice-web.mjs', url: 'http://localhost:3450', env: { PORT: '3450' }, reuseExistingServer: !process.env.CI },
+              { command: 'node practice-widgets.mjs', url: 'http://localhost:3453', env: { PORT: '3453' }, reuseExistingServer: !process.env.CI },
+            ],
+            projects: [{ name: 'chromium', use: { ...devices['Desktop Chrome'] } }],
+          });
+      - type: paragraph
+        text: 'The simplest use: read the title and window size from the page.'
+      - type: code
+        language: typescript
+        caption: 'Worked example 1 — page.evaluate: run code in the page and get a value back'
+        code: |
+          test('page.evaluate: run code in the page and get a value back', async ({ page }) => {
+            await page.goto('/shop');
+            const title = await page.evaluate(() => document.title);
+            expect(title).toBe('Shop - Practice Web');
+            const size = await page.evaluate(() => ({ width: innerWidth, height: innerHeight }));
+            expect(size.width).toBeGreaterThan(0);
+          });
+      - type: paragraph
+        text: 'Arguments: the key and the ids are passed in as one argument (an array). Writing the cart into localStorage
+          and reloading prepares state faster than clicking through the shop.'
+      - type: code
+        language: typescript
+        caption: 'Worked example 2 — pass arguments: the function runs in the browser, not in Node'
+        code: |
+          test('pass arguments: the function runs in the browser, not in Node', async ({ page }) => {
+            await page.goto('/shop');
+            const key = 'practice-cart';
+            // closures do not travel to the browser — pass values as the second argument
+            await page.evaluate(([k, ids]) => localStorage.setItem(k, JSON.stringify(ids)), [key, [1, 2]] as const);
+            await page.reload();
+            await expect(page.locator('#cart-count')).toHaveText('2');
+          });
+      - type: paragraph
+        text: 'Element-level code: all prices as numbers with `evaluateAll`, and a computed font size with `evaluate` — values
+          no assertion reads directly.'
+      - type: code
+        language: typescript
+        caption: 'Worked example 3 — locator.evaluate and evaluateAll: read what assertions cannot'
+        code: |
+          test('locator.evaluate and evaluateAll: read what assertions cannot', async ({ page }) => {
+            await page.goto('/shop');
+            const prices = await page.locator('#products .price').evaluateAll((els) => els.map((e) => Number(e.textContent!.slice(1))));
+            expect(prices).toEqual([12.5, 20, 4.99]);
+            const fontSize = await page.locator('h1').evaluate((el) => getComputedStyle(el).fontSize);
+            expect(parseFloat(fontSize)).toBeGreaterThan(16);
+          });
+      - type: paragraph
+        text: 'Async functions are awaited: the page''s own `fetch` is called from inside the page (same origin, same cookies).'
+      - type: code
+        language: typescript
+        caption: 'Worked example 4 — evaluate returns promises resolved: call the page API with fetch'
+        code: |
+          test('evaluate returns promises resolved: call the page API with fetch', async ({ page }) => {
+            await page.goto('/catalog');
+            const count = await page.evaluate(async () => (await (await fetch('/api/products')).json()).length);
+            expect(count).toBe(3);
+          });
+      - type: paragraph
+        text: A handle keeps a reference to a browser object; dispose it when done.
+      - type: code
+        language: typescript
+        caption: 'Worked example 5 — evaluateHandle: keep a reference to a browser object'
+        code: |
+          test('evaluateHandle: keep a reference to a browser object', async ({ page }) => {
+            await page.goto('/shop');
+            const bodyHandle = await page.evaluateHandle(() => document.body);
+            const tag = await bodyHandle.evaluate((b) => b.tagName);
+            expect(tag).toBe('BODY');
+            await bodyHandle.dispose();
+          });
+      - type: paragraph
+        text: addInitScript runs before the page's scripts on every navigation — here it pre-fills the cart so the page shows
+          1 item on first render.
+      - type: code
+        language: typescript
+        caption: 'Worked example 6 — addInitScript: runs before any page script, on every navigation'
+        code: |
+          test('addInitScript: runs before any page script, on every navigation', async ({ page }) => {
+            await page.addInitScript(() => localStorage.setItem('practice-cart', JSON.stringify([3])));
+            await page.goto('/shop');
+            await expect(page.locator('#cart-count')).toHaveText('1');
+          });
+      - type: paragraph
+        text: exposeFunction lets page code call back into the test — useful for capturing analytics events or custom hooks.
+      - type: code
+        language: typescript
+        caption: 'Worked example 7 — exposeFunction: let the page call back into the test'
+        code: |
+          test('exposeFunction: let the page call back into the test', async ({ page }) => {
+            const seen: string[] = [];
+            await page.exposeFunction('reportToTest', (msg: string) => { seen.push(msg); });
+            await page.goto('/shop');
+            await page.evaluate(() => (window as any).reportToTest('hello from the page'));
+            expect(seen).toEqual(['hello from the page']);
+          });
+      - type: paragraph
+        text: waitForFunction waits for a condition only JavaScript can see.
+      - type: code
+        language: typescript
+        caption: 'Worked example 8 — waitForFunction: wait for a condition only JavaScript can see'
+        code: |
+          test('waitForFunction: wait for a condition only JavaScript can see', async ({ page }) => {
+            await page.goto('/shop');
+            await page.getByRole('button', { name: 'Add to cart' }).first().click();
+            await page.waitForFunction(() => JSON.parse(localStorage.getItem('practice-cart') ?? '[]').length === 1);
+          });
+      - type: paragraph
+        text: Console messages and uncaught page errors collected as evidence; the uncaught error from the button is captured
+          exactly.
+      - type: code
+        language: typescript
+        caption: Worked example 9 — console messages and page errors as test evidence
+        code: |
+          test('console messages and page errors as test evidence', async ({ page }) => {
+            const logs: string[] = [];
+            const errors: string[] = [];
+            page.on('console', (msg) => logs.push(`${msg.type()}: ${msg.text()}`));
+            page.on('pageerror', (err) => errors.push(err.message));
+            await page.goto('http://localhost:3453/console-errors');
+            await page.getByRole('button', { name: 'Throw an error' }).click();
+            await expect.poll(() => errors).toEqual(['Checkout crashed']);
+            expect(logs).toEqual(expect.arrayContaining(['log: page loaded', 'warning: deprecated widget used']));
+          });
+      - type: paragraph
+        text: 'The complete file, ready to run:'
+      - type: code
+        language: typescript
+        caption: tests/page-evaluate.spec.ts
+        code: |
+          import { test, expect } from '@playwright/test';
+
+          test('page.evaluate: run code in the page and get a value back', async ({ page }) => {
+            await page.goto('/shop');
+            const title = await page.evaluate(() => document.title);
+            expect(title).toBe('Shop - Practice Web');
+            const size = await page.evaluate(() => ({ width: innerWidth, height: innerHeight }));
+            expect(size.width).toBeGreaterThan(0);
+          });
+
+          test('pass arguments: the function runs in the browser, not in Node', async ({ page }) => {
+            await page.goto('/shop');
+            const key = 'practice-cart';
+            // closures do not travel to the browser — pass values as the second argument
+            await page.evaluate(([k, ids]) => localStorage.setItem(k, JSON.stringify(ids)), [key, [1, 2]] as const);
+            await page.reload();
+            await expect(page.locator('#cart-count')).toHaveText('2');
+          });
+
+          test('locator.evaluate and evaluateAll: read what assertions cannot', async ({ page }) => {
+            await page.goto('/shop');
+            const prices = await page.locator('#products .price').evaluateAll((els) => els.map((e) => Number(e.textContent!.slice(1))));
+            expect(prices).toEqual([12.5, 20, 4.99]);
+            const fontSize = await page.locator('h1').evaluate((el) => getComputedStyle(el).fontSize);
+            expect(parseFloat(fontSize)).toBeGreaterThan(16);
+          });
+
+          test('evaluate returns promises resolved: call the page API with fetch', async ({ page }) => {
+            await page.goto('/catalog');
+            const count = await page.evaluate(async () => (await (await fetch('/api/products')).json()).length);
+            expect(count).toBe(3);
+          });
+
+          test('evaluateHandle: keep a reference to a browser object', async ({ page }) => {
+            await page.goto('/shop');
+            const bodyHandle = await page.evaluateHandle(() => document.body);
+            const tag = await bodyHandle.evaluate((b) => b.tagName);
+            expect(tag).toBe('BODY');
+            await bodyHandle.dispose();
+          });
+
+          test('addInitScript: runs before any page script, on every navigation', async ({ page }) => {
+            await page.addInitScript(() => localStorage.setItem('practice-cart', JSON.stringify([3])));
+            await page.goto('/shop');
+            await expect(page.locator('#cart-count')).toHaveText('1');
+          });
+
+          test('exposeFunction: let the page call back into the test', async ({ page }) => {
+            const seen: string[] = [];
+            await page.exposeFunction('reportToTest', (msg: string) => { seen.push(msg); });
+            await page.goto('/shop');
+            await page.evaluate(() => (window as any).reportToTest('hello from the page'));
+            expect(seen).toEqual(['hello from the page']);
+          });
+
+          test('waitForFunction: wait for a condition only JavaScript can see', async ({ page }) => {
+            await page.goto('/shop');
+            await page.getByRole('button', { name: 'Add to cart' }).first().click();
+            await page.waitForFunction(() => JSON.parse(localStorage.getItem('practice-cart') ?? '[]').length === 1);
+          });
+
+          test('console messages and page errors as test evidence', async ({ page }) => {
+            const logs: string[] = [];
+            const errors: string[] = [];
+            page.on('console', (msg) => logs.push(`${msg.type()}: ${msg.text()}`));
+            page.on('pageerror', (err) => errors.push(err.message));
+            await page.goto('http://localhost:3453/console-errors');
+            await page.getByRole('button', { name: 'Throw an error' }).click();
+            await expect.poll(() => errors).toEqual(['Checkout crashed']);
+            expect(logs).toEqual(expect.arrayContaining(['log: page loaded', 'warning: deprecated widget used']));
+          });
+      - type: table
+        caption: When a tester uses these
+        headers:
+        - API
+        - When a tester uses it
+        - Typical failure
+        rows:
+        - - evaluate
+          - Reading state, quick setup
+          - Using outer variables inside the function → ReferenceError
+        - - evaluateAll
+          - Collecting values for sorting checks
+          - Returning DOM nodes (not serialisable)
+        - - addInitScript
+          - Feature flags, consent cookies, fake APIs
+          - Expecting it to affect the already loaded page
+        - - exposeFunction
+          - Capturing events from the app
+          - Calling before the page has loaded the binding
+        - - waitForFunction
+          - Conditions without a DOM element
+          - Using it where a locator assertion works
+        - - console/pageerror
+          - Failing tests on uncaught errors
+          - Listeners added after navigation
+    common_mistakes:
+      blocks:
+      - type: list
+        items:
+        - Clicking with `evaluate(() => el.click())` — no actionability checks, so tests pass when users cannot click.
+        - Returning non-serialisable values (DOM elements, functions).
+        - Overusing evaluate for assertions that have a web-first matcher.
+    exercises_beginner:
+      blocks:
+      - type: exercise
+        prompt: Read the number of products from localStorage after adding two.
+        solution: '`await page.evaluate(() => JSON.parse(localStorage.getItem(''practice-cart'')!).length)`.'
+      - type: exercise
+        prompt: Clear localStorage before a test using addInitScript. Why might that be a problem?
+        solution: It runs on every navigation, so the cart is cleared on each page load — fine for some tests, wrong for multi-page
+          flows.
+    topic_assessment:
+      blocks:
+      - type: qa
+        items:
+        - q: Can the evaluated function read a variable from the test?
+          a: No; pass it as the argument.
+        - q: Which API runs code before page scripts?
+          a: '`addInitScript`.'
+        - q: Which event reports uncaught page errors?
+          a: '`pageerror`.'
+  intermediate:
+    internals:
+      blocks:
+      - type: paragraph
+        text: The function is converted to a string, sent to the browser and executed in the page's main world; arguments
+          and results are serialised (JSON-like plus Dates, RegExps, Maps, typed arrays, and handles). Handles keep objects
+          alive in the browser until disposed. Init scripts are injected into every new document of the page (and frames)
+          before any page script.
+    practical_implementation:
+      blocks:
+      - type: steps
+        items:
+        - title: Setup helpers
+          text: '`seedCart(page, ids)` using addInitScript or evaluate + reload.'
+        - title: Error guard
+          text: Auto fixture that fails on `pageerror`.
+        - title: Evidence
+          text: Attach collected console logs to the report on failure.
+    scenarios:
+      blocks:
+      - type: qa
+        items:
+        - q: Analytics events must fire on checkout.
+          a: exposeFunction a collector, have an init script wrap the analytics function to call it, complete checkout, assert
+            the collected events.
+    common_mistakes:
+      blocks:
+      - type: list
+        items:
+        - Using `evaluate` to read text and then `expect(…).toBe` — no retry.
+    exercises_intermediate:
+      blocks:
+      - type: exercise
+        prompt: Fail a test if the page logs any console error.
+        solution: Collect `msg.type() === 'error'` in `page.on('console')`, then `expect(errors).toEqual([])` at the end.

@@ -1,0 +1,177 @@
+slug: git-reflog
+title: 'Git: Reflog — Recovering Lost Commits'
+summary: Use the reflog to find and restore commits lost by reset, rebase, amend or deleted branches; HEAD@{n} syntax, branch
+  reflogs, and how long Git keeps them.
+baseDifficulty: intermediate
+estMinutes: 20
+technologies:
+- git
+techVersionNote: Git 2.45.2. Every command was run in a scratch repository on 2026-12-07; commit hashes will differ on your
+  machine.
+provenance:
+  authorKind: ai
+  model: claude-opus-5-5
+  promptVersion: deep-devops-1
+prerequisites:
+- slug: git-basics
+  strength: recommended
+- slug: git-revert-vs-reset
+  strength: recommended
+objectives:
+  beginner:
+  - Read git reflog output.
+  - Restore a branch to an earlier position.
+  intermediate:
+  - Recover a deleted branch.
+  - Understand reflog expiry and garbage collection.
+references:
+- url: https://git-scm.com/docs/git-reflog
+  title: git-reflog
+  publisher: git-scm.com
+  isOfficial: true
+- url: https://git-scm.com/docs/git-gc
+  title: git-gc
+  publisher: git-scm.com
+  isOfficial: true
+levels:
+  beginner:
+    what_is:
+      blocks:
+      - type: paragraph
+        text: 'The reflog is a local diary of every position `HEAD` (and each branch) has pointed to: commits, checkouts,
+          resets, rebases, amends. Even commits no branch points to any more are listed there.'
+    why_exists:
+      blocks:
+      - type: paragraph
+        text: Almost every "I lost my work" moment in Git is recoverable because of the reflog.
+      - type: callout
+        tone: tip
+        text: After a `reset --hard` to the wrong commit, a rebase that dropped your test, or deleting a branch you still
+          needed.
+        title: When a tester uses this
+    analogy:
+      blocks:
+      - type: paragraph
+        text: 'The browser history for your repository: even if you closed the tab, you can find the page again.'
+    simple_explanation:
+      blocks:
+      - type: table
+        headers:
+        - Command
+        - Use
+        rows:
+        - - '`git reflog`'
+          - HEAD's history, newest first
+        - - '`git reflog -10 --format=''%h %gs''`'
+          - 'Compact: hash and action'
+        - - '`git reflog show feature/x`'
+          - One branch's history
+        - - '`HEAD@{3}`'
+          - Where HEAD was 3 moves ago
+        - - '`main@{yesterday}`'
+          - Where main was yesterday
+        - - '`git reset --hard HEAD@{3}`'
+          - Move back there
+        - - '`git branch rescue <hash>`'
+          - Rescue without moving your branch
+    practical_implementation:
+      blocks:
+      - type: heading
+        text: Worked example — undo an accidental reset
+      - type: code
+        language: bash
+        caption: Find the commit before the resets and go back
+        code: |
+          git reflog -4 --format='%h %gs'
+          git reset -q --hard 'HEAD@{3}'
+          git log --oneline -1
+      - type: code
+        language: text
+        caption: Output
+        code: |
+          4b7df41 reset: moving to HEAD
+          4b7df41 reset: moving to HEAD
+          4b7df41 reset: moving to HEAD~1
+          6db317f reset: moving to HEAD
+          6db317f Run on edge
+      - type: paragraph
+        text: 'Read from the bottom up: we were at `6db317f`, then `reset: moving to HEAD~1` took us to `4b7df41`. `HEAD@{3}`
+          is the entry before that move.'
+      - type: heading
+        text: Recover a deleted branch
+      - type: code
+        language: bash
+        caption: The branch tip is still in the reflog
+        code: |
+          git branch -D feature/report
+          git reflog | grep 'feature/report' | head -3    # find 'checkout: moving from feature/report'
+          git branch feature/report <hash>
+    common_mistakes:
+      blocks:
+      - type: list
+        items:
+        - Expecting the reflog to help with changes that were never committed.
+        - Thinking the reflog is shared — it exists only in your clone.
+        - Using `HEAD@{n}` after more moves have happened and landing somewhere else; copy the hash.
+    exercises_beginner:
+      blocks:
+      - type: exercise
+        prompt: You amended a commit and lost a file that was in the original. Get it back.
+        solution: '`git reflog`, find the entry before `commit (amend)`, `git show <hash>:path > path`.'
+      - type: exercise
+        prompt: Where was main one hour ago?
+        solution: '`git rev-parse ''main@{1 hour ago}''`.'
+    interview_questions:
+      blocks:
+      - type: qa
+        items:
+        - q: You ran `reset --hard` by mistake. What now?
+          a: '`git reflog`, find the hash before the reset, `git reset --hard <hash>` (or create a branch at it).'
+    topic_assessment:
+      blocks:
+      - type: qa
+        items:
+        - q: Is the reflog pushed?
+          a: No, it is local.
+        - q: What does `HEAD@{0}` mean?
+          a: Where HEAD is now.
+  intermediate:
+    internals:
+      blocks:
+      - type: paragraph
+        text: Reflogs are plain text files under `.git/logs/`. `git gc` expires reachable entries after 90 days and unreachable
+          ones after 30 days by default (`gc.reflogExpire`, `gc.reflogExpireUnreachable`); only after that can objects be
+          pruned. `git fsck --lost-found` finds dangling commits even without reflog entries, e.g. dropped stashes.
+    practical_implementation:
+      blocks:
+      - type: steps
+        items:
+        - title: Stop and look
+          text: Do not run more destructive commands; open `git reflog`.
+        - title: Rescue to a branch
+          text: '`git branch rescue <hash>` is safer than resetting.'
+        - title: Compare
+          text: '`git diff rescue main` before deciding what to keep.'
+    scenarios:
+      blocks:
+      - type: qa
+        items:
+        - q: A rebase dropped a commit with your new API tests.
+          a: '`git reflog` shows `rebase (start)`; the entry just before it is your old tip. `git cherry-pick` the missing
+            commit from there.'
+    common_mistakes:
+      blocks:
+      - type: list
+        items:
+        - Running `git gc --prune=now` while trying to "clean up" during a recovery.
+    exercises_intermediate:
+      blocks:
+      - type: exercise
+        prompt: Find a stash you dropped yesterday.
+        solution: '`git fsck --unreachable | grep commit`, check each with `git show`, then `git stash apply <hash>`.'
+    interview_questions:
+      blocks:
+      - type: qa
+        items:
+        - q: How long can you recover lost commits?
+          a: By default 30 days for unreachable reflog entries before gc may prune them.

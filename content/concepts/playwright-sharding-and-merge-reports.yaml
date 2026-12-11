@@ -1,0 +1,284 @@
+slug: playwright-sharding-and-merge-reports
+title: Sharding a Playwright Suite and Merging the Reports
+summary: Split a suite across machines with --shard, write blob reports, merge them into one HTML report with merge-reports,
+  and run it all in a GitHub Actions matrix — with the details that bit in practice.
+baseDifficulty: intermediate
+estMinutes: 30
+technologies:
+- playwright
+- typescript
+techVersionNote: '@playwright/test 1.65.2, allure-playwright 3.16.0, allure 3.33.0, Node.js 24, Windows 11; config project
+  on port 3451. Examples run.'
+provenance:
+  authorKind: ai
+  model: claude-opus-5-5
+  promptVersion: deep-playwright-2
+prerequisites:
+- slug: playwright-ci-and-sharding
+  strength: recommended
+objectives:
+  beginner:
+  - Run one shard of a suite.
+  - Merge blob reports into one HTML report.
+  intermediate:
+  - Set up sharding in CI.
+  - Balance shards and understand what runs in every shard.
+references:
+- url: https://playwright.dev/docs/test-sharding
+  title: Sharding
+  publisher: Playwright
+  isOfficial: true
+- url: https://playwright.dev/docs/test-reporters#blob-reporter
+  title: Blob reporter
+  publisher: Playwright
+  isOfficial: true
+- url: https://playwright.dev/docs/ci-intro
+  title: CI introduction
+  publisher: Playwright
+  isOfficial: true
+levels:
+  beginner:
+    what_is:
+      blocks:
+      - type: paragraph
+        text: '`--shard=2/4` runs the second quarter of the tests. Each shard writes a **blob report**; `npx playwright merge-reports`
+          combines all blobs into one report of any type.'
+    why_exists:
+      blocks:
+      - type: paragraph
+        text: A suite that takes 40 minutes on one machine takes about 10 on four. Without merging, you would have four separate
+          reports — merging gives one place to triage.
+    analogy:
+      blocks:
+      - type: paragraph
+        text: Four people marking exam papers, each taking a pile, then putting all the marks into one spreadsheet.
+    simple_explanation:
+      blocks:
+      - type: steps
+        items:
+        - title: Run each shard with the blob reporter
+          text: '`npx playwright test --shard=1/2 --reporter=blob`'
+        - title: Collect the blobs
+          text: Copy every `blob-report/*.zip` into one folder
+        - title: Merge
+          text: '`npx playwright merge-reports --reporter html ./all-blobs`'
+    practical_implementation:
+      blocks:
+      - type: paragraph
+        text: 'Setup for this lesson: a separate npm project (the "config project") with the practice web shop copied next
+          to it on port 3451, the Allure packages, and the files below. Run `npm install`, `npx playwright install chromium`,
+          then `npm test`.'
+      - type: code
+        language: json
+        caption: package.json
+        code: |
+          {
+            "name": "playwright-suite-config",
+            "private": true,
+            "scripts": {
+              "test": "playwright test",
+              "allure": "allure generate reports/allure-results --output reports/allure-report"
+            },
+            "devDependencies": {
+              "@playwright/test": "1.65.2",
+              "@types/node": "26.6.11",
+              "allure": "3.33.0",
+              "allure-playwright": "3.16.0"
+            }
+          }
+      - type: code
+        language: typescript
+        caption: playwright.config.ts
+        code: |
+          import { defineConfig, devices } from '@playwright/test';
+
+          const isCI = !!process.env.CI;
+
+          export default defineConfig({
+            testDir: './tests',
+            testMatch: '**/*.spec.ts',
+            outputDir: './test-results',
+            snapshotPathTemplate: '{testDir}/__screenshots__/{testFilePath}/{arg}{ext}',
+
+            timeout: 30_000,                 // per test (fixtures included)
+            globalTimeout: isCI ? 30 * 60_000 : 0,
+            expect: { timeout: 5_000, toHaveScreenshot: { maxDiffPixelRatio: 0.01 } },
+
+            fullyParallel: true,
+            workers: isCI ? 2 : undefined,
+            retries: isCI ? 2 : 0,
+            forbidOnly: isCI,                // a stray test.only fails the CI run
+            maxFailures: isCI ? 10 : 0,      // stop a broken run early
+
+            globalSetup: './global-setup.ts',
+            globalTeardown: './global-teardown.ts',
+            metadata: { app: 'practice-web', build: process.env.BUILD_ID ?? 'local' },
+
+            reporter: [
+              ['list'],
+              ['html', { open: 'never', outputFolder: 'reports/html' }],
+              ['junit', { outputFile: 'reports/junit.xml' }],
+              ['json', { outputFile: 'reports/results.json' }],
+              ['allure-playwright', { resultsDir: 'reports/allure-results' }],
+              ['./failure-summary-reporter.ts'],
+            ],
+
+            use: {
+              baseURL: 'http://localhost:3451',
+              testIdAttribute: 'data-testid',
+              actionTimeout: 10_000,
+              navigationTimeout: 15_000,
+              trace: 'on-first-retry',
+              screenshot: 'only-on-failure',
+              video: 'retain-on-failure',
+              locale: 'en-GB',
+              timezoneId: 'Europe/London',
+            },
+
+            webServer: {
+              command: 'node practice-web.mjs',
+              url: 'http://localhost:3451',
+              env: { PORT: '3451' },
+              reuseExistingServer: !isCI,
+              timeout: 60_000,
+              stdout: 'ignore',
+            },
+
+            projects: [
+              { name: 'setup', testMatch: /.*\.setup\.ts/ },
+              {
+                name: 'chromium',
+                use: { ...devices['Desktop Chrome'], storageState: '.auth/alice.json' },
+                dependencies: ['setup'],
+              },
+              {
+                name: 'mobile-smoke',
+                grep: /@smoke/,
+                use: { ...devices['Pixel 7'], storageState: '.auth/alice.json' },
+                dependencies: ['setup'],
+              },
+            ],
+          });
+      - type: code
+        language: bash
+        caption: Two shards on one machine, then merge
+        code: |
+          npx playwright test --shard=1/2 --reporter=blob
+          mkdir -p all-blobs && mv blob-report/*.zip all-blobs/
+          npx playwright test --shard=2/2 --reporter=blob
+          mv blob-report/*.zip all-blobs/
+          npx playwright merge-reports --reporter html ./all-blobs
+          npx playwright show-report
+      - type: callout
+        tone: warning
+        text: 'Found while running: the blob report folder is next to package.json and is emptied at the start of every run,
+          so move the zip out before the next shard. In CI each shard runs on its own machine and uploads its folder, so this
+          does not arise. The setup project ran in both shards — dependencies run wherever their dependants run.'
+      - type: code
+        language: yaml
+        caption: .github/workflows/e2e.yml
+        code: |
+          name: e2e
+          on: [push]
+          jobs:
+            test:
+              runs-on: ubuntu-latest
+              strategy:
+                fail-fast: false
+                matrix:
+                  shard: [1/4, 2/4, 3/4, 4/4]
+              steps:
+                - uses: actions/checkout@v4
+                - uses: actions/setup-node@v4
+                  with: { node-version: 24 }
+                - run: npm ci
+                - run: npx playwright install --with-deps chromium
+                - run: npx playwright test --shard=${{ matrix.shard }} --reporter=blob
+                - uses: actions/upload-artifact@v4
+                  if: ${{ !cancelled() }}
+                  with:
+                    name: blob-${{ strategy.job-index }}
+                    path: blob-report
+            merge:
+              if: ${{ !cancelled() }}
+              needs: test
+              runs-on: ubuntu-latest
+              steps:
+                - uses: actions/checkout@v4
+                - uses: actions/setup-node@v4
+                  with: { node-version: 24 }
+                - run: npm ci
+                - uses: actions/download-artifact@v4
+                  with: { path: all-blobs, pattern: blob-*, merge-multiple: true }
+                - run: npx playwright merge-reports --reporter html ./all-blobs
+                - uses: actions/upload-artifact@v4
+                  with: { name: html-report, path: playwright-report }
+      - type: paragraph
+        text: The workflow file was written for this lesson but not run in GitHub; the commands inside it were run locally.
+      - type: table
+        caption: When a tester uses these
+        headers:
+        - Tool
+        - When a tester uses it
+        - Typical failure
+        rows:
+        - - --shard
+          - Long suites, parallel CI machines
+          - Sharding while one machine is still under-used — raise workers first
+        - - blob reporter
+          - Any sharded run
+          - Uploading only on success — failed shards lose their report
+        - - merge-reports
+          - One report for triage
+          - Blob zips overwritten (same artefact name)
+    common_mistakes:
+      blocks:
+      - type: list
+        items:
+        - '`fail-fast: true` in the matrix — one failing shard cancels the others and their reports.'
+        - Not using `fullyParallel` — without it, whole files are the unit of sharding and shards are uneven.
+    exercises_beginner:
+      blocks:
+      - type: exercise
+        prompt: Merge blobs into a JUnit file instead of HTML.
+        solution: '`PLAYWRIGHT_JUNIT_OUTPUT_NAME=results.xml npx playwright merge-reports --reporter junit ./all-blobs`.'
+    topic_assessment:
+      blocks:
+      - type: qa
+        items:
+        - q: Which reporter must shards use for merging?
+          a: blob.
+        - q: 'Why `if: !cancelled()` on upload?'
+          a: So failing shards still upload their results.
+  intermediate:
+    internals:
+      blocks:
+      - type: paragraph
+        text: Shards split the ordered list of test groups evenly; with `fullyParallel` each test is a group, without it each
+          file is. Blobs contain the raw events and attachments, so merge-reports can produce any reporter output as if the
+          run had happened on one machine.
+    practical_implementation:
+      blocks:
+      - type: steps
+        items:
+        - title: Workers first
+          text: Use all cores on one machine before sharding.
+        - title: Shard count
+          text: Pick so each shard takes a similar time; revisit as the suite grows.
+    scenarios:
+      blocks:
+      - type: qa
+        items:
+        - q: Shard 3 always takes twice as long.
+          a: A few very long tests land together; enable fullyParallel or split the long tests.
+    common_mistakes:
+      blocks:
+      - type: list
+        items:
+        - Different Playwright versions across shard jobs — blobs from different versions may not merge cleanly.
+    exercises_intermediate:
+      blocks:
+      - type: exercise
+        prompt: Configure the merge job to produce both HTML and JUnit.
+        solution: 'Run merge-reports twice, or use a merge config file: `npx playwright merge-reports --config merge.config.ts
+          ./all-blobs`.'

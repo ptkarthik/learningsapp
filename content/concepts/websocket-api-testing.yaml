@@ -1,0 +1,247 @@
+slug: websocket-api-testing
+title: 'WebSocket API Testing: Handshake, Messages, Subscriptions and Errors'
+summary: 'How WebSockets upgrade an HTTP connection, how to test them with Java''s built-in WebSocket client, how to wait for messages without flaky sleeps, and what to test: handshake, subscriptions, ordering, errors and close.'
+baseDifficulty: intermediate
+estMinutes: 35
+technologies:
+- api-testing
+- java
+techVersionNote: RFC 6455 WebSockets; JDK 11+ java.net.http.WebSocket on Java 17+, JUnit 6.1.3. Not yet run (audit pending).
+provenance:
+  authorKind: ai
+  model: claude-opus-5-5
+  promptVersion: deep-api-2
+prerequisites:
+- slug: api-practice-labs-setup
+  strength: required
+- slug: api-testing-fundamentals
+  strength: required
+objectives:
+  beginner:
+  - Open a WebSocket connection and exchange messages in a test.
+  - Collect messages and wait for them reliably.
+  - Test handshake failures, invalid messages and closing.
+references:
+- url: https://www.rfc-editor.org/rfc/rfc6455
+  title: RFC 6455 — The WebSocket Protocol
+  publisher: IETF
+  isOfficial: true
+- url: https://docs.oracle.com/en/java/javase/21/docs/api/java.net.http/java/net/http/WebSocket.html
+  title: java.net.http.WebSocket (Java 21 API)
+  publisher: Oracle
+  isOfficial: true
+levels:
+  beginner:
+    what_is:
+      blocks:
+      - type: paragraph
+        text: 'A **WebSocket** is a long-lived, two-way connection. It starts as an HTTP request with `Upgrade: websocket`; the server answers **101 Switching Protocols**, and from then on both sides can send messages at any time. Live prices, chat, notifications and game updates use it. Tests must deal with **asynchronous** messages: you send something, then wait — with a timeout — until the expected messages arrive.'
+    why_exists:
+      blocks:
+      - type: heading
+        text: When a tester uses this
+      - type: list
+        items:
+        - Live data feeds (prices, scores, tracking).
+        - Chat and notifications.
+        - Collaboration tools.
+        - Checking reconnect, error and close behaviour.
+    simple_explanation:
+      blocks:
+      - type: steps
+        items:
+        - title: Handshake
+          text: 'GET /ws/prices with Upgrade: websocket, Sec-WebSocket-Key → 101 with Sec-WebSocket-Accept'
+        - title: Server greets
+          text: '{"type":"welcome","symbols":["EURUSD","GBPUSD"]}'
+        - title: Client subscribes
+          text: '{"type":"subscribe","symbol":"EURUSD"}'
+        - title: Server streams
+          text: Three {"type":"price","seq":1..3,...} messages, 100 ms apart
+        - title: Close
+          text: Either side sends a close frame
+      - type: table
+        caption: What to test
+        headers:
+        - Area
+        - Checks
+        rows:
+        - - Handshake
+          - 101 on the right path; 400/401/403 for wrong path or missing auth
+        - - Messages
+          - Format, order (sequence numbers), no duplicates
+        - - Errors
+          - Invalid JSON, unknown types, unknown symbols
+        - - Lifecycle
+          - Close codes, idle timeouts, reconnect and resubscribe
+        - - Load
+          - Many connections, message rates (performance tools)
+    practical_implementation:
+      blocks:
+      - type: paragraph
+        text: 'Start the protocols lab (`npm install` once, then `node protocols-lab.mjs`, port 3464) from API Practice Labs: Setup. Test classes extend `ProtocolsLabTest`, which resets the lab before each test. The WebSocket endpoint is `ws://localhost:3464/ws/prices`. This test does not need REST Assured: it uses the JDK client.'
+      - type: code
+        language: java
+        caption: src/test/java/com/example/api/WebSocketTest.java
+        code: |+
+          package com.example.api;
+
+          import static org.junit.jupiter.api.Assertions.*;
+
+          import com.fasterxml.jackson.databind.JsonNode;
+          import com.fasterxml.jackson.databind.ObjectMapper;
+          import java.net.URI;
+          import java.net.http.HttpClient;
+          import java.net.http.WebSocket;
+          import java.net.http.WebSocketHandshakeException;
+          import java.util.ArrayList;
+          import java.util.List;
+          import java.util.concurrent.BlockingQueue;
+          import java.util.concurrent.CompletableFuture;
+          import java.util.concurrent.CompletionException;
+          import java.util.concurrent.CompletionStage;
+          import java.util.concurrent.LinkedBlockingQueue;
+          import java.util.concurrent.TimeUnit;
+          import org.junit.jupiter.api.AfterEach;
+          import org.junit.jupiter.api.Test;
+
+          class WebSocketTest {
+
+              static final URI URL = URI.create("ws://localhost:" + Integer.getInteger("protocols.port", 3464) + "/ws/prices");
+              static final ObjectMapper JSON = new ObjectMapper();
+
+              // Example 1: a listener that puts every text message into a queue
+              static class Collector implements WebSocket.Listener {
+                  final BlockingQueue<JsonNode> messages = new LinkedBlockingQueue<>();
+                  private final StringBuilder partial = new StringBuilder();
+
+                  @Override public CompletionStage<?> onText(WebSocket ws, CharSequence data, boolean last) {
+                      partial.append(data);
+                      if (last) {
+                          try { messages.add(JSON.readTree(partial.toString())); } catch (Exception e) { throw new RuntimeException(e); }
+                          partial.setLength(0);
+                      }
+                      ws.request(1);
+                      return null;
+                  }
+
+                  JsonNode next() throws InterruptedException {
+                      JsonNode m = messages.poll(2, TimeUnit.SECONDS);    // wait with a timeout, never a bare sleep
+                      assertNotNull(m, "no message within 2 seconds");
+                      return m;
+                  }
+              }
+
+              WebSocket ws;
+              Collector collector = new Collector();
+
+              WebSocket connect() {
+                  ws = HttpClient.newHttpClient().newWebSocketBuilder().buildAsync(URL, collector).join();
+                  return ws;
+              }
+
+              @AfterEach
+              void close() {
+                  if (ws != null) ws.sendClose(WebSocket.NORMAL_CLOSURE, "done").join();
+              }
+
+              @Test // Example 2: the welcome message
+              void welcome() throws Exception {
+                  connect();
+                  JsonNode hello = collector.next();
+                  assertEquals("welcome", hello.get("type").asText());
+                  assertEquals(2, hello.get("symbols").size());
+              }
+
+              @Test // Example 3: subscribe and receive three prices in order
+              void subscribe() throws Exception {
+                  connect();
+                  collector.next();                                     // welcome
+                  ws.sendText("{\"type\":\"subscribe\",\"symbol\":\"EURUSD\"}", true).join();
+                  List<Integer> seq = new ArrayList<>();
+                  for (int i = 0; i < 3; i++) {
+                      JsonNode p = collector.next();
+                      assertEquals("price", p.get("type").asText());
+                      assertEquals("EURUSD", p.get("symbol").asText());
+                      seq.add(p.get("seq").asInt());
+                  }
+                  assertEquals(List.of(1, 2, 3), seq);
+              }
+
+              @Test // Example 4: request/response style message
+              void pingPong() throws Exception {
+                  connect();
+                  collector.next();
+                  ws.sendText("{\"type\":\"ping\",\"id\":42}", true).join();
+                  JsonNode pong = collector.next();
+                  assertEquals("pong", pong.get("type").asText());
+                  assertEquals(42, pong.get("id").asInt());
+              }
+
+              @Test // Example 5: invalid messages get an error message, the connection stays open
+              void invalidMessages() throws Exception {
+                  connect();
+                  collector.next();
+                  ws.sendText("not json", true).join();
+                  assertEquals("messages must be JSON", collector.next().get("message").asText());
+                  ws.sendText("{\"type\":\"subscribe\",\"symbol\":\"BTCXYZ\"}", true).join();
+                  assertEquals("error", collector.next().get("type").asText());
+                  ws.sendText("{\"type\":\"ping\",\"id\":1}", true).join();
+                  assertEquals("pong", collector.next().get("type").asText());
+              }
+
+              @Test // Example 6: handshake on a wrong path fails
+              void wrongPath() {
+                  URI bad = URI.create(URL.toString().replace("/ws/prices", "/ws/nothing"));
+                  CompletableFuture<WebSocket> f = HttpClient.newHttpClient().newWebSocketBuilder().buildAsync(bad, new Collector());
+                  CompletionException e = assertThrows(CompletionException.class, f::join);
+                  assertInstanceOf(WebSocketHandshakeException.class, e.getCause());
+              }
+          }
+
+    common_mistakes:
+      blocks:
+      - type: list
+        items:
+        - '**Thread.sleep to wait for messages.** Flaky and slow; use a queue with a timeout.'
+        - '**Ignoring fragmented messages.** A message may arrive in several `onText` calls (`last` = false).'
+        - '**Forgetting `ws.request(1)`.** The JDK client delivers messages only as you request them.'
+        - '**Leaving connections open** between tests — close them in `@AfterEach`.'
+        - '**Only testing the happy path.** Test bad input, unknown subscriptions, auth on the handshake and closing.'
+    exercises_beginner:
+      blocks:
+      - type: exercise
+        prompt: Subscribe to both EURUSD and GBPUSD. Write the assertion that you receive three prices for each, in any interleaving.
+        solution: |
+          ```java
+          ws.sendText("{\"type\":\"subscribe\",\"symbol\":\"EURUSD\"}", true).join();
+          ws.sendText("{\"type\":\"subscribe\",\"symbol\":\"GBPUSD\"}", true).join();
+          Map<String, List<Integer>> bySymbol = new HashMap<>();
+          for (int i = 0; i < 6; i++) {
+              JsonNode p = collector.next();
+              bySymbol.computeIfAbsent(p.get("symbol").asText(), k -> new ArrayList<>()).add(p.get("seq").asInt());
+          }
+          assertEquals(List.of(1, 2, 3), bySymbol.get("EURUSD"));
+          assertEquals(List.of(1, 2, 3), bySymbol.get("GBPUSD"));
+          ```
+          Order is guaranteed per symbol, not across symbols.
+    interview_questions:
+      blocks:
+      - type: qa
+        items:
+        - q: How does a WebSocket connection start?
+          a: 'With an HTTP GET carrying Upgrade: websocket and Sec-WebSocket-Key; the server replies 101 Switching Protocols with Sec-WebSocket-Accept.'
+        - q: How do you avoid flaky asynchronous tests?
+          a: Collect messages into a thread-safe queue and wait for each expected message with a timeout instead of sleeping.
+        - q: What would you test for a WebSocket feed?
+          a: Handshake and auth, message schema, ordering and duplicates, error messages for bad input, close codes, reconnect and resubscribe, and behaviour under many connections.
+    topic_assessment:
+      blocks:
+      - type: qa
+        items:
+        - q: Status code of a successful handshake?
+          a: 101 Switching Protocols.
+        - q: URL scheme for unencrypted WebSockets?
+          a: '`ws://` (`wss://` for TLS).'
+        - q: Why call `ws.request(1)` in the listener?
+          a: To ask the JDK client for the next message.

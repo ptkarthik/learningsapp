@@ -1,0 +1,313 @@
+slug: playwright-checkboxes-and-radios
+title: Checkboxes and Radio Buttons in Playwright
+summary: check, uncheck and setChecked, radio groups, disabled options, data-driven toggling and checking what the server
+  received — with the reasons check is safer than click.
+baseDifficulty: intermediate
+estMinutes: 25
+technologies:
+- playwright
+- typescript
+techVersionNote: '@playwright/test 1.65.2 with bundled Chromium, Node.js 24, Windows 11; practice web (port 3450) and practice
+  widgets (port 3453) started by webServer. Examples run.'
+provenance:
+  authorKind: ai
+  model: claude-opus-5-5
+  promptVersion: deep-playwright-2
+prerequisites:
+- slug: playwright-role-locators
+  strength: recommended
+objectives:
+  beginner:
+  - Check and uncheck checkboxes and radios.
+  - Assert checked state.
+  intermediate:
+  - Use setChecked in data-driven tests.
+  - Verify submitted values end to end.
+references:
+- url: https://playwright.dev/docs/input
+  title: Actions
+  publisher: Playwright
+  isOfficial: true
+- url: https://playwright.dev/docs/actionability
+  title: Auto-waiting and actionability
+  publisher: Playwright
+  isOfficial: true
+- url: https://playwright.dev/docs/api/class-locator#locator-check
+  title: locator.check
+  publisher: Playwright
+  isOfficial: true
+- url: https://playwright.dev/docs/api/class-locator#locator-set-checked
+  title: locator.setChecked
+  publisher: Playwright
+  isOfficial: true
+levels:
+  beginner:
+    what_is:
+      blocks:
+      - type: paragraph
+        text: '`check()` makes a checkbox or radio checked, `uncheck()` makes a checkbox unchecked, and `setChecked(boolean)`
+          does whichever you ask. All three verify the state afterwards and do nothing if it is already right.'
+    why_exists:
+      blocks:
+      - type: paragraph
+        text: '`click()` toggles — run it twice and you are back where you started, so a test that "clicks the terms box"
+          passes or fails depending on the default. `check()` states the outcome you want, which is what a test case says.'
+    analogy:
+      blocks:
+      - type: paragraph
+        text: '"Make sure the light is on" (check) versus "press the switch" (click).'
+    simple_explanation:
+      blocks:
+      - type: table
+        headers:
+        - Method
+        - Checkbox
+        - Radio
+        rows:
+        - - '`check()`'
+          - Checked
+          - Selected (others in the group clear)
+        - - '`uncheck()`'
+          - Unchecked
+          - Not allowed — radios cannot be unchecked directly
+        - - '`setChecked(true/false)`'
+          - Either
+          - '`true` only'
+        - - '`toBeChecked()` / `toBeChecked({ checked: false })`'
+          - Assert state
+          - Assert state
+    practical_implementation:
+      blocks:
+      - type: paragraph
+        text: 'Setup for every example in this lesson: one npm project with `@playwright/test`, the practice web shop (`practice-web.mjs`,
+          from the Selenium introduction lesson) and the practice widgets site (`practice-widgets.mjs`, published with the
+          Selenium deep-dive lessons) next to this config. `webServer` starts both. Install with `npm install` and `npx playwright
+          install chromium`, run with `npx playwright test`.'
+      - type: code
+        language: json
+        caption: package.json
+        code: |
+          {
+            "name": "playwright-deep-practice",
+            "private": true,
+            "scripts": {
+              "test": "playwright test"
+            },
+            "devDependencies": {
+              "@playwright/test": "1.65.2",
+              "@types/node": "26.6.11"
+            }
+          }
+      - type: code
+        language: typescript
+        caption: playwright.config.ts
+        code: |
+          import { defineConfig, devices } from '@playwright/test';
+
+          export default defineConfig({
+            testDir: './tests',
+            fullyParallel: true,
+            reporter: 'list',
+            use: { baseURL: 'http://localhost:3450', trace: 'retain-on-failure' },
+            webServer: [
+              { command: 'node practice-web.mjs', url: 'http://localhost:3450', env: { PORT: '3450' }, reuseExistingServer: !process.env.CI },
+              { command: 'node practice-widgets.mjs', url: 'http://localhost:3453', env: { PORT: '3453' }, reuseExistingServer: !process.env.CI },
+            ],
+            projects: [{ name: 'chromium', use: { ...devices['Desktop Chrome'] } }],
+          });
+      - type: paragraph
+        text: 'The beforeEach opens `/forms`. check is idempotent: calling it on an already checked box leaves it checked.
+          uncheck clears the preselected Newsletter box.'
+      - type: code
+        language: typescript
+        caption: Worked example 1 — check and uncheck verify the new state
+        code: |
+          test('check and uncheck verify the new state', async ({ page }) => {
+            const terms = page.getByRole('checkbox', { name: 'I accept the terms' });
+            await terms.check();
+            await expect(terms).toBeChecked();
+            await terms.check(); // already checked: does nothing, does not toggle back
+            await expect(terms).toBeChecked();
+            await page.getByRole('checkbox', { name: 'Newsletter' }).uncheck();
+            await expect(page.getByRole('checkbox', { name: 'Newsletter' })).not.toBeChecked();
+          });
+      - type: paragraph
+        text: setChecked takes the wanted state from data — one loop drives both boxes.
+      - type: code
+        language: typescript
+        caption: Worked example 2 — setChecked for data-driven steps
+        code: |
+          test('setChecked for data-driven steps', async ({ page }) => {
+            for (const [name, wanted] of [['I accept the terms', true], ['Newsletter', false]] as const) {
+              await page.getByRole('checkbox', { name }).setChecked(wanted);
+              await expect(page.getByRole('checkbox', { name })).toBeChecked({ checked: wanted });
+            }
+          });
+      - type: paragraph
+        text: Selecting the "Pro" radio clears "Free"; scoping to the Plan group and asserting the accessible name of the
+          checked radio reads like the requirement.
+      - type: code
+        language: typescript
+        caption: 'Worked example 3 — radio buttons: checking one unchecks the others'
+        code: |
+          test('radio buttons: checking one unchecks the others', async ({ page }) => {
+            await page.getByRole('radio', { name: 'Pro' }).check();
+            await expect(page.getByRole('radio', { name: 'Free' })).not.toBeChecked();
+            await expect(page.getByRole('group', { name: 'Plan' }).getByRole('radio', { checked: true })).toHaveAccessibleName('Pro');
+          });
+      - type: paragraph
+        text: 'A disabled radio ("Team (sold out)"): `check` waits for it to be enabled and fails with "element is not enabled"
+          — the assertion `toBeDisabled` is the clearer check.'
+      - type: code
+        language: typescript
+        caption: Worked example 4 — a disabled radio cannot be checked
+        code: |
+          test('a disabled radio cannot be checked', async ({ page }) => {
+            const team = page.getByRole('radio', { name: 'Team (sold out)' });
+            await expect(team).toBeDisabled();
+            const error = await team.check({ timeout: 1000 }).catch((e) => e);
+            expect(error.message).toContain('element is not enabled');
+          });
+      - type: paragraph
+        text: 'End to end: the form needs its required email before the browser allows the submit; the result page then shows
+          what the server received (`terms=accepted`, `newsletter=yes`, `plan=pro`).'
+      - type: code
+        language: typescript
+        caption: Worked example 5 — submitted values reach the server
+        code: |
+          test('submitted values reach the server', async ({ page }) => {
+            await page.getByRole('checkbox', { name: 'I accept the terms' }).check();
+            await page.getByRole('radio', { name: 'Pro' }).check();
+            await page.getByLabel('Email').fill('qa@example.com'); // required field: without it the browser blocks the submit
+            await page.getByRole('button', { name: 'Save' }).click();
+            await expect(page.locator('[data-field="terms"]')).toHaveText('accepted');
+            await expect(page.locator('[data-field="newsletter"]')).toHaveText('yes');
+            await expect(page.locator('[data-field="plan"]')).toHaveText('pro');
+          });
+      - type: paragraph
+        text: 'The complete file, ready to run:'
+      - type: code
+        language: typescript
+        caption: tests/checkboxes-and-radios.spec.ts
+        code: |
+          import { test, expect } from '@playwright/test';
+
+          const W = 'http://localhost:3453';
+
+          test.beforeEach(async ({ page }) => page.goto(`${W}/forms`));
+
+          test('check and uncheck verify the new state', async ({ page }) => {
+            const terms = page.getByRole('checkbox', { name: 'I accept the terms' });
+            await terms.check();
+            await expect(terms).toBeChecked();
+            await terms.check(); // already checked: does nothing, does not toggle back
+            await expect(terms).toBeChecked();
+            await page.getByRole('checkbox', { name: 'Newsletter' }).uncheck();
+            await expect(page.getByRole('checkbox', { name: 'Newsletter' })).not.toBeChecked();
+          });
+
+          test('setChecked for data-driven steps', async ({ page }) => {
+            for (const [name, wanted] of [['I accept the terms', true], ['Newsletter', false]] as const) {
+              await page.getByRole('checkbox', { name }).setChecked(wanted);
+              await expect(page.getByRole('checkbox', { name })).toBeChecked({ checked: wanted });
+            }
+          });
+
+          test('radio buttons: checking one unchecks the others', async ({ page }) => {
+            await page.getByRole('radio', { name: 'Pro' }).check();
+            await expect(page.getByRole('radio', { name: 'Free' })).not.toBeChecked();
+            await expect(page.getByRole('group', { name: 'Plan' }).getByRole('radio', { checked: true })).toHaveAccessibleName('Pro');
+          });
+
+          test('a disabled radio cannot be checked', async ({ page }) => {
+            const team = page.getByRole('radio', { name: 'Team (sold out)' });
+            await expect(team).toBeDisabled();
+            const error = await team.check({ timeout: 1000 }).catch((e) => e);
+            expect(error.message).toContain('element is not enabled');
+          });
+
+          test('submitted values reach the server', async ({ page }) => {
+            await page.getByRole('checkbox', { name: 'I accept the terms' }).check();
+            await page.getByRole('radio', { name: 'Pro' }).check();
+            await page.getByLabel('Email').fill('qa@example.com'); // required field: without it the browser blocks the submit
+            await page.getByRole('button', { name: 'Save' }).click();
+            await expect(page.locator('[data-field="terms"]')).toHaveText('accepted');
+            await expect(page.locator('[data-field="newsletter"]')).toHaveText('yes');
+            await expect(page.locator('[data-field="plan"]')).toHaveText('pro');
+          });
+      - type: table
+        caption: When a tester uses these
+        headers:
+        - Method
+        - When a tester uses it
+        - Typical failure
+        rows:
+        - - check
+          - Terms, filters, preferences
+          - Custom checkboxes (styled divs) without `role="checkbox"` cannot be checked
+        - - setChecked
+          - Data-driven preference tests
+          - Using it on radios with `false`
+        - - radio check
+          - Plans, shipping options
+          - Radios with the same name in two forms on one page
+        - - submit + verify
+          - Proving the backend gets the value
+          - Required fields block the submit silently
+    common_mistakes:
+      blocks:
+      - type: list
+        items:
+        - Using click on checkboxes and depending on the default state.
+        - Forgetting required fields, then wondering why the form did not submit.
+        - Clicking the label text of a custom checkbox and asserting on a hidden native input.
+    exercises_beginner:
+      blocks:
+      - type: exercise
+        prompt: Uncheck Newsletter and check the terms, then assert both.
+        solution: '`uncheck()` and `check()` on the two checkboxes by role and name, then `not.toBeChecked()` / `toBeChecked()`.'
+      - type: exercise
+        prompt: Assert the Team plan is disabled.
+        solution: '`await expect(page.getByRole(''radio'', { name: ''Team (sold out)'' })).toBeDisabled();`'
+    topic_assessment:
+      blocks:
+      - type: qa
+        items:
+        - q: What happens if you check() an already checked box?
+          a: Nothing; it stays checked.
+        - q: Can you uncheck a radio button?
+          a: No.
+        - q: Why prefer check() to click()?
+          a: It sets the state you want and verifies it, instead of toggling.
+  intermediate:
+    internals:
+      blocks:
+      - type: paragraph
+        text: check reads the current state (`checked` or `aria-checked`), clicks only if needed, then re-reads the state
+          and throws if it did not change — so a broken click handler is caught at the action, not later.
+    practical_implementation:
+      blocks:
+      - type: steps
+        items:
+        - title: Model preferences as data
+          text: '`{ newsletter: true, terms: true, plan: ''pro'' }` and apply with `setChecked` and `check`.'
+        - title: Assert on the server side
+          text: Result page, API response or database — not only the checkbox UI.
+    scenarios:
+      blocks:
+      - type: qa
+        items:
+        - q: A styled toggle switch fails with "Not a checkbox or radio button".
+          a: It lacks `role="switch"`/`checkbox` and `aria-checked`. Report it; meanwhile click it and assert the visible
+            state.
+    common_mistakes:
+      blocks:
+      - type: list
+        items:
+        - Asserting `toHaveAttribute('checked')` — the attribute is the initial state; use `toBeChecked`.
+    exercises_intermediate:
+      blocks:
+      - type: exercise
+        prompt: Data-drive three preference combinations through the form and assert each result page.
+        solution: Loop over an array of objects; for each, `goto`, `setChecked`, `check` the plan, fill email, submit, assert
+          `[data-field=…]` values.

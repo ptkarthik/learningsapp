@@ -1,0 +1,360 @@
+slug: playwright-hooks-and-describe-modes
+title: Hooks and Describe Modes in Playwright Test
+summary: beforeAll, beforeEach, afterEach and afterAll — their order, which fixtures they can use, screenshots on failure
+  in afterEach — and describe.configure with serial, parallel and default modes, plus per-group timeouts, retries and test.use.
+baseDifficulty: intermediate
+estMinutes: 30
+technologies:
+- playwright
+- typescript
+techVersionNote: '@playwright/test 1.65.2 with bundled Chromium, Node.js 24, Windows 11; practice web (port 3450) and practice
+  widgets (port 3453) started by webServer. Examples run.'
+provenance:
+  authorKind: ai
+  model: claude-opus-5-5
+  promptVersion: deep-playwright-2
+prerequisites:
+- slug: playwright-custom-fixtures
+  strength: recommended
+objectives:
+  beginner:
+  - Put setup in the right hook.
+  - Read the hook order.
+  intermediate:
+  - Choose serial or parallel mode deliberately.
+  - Configure timeouts, retries and options per group.
+references:
+- url: https://playwright.dev/docs/api/class-test#test-before-each
+  title: test.beforeEach
+  publisher: Playwright
+  isOfficial: true
+- url: https://playwright.dev/docs/api/class-test#test-describe-configure
+  title: test.describe.configure
+  publisher: Playwright
+  isOfficial: true
+- url: https://playwright.dev/docs/test-parallel
+  title: Parallelism
+  publisher: Playwright
+  isOfficial: true
+levels:
+  beginner:
+    what_is:
+      blocks:
+      - type: paragraph
+        text: '**Hooks** run code around tests: `beforeAll`/`afterAll` once per worker for the group, `beforeEach`/`afterEach`
+          around every test. `test.describe` groups tests; `test.describe.configure({ mode, timeout, retries })` changes how
+          a group runs.'
+    why_exists:
+      blocks:
+      - type: paragraph
+        text: Most tests in a file start the same way (open a page) and some need evidence or cleanup after them. Hooks keep
+          that in one place. Describe modes decide whether the tests in a group may run at the same time or must run one after
+          another.
+    analogy:
+      blocks:
+      - type: paragraph
+        text: 'A restaurant shift: open the kitchen once (beforeAll), lay each table before guests (beforeEach), clear it
+          after (afterEach), close up at the end (afterAll).'
+    simple_explanation:
+      blocks:
+      - type: table
+        headers:
+        - Hook
+        - Runs
+        - Can use
+        rows:
+        - - '`beforeAll`'
+          - Once per worker, before the group
+          - Worker fixtures (`browser`), not `page`
+        - - '`beforeEach`'
+          - Before every test
+          - All fixtures, incl. `page`
+        - - '`afterEach`'
+          - After every test, also on failure
+          - All fixtures + `testInfo`
+        - - '`afterAll`'
+          - Once per worker, after the group
+          - Worker fixtures
+      - type: table
+        headers:
+        - Mode
+        - Meaning
+        rows:
+        - - default
+          - Tests in a file run in order in one worker; a failure does not stop the rest
+        - - '`''parallel''`'
+          - Tests in the group may run in different workers at the same time
+        - - '`''serial''`'
+          - One after another; if one fails the rest are skipped; retries restart the whole group
+    practical_implementation:
+      blocks:
+      - type: paragraph
+        text: 'Setup for every example in this lesson: one npm project with `@playwright/test`, the practice web shop (`practice-web.mjs`,
+          from the Selenium introduction lesson) and the practice widgets site (`practice-widgets.mjs`, published with the
+          Selenium deep-dive lessons) next to this config. `webServer` starts both. Install with `npm install` and `npx playwright
+          install chromium`, run with `npx playwright test`.'
+      - type: code
+        language: json
+        caption: package.json
+        code: |
+          {
+            "name": "playwright-deep-practice",
+            "private": true,
+            "scripts": {
+              "test": "playwright test"
+            },
+            "devDependencies": {
+              "@playwright/test": "1.65.2",
+              "@types/node": "26.6.11"
+            }
+          }
+      - type: code
+        language: typescript
+        caption: playwright.config.ts
+        code: |
+          import { defineConfig, devices } from '@playwright/test';
+
+          export default defineConfig({
+            testDir: './tests',
+            fullyParallel: true,
+            reporter: 'list',
+            use: { baseURL: 'http://localhost:3450', trace: 'retain-on-failure' },
+            webServer: [
+              { command: 'node practice-web.mjs', url: 'http://localhost:3450', env: { PORT: '3450' }, reuseExistingServer: !process.env.CI },
+              { command: 'node practice-widgets.mjs', url: 'http://localhost:3453', env: { PORT: '3453' }, reuseExistingServer: !process.env.CI },
+            ],
+            projects: [{ name: 'chromium', use: { ...devices['Desktop Chrome'] } }],
+          });
+      - type: paragraph
+        text: 'The order printed by afterAll was: beforeAll > beforeEach > test 1 > afterEach > beforeEach > test 2 > afterEach
+          > afterAll.'
+      - type: code
+        language: typescript
+        caption: Worked example 1 — hook order
+        code: |
+          test.describe('hook order', () => {
+            test.beforeAll(() => { order.push('beforeAll'); });
+            test.beforeEach(() => { order.push('beforeEach'); });
+            test.afterEach(() => { order.push('afterEach'); });
+            test.afterAll(() => { order.push('afterAll'); console.log(order.join(' > ')); });
+            test('first', () => { order.push('test 1'); });
+            test('second', () => { order.push('test 2'); });
+          });
+      - type: paragraph
+        text: beforeEach opens the shop for every test; afterEach attaches a screenshot only when the test did not end as
+          expected.
+      - type: code
+        language: typescript
+        caption: 'Worked example 2 — beforeEach with fixtures: start every test on the shop'
+        code: |
+          test.describe('beforeEach with fixtures: start every test on the shop', () => {
+            test.beforeEach(async ({ page }) => {
+              await page.goto('/shop');
+            });
+            test.afterEach(async ({ page }, testInfo) => {
+              if (testInfo.status !== testInfo.expectedStatus) {
+                await testInfo.attach('page at failure', { body: await page.screenshot(), contentType: 'image/png' });
+              }
+            });
+            test('three products', async ({ page }) => {
+              await expect(page.getByTestId('product')).toHaveCount(3);
+            });
+            test('cart starts at zero', async ({ page }) => {
+              await expect(page.locator('#cart-count')).toHaveText('0');
+            });
+          });
+      - type: paragraph
+        text: 'A serial journey: the page is created in beforeAll from the `browser` fixture and shared. The second test depends
+          on the first — exactly why serial mode is a last resort.'
+      - type: code
+        language: typescript
+        caption: Worked example 3 — serial journey sharing one page
+        code: |
+          test.describe('serial journey sharing one page', () => {
+            test.describe.configure({ mode: 'serial' });
+            let page: Page;
+            test.beforeAll(async ({ browser }) => { page = await browser.newPage(); });
+            test.afterAll(async () => { await page.close(); });
+            test('add an item', async () => {
+              await page.goto('/shop');
+              await page.getByRole('button', { name: 'Add to cart' }).first().click();
+              await expect(page.locator('#cart-count')).toHaveText('1');
+            });
+            test('see it in the cart', async () => {
+              await page.goto('/cart');
+              await expect(page.locator('.cart-item')).toHaveText(['Testing Mug']);
+            });
+          });
+      - type: paragraph
+        text: Independent searches allowed to run in parallel; the loop creates one test per search word.
+      - type: code
+        language: typescript
+        caption: Worked example 4 — independent checks may run in parallel
+        code: |
+          test.describe('independent checks may run in parallel', () => {
+            test.describe.configure({ mode: 'parallel' });
+            for (const q of ['mug', 'shirt', 'sticker']) {
+              test(`search finds ${q}`, async ({ page }) => {
+                await page.goto('/catalog');
+                await page.getByLabel('Search').fill(q);
+                await expect(page.getByRole('status')).toHaveText('1 products');
+              });
+            }
+          });
+      - type: paragraph
+        text: Per-group timeout, retries and viewport.
+      - type: code
+        language: typescript
+        caption: Worked example 5 — per-group settings
+        code: |
+          test.describe('per-group settings', () => {
+            test.describe.configure({ timeout: 20_000, retries: 1 });
+            test.use({ viewport: { width: 800, height: 600 } });
+            test('uses the group viewport', async ({ page }) => {
+              expect(page.viewportSize()).toEqual({ width: 800, height: 600 });
+            });
+          });
+      - type: paragraph
+        text: 'The complete file, ready to run:'
+      - type: code
+        language: typescript
+        caption: tests/hooks-and-describe-modes.spec.ts
+        code: |
+          import { test, expect, type Page } from '@playwright/test';
+
+          const order: string[] = [];
+
+          test.describe('hook order', () => {
+            test.beforeAll(() => { order.push('beforeAll'); });
+            test.beforeEach(() => { order.push('beforeEach'); });
+            test.afterEach(() => { order.push('afterEach'); });
+            test.afterAll(() => { order.push('afterAll'); console.log(order.join(' > ')); });
+            test('first', () => { order.push('test 1'); });
+            test('second', () => { order.push('test 2'); });
+          });
+
+          test.describe('beforeEach with fixtures: start every test on the shop', () => {
+            test.beforeEach(async ({ page }) => {
+              await page.goto('/shop');
+            });
+            test.afterEach(async ({ page }, testInfo) => {
+              if (testInfo.status !== testInfo.expectedStatus) {
+                await testInfo.attach('page at failure', { body: await page.screenshot(), contentType: 'image/png' });
+              }
+            });
+            test('three products', async ({ page }) => {
+              await expect(page.getByTestId('product')).toHaveCount(3);
+            });
+            test('cart starts at zero', async ({ page }) => {
+              await expect(page.locator('#cart-count')).toHaveText('0');
+            });
+          });
+
+          test.describe('serial journey sharing one page', () => {
+            test.describe.configure({ mode: 'serial' });
+            let page: Page;
+            test.beforeAll(async ({ browser }) => { page = await browser.newPage(); });
+            test.afterAll(async () => { await page.close(); });
+            test('add an item', async () => {
+              await page.goto('/shop');
+              await page.getByRole('button', { name: 'Add to cart' }).first().click();
+              await expect(page.locator('#cart-count')).toHaveText('1');
+            });
+            test('see it in the cart', async () => {
+              await page.goto('/cart');
+              await expect(page.locator('.cart-item')).toHaveText(['Testing Mug']);
+            });
+          });
+
+          test.describe('independent checks may run in parallel', () => {
+            test.describe.configure({ mode: 'parallel' });
+            for (const q of ['mug', 'shirt', 'sticker']) {
+              test(`search finds ${q}`, async ({ page }) => {
+                await page.goto('/catalog');
+                await page.getByLabel('Search').fill(q);
+                await expect(page.getByRole('status')).toHaveText('1 products');
+              });
+            }
+          });
+
+          test.describe('per-group settings', () => {
+            test.describe.configure({ timeout: 20_000, retries: 1 });
+            test.use({ viewport: { width: 800, height: 600 } });
+            test('uses the group viewport', async ({ page }) => {
+              expect(page.viewportSize()).toEqual({ width: 800, height: 600 });
+            });
+          });
+      - type: table
+        caption: When a tester uses these
+        headers:
+        - Tool
+        - When a tester uses it
+        - Typical failure
+        rows:
+        - - beforeEach
+          - Common navigation and state
+          - Long setup every test does not need — use a fixture
+        - - afterEach + testInfo
+          - Evidence on failure, cleanup
+          - Cleanup that throws and hides the real error
+        - - beforeAll
+          - Expensive one-time setup
+          - Using `page` (not available) or per-test data
+        - - serial
+          - Truly dependent steps
+          - One failure skips the rest; hard to debug
+        - - parallel
+          - Independent tests in a big file
+          - Shared variables between tests
+    common_mistakes:
+      blocks:
+      - type: list
+        items:
+        - Expecting `beforeAll` to run once per run — it runs once per worker.
+        - Sharing state through module variables between non-serial tests.
+        - Using serial mode to hide tests that depend on each other.
+    exercises_beginner:
+      blocks:
+      - type: exercise
+        prompt: Move `page.goto('/cart')` from three tests into a hook.
+        solution: '`test.beforeEach(async ({ page }) => { await page.goto(''/cart''); });`'
+    topic_assessment:
+      blocks:
+      - type: qa
+        items:
+        - q: Can beforeAll use the page fixture?
+          a: No; it can use worker fixtures such as `browser`.
+        - q: What happens to the remaining tests when a serial test fails?
+          a: They are skipped.
+  intermediate:
+    internals:
+      blocks:
+      - type: paragraph
+        text: 'Hooks are attached to the describe they are declared in and inherit outward-in: outer beforeEach runs before
+          inner beforeEach. When a test fails, Playwright discards the worker; the next test gets a new worker, so `beforeAll`
+          runs again. `fullyParallel: true` in config is the same as parallel mode for every file.'
+    practical_implementation:
+      blocks:
+      - type: steps
+        items:
+        - title: Prefer fixtures for setup
+          text: Hooks for navigation and evidence only.
+        - title: Default to parallel
+          text: '`fullyParallel: true`; mark rare dependent groups serial with a comment why.'
+    scenarios:
+      blocks:
+      - type: qa
+        items:
+        - q: A file's tests pass alone but fail in parallel.
+          a: They share state (a module variable or one user account). Give each test its own data via fixtures.
+    common_mistakes:
+      blocks:
+      - type: list
+        items:
+        - Hooks at file top level that apply to every test in the file, including ones that need a different start.
+    exercises_intermediate:
+      blocks:
+      - type: exercise
+        prompt: Make a three-step checkout group serial and explain how retries behave.
+        solution: '`test.describe.configure({ mode: ''serial'', retries: 1 })`; a failure retries the whole group from the
+          first test.'

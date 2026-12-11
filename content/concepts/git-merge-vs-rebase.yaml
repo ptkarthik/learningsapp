@@ -1,0 +1,217 @@
+slug: git-merge-vs-rebase
+title: 'Git: Merge vs Rebase'
+summary: Fast-forward and three-way merges, rebasing a branch onto main, interactive cleanup with fixup commits, squash merges,
+  and the rule for when rebasing is safe.
+baseDifficulty: intermediate
+estMinutes: 35
+technologies:
+- git
+techVersionNote: Git 2.45.2. Every command was run in a scratch repository on 2026-12-07; commit hashes will differ on your
+  machine.
+provenance:
+  authorKind: ai
+  model: claude-opus-5-5
+  promptVersion: deep-devops-1
+prerequisites:
+- slug: git-basics
+  strength: recommended
+objectives:
+  beginner:
+  - Explain fast-forward vs three-way merge.
+  - Rebase a feature branch onto the latest main.
+  intermediate:
+  - Clean up commits with fixup and autosquash.
+  - Choose merge, squash or rebase for a team policy.
+references:
+- url: https://git-scm.com/docs/git-merge
+  title: git-merge
+  publisher: git-scm.com
+  isOfficial: true
+- url: https://git-scm.com/docs/git-rebase
+  title: git-rebase
+  publisher: git-scm.com
+  isOfficial: true
+- url: https://git-scm.com/book/en/v2/Git-Branching-Rebasing
+  title: 'Pro Git: Rebasing'
+  publisher: git-scm.com
+  isOfficial: true
+levels:
+  beginner:
+    what_is:
+      blocks:
+      - type: paragraph
+        text: Both combine work from two branches. **Merge** keeps both histories and joins them with a merge commit (or just
+          moves the pointer when that is enough — a fast-forward). **Rebase** replays your commits one by one on top of another
+          branch, producing new commits and a straight line.
+    why_exists:
+      blocks:
+      - type: paragraph
+        text: Merge preserves what really happened; rebase produces a history that is easy to read and bisect. Teams pick
+          a policy so that `git log` stays useful when hunting for the commit that broke a test.
+      - type: callout
+        tone: tip
+        text: Updating your test branch with the latest `main` before a PR (rebase); bringing a finished feature into `main`
+          (merge or squash via the PR button); tidying "fix typo" commits before review.
+        title: When a tester uses this
+    analogy:
+      blocks:
+      - type: paragraph
+        text: Merge is stapling two reports together with a cover note. Rebase is retyping your pages so they come after the
+          latest version of the other report, as if you had started later.
+    simple_explanation:
+      blocks:
+      - type: table
+        headers:
+        - ''
+        - Merge
+        - Rebase
+        rows:
+        - - History
+          - True, branchy
+          - Rewritten, linear
+        - - New commits
+          - One merge commit (none if fast-forward)
+          - Every replayed commit gets a new hash
+        - - Conflicts
+          - Resolved once
+          - Possibly once per replayed commit
+        - - Safe on shared branches
+          - 'Yes'
+          - No — only on branches nobody else uses
+        - - Typical use
+          - Finish a PR into main
+          - Update your own branch; clean up before review
+    practical_implementation:
+      blocks:
+      - type: heading
+        text: Worked example 1 — a three-way merge
+      - type: code
+        language: bash
+        caption: Both branches moved, so Git creates a merge commit
+        code: |
+          git switch -c feature/timeout
+          sed -i 's/TIMEOUT = 10/TIMEOUT = 20/' config.py && git commit -qam "Timeout 20s for slow staging"
+          git switch main
+          sed -i 's/TIMEOUT = 10/TIMEOUT = 15/' config.py && git commit -qam "Timeout 15s"
+          git merge feature/timeout          # conflicts here; see the merge-conflicts lesson
+          git log --oneline --graph -5
+      - type: code
+        language: text
+        caption: Output after resolving
+        code: |
+          *   4b7df41 Merge branch 'feature/timeout'
+          |\
+          | * cbe298c Timeout 20s for slow staging
+          * | 50b9dce Timeout 15s
+          |/
+          * 623dccd Raise timeout to 10s and add logout test
+          * 7a96a9c Add login test and config
+      - type: heading
+        text: Worked example 2 — rebase a branch onto main
+      - type: code
+        language: bash
+        caption: Replay feature/browser on top of main
+        code: |
+          git switch -c feature/browser HEAD~2
+          sed -i 's/BROWSER = "chrome"/BROWSER = "firefox"/' config.py && git commit -qam "Run on firefox"
+          git switch main
+          sed -i 's/BROWSER = "chrome"/BROWSER = "edge"/' config.py && git commit -qam "Run on edge"
+          git switch feature/browser
+          git rebase main                     # conflict on BROWSER, resolved, then:
+          git log --oneline -3
+      - type: code
+        language: text
+        caption: 'Output: a straight line, new hash for the replayed commit'
+        code: |
+          2799821 Run on firefox
+          6db317f Run on edge
+          4b7df41 Merge branch 'feature/timeout'
+      - type: heading
+        text: Worked example 3 — fixup commits
+      - type: code
+        language: bash
+        caption: Fold a fix into an earlier commit before review
+        code: |
+          git commit -m "Add cart total test"
+          git commit -m "Add cart discount test"
+          # found a typo in the first commit:
+          git commit -a --fixup=HEAD~1
+          git rebase -i --autosquash main     # the fixup line is already placed and marked; save and close
+    common_mistakes:
+      blocks:
+      - type: list
+        items:
+        - Rebasing `main` or any branch colleagues have pulled — everyone else now has orphaned commits.
+        - Resolving a rebase conflict by taking a whole file (`--theirs`) and silently losing main's changes — see the conflicts
+          lesson.
+        - Squash-merging and then continuing to use the old branch; Git no longer sees it as merged.
+    exercises_beginner:
+      blocks:
+      - type: exercise
+        prompt: main has 3 new commits; your branch has 2. Make your branch contain main's work with a linear history.
+        solution: '`git fetch && git rebase origin/main`, run tests, `git push --force-with-lease`.'
+      - type: exercise
+        prompt: When does `git merge` not create a merge commit?
+        solution: When the current branch has no commits of its own since the other branch started — it fast-forwards. `--no-ff`
+          forces a merge commit.
+    interview_questions:
+      blocks:
+      - type: qa
+        items:
+        - q: Merge or rebase?
+          a: Rebase my own unpublished branch to keep it current and tidy; merge (or squash via PR) into shared branches.
+            Never rewrite shared history.
+        - q: What does squash merge do?
+          a: Combines all PR commits into one new commit on main; history is clean but individual commits are lost.
+    topic_assessment:
+      blocks:
+      - type: qa
+        items:
+        - q: Why do rebased commits get new hashes?
+          a: A commit's hash covers its parent; replaying on a new parent creates new commits.
+        - q: How do you stop a rebase that went wrong?
+          a: '`git rebase --abort` returns to the state before the rebase.'
+  intermediate:
+    internals:
+      blocks:
+      - type: paragraph
+        text: A three-way merge finds the merge base (common ancestor), diffs both tips against it and combines the two diffs;
+          only lines changed differently on both sides conflict. Rebase is a loop of cherry-picks onto the new base; the original
+          commits remain in the reflog (`ORIG_HEAD` points to the old tip right after the rebase).
+    practical_implementation:
+      blocks:
+      - type: steps
+        items:
+        - title: Team policy
+          text: Protect main; allow squash or rebase merges for PRs; require a linear history if you rely on bisect.
+        - title: Before opening a PR
+          text: '`git fetch && git rebase origin/main`, run the suite, push with lease.'
+        - title: During review
+          text: Add fixup commits so reviewers see what changed; autosquash just before merge.
+        - title: Undo a bad rebase
+          text: '`git reset --hard ORIG_HEAD` (or the reflog entry before `rebase (start)`).'
+    scenarios:
+      blocks:
+      - type: qa
+        items:
+        - q: A rebase stops on every one of 15 commits with the same conflict.
+          a: Abort; squash your branch first (`rebase -i`) or merge main instead; or enable `git config rerere.enabled true`
+            so Git reuses recorded resolutions.
+    common_mistakes:
+      blocks:
+      - type: list
+        items:
+        - Using `git pull` (merge) on a branch you later rebase, creating merge commits that rebase then flattens confusingly.
+        - Interactive rebase reordering commits whose tests depend on each other.
+    exercises_intermediate:
+      blocks:
+      - type: exercise
+        prompt: Undo a rebase you just finished because tests now fail.
+        solution: '`git reset --hard ORIG_HEAD`, or find `rebase (start)` in `git reflog` and reset to the entry before it.'
+    interview_questions:
+      blocks:
+      - type: qa
+        items:
+        - q: What is `rerere`?
+          a: '"Reuse recorded resolution": Git remembers how you resolved a conflict and applies it automatically next time
+            the same conflict appears.'

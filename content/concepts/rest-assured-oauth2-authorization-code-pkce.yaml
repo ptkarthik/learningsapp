@@ -1,0 +1,214 @@
+slug: rest-assured-oauth2-authorization-code-pkce
+title: 'REST Assured: OAuth 2.0 Authorization Code with PKCE and Refresh Tokens'
+summary: How the authorization code flow with PKCE works for users, how to automate it in API tests without a browser, how refresh-token rotation works, and the security checks on redirect URIs, codes and verifiers.
+baseDifficulty: intermediate
+estMinutes: 30
+technologies:
+- api-testing
+- java
+techVersionNote: REST Assured 7.0.0 (json-path-gpath, xml-path-gpath), Jackson 2.23.0, JUnit 6.1.3, Java 17+. Written for the API labs; not yet run (audit pending).
+provenance:
+  authorKind: ai
+  model: claude-opus-5-5
+  promptVersion: deep-api-2
+prerequisites:
+- slug: api-practice-labs-setup
+  strength: required
+- slug: rest-assured-api-testing
+  strength: recommended
+objectives:
+  beginner:
+  - Run the authorization code + PKCE flow from a test.
+  - Refresh tokens and test rotation.
+  - Test code reuse, wrong verifier and wrong redirect URI.
+  intermediate:
+  - Explain why PKCE is required for all clients in current OAuth guidance.
+references:
+- url: https://github.com/rest-assured/rest-assured/wiki/Usage
+  title: REST Assured — Usage guide
+  publisher: REST Assured
+  isOfficial: true
+- url: https://www.rfc-editor.org/rfc/rfc6749
+  title: RFC 6749 — The OAuth 2.0 Authorization Framework
+  publisher: IETF
+  isOfficial: true
+- url: https://www.rfc-editor.org/rfc/rfc7636
+  title: RFC 7636 — Proof Key for Code Exchange (PKCE)
+  publisher: IETF
+  isOfficial: true
+- url: https://www.rfc-editor.org/rfc/rfc9700
+  title: RFC 9700 — OAuth 2.0 Security Best Current Practice
+  publisher: IETF
+  isOfficial: true
+levels:
+  beginner:
+    what_is:
+      blocks:
+      - type: paragraph
+        text: 'The **authorization code** flow is how a user lets an app act for them. The app sends the user to the authorization endpoint; after login the server redirects back with a short-lived **code**; the app exchanges the code for tokens. **PKCE** protects the exchange: the app first creates a random `code_verifier`, sends its SHA-256 hash (`code_challenge`) at the start, and must present the original verifier when exchanging the code — so a stolen code is useless. A **refresh token** lets the app get new access tokens; with **rotation**, each refresh token works once.'
+    why_exists:
+      blocks:
+      - type: heading
+        text: When a tester uses this
+      - type: list
+        items:
+        - Testing login for web and mobile apps through the API.
+        - Security tests on the identity provider configuration.
+        - Long-running test suites that need refresh tokens.
+    simple_explanation:
+      blocks:
+      - type: steps
+        items:
+        - title: Create PKCE values
+          text: verifier = random 43–128 chars; challenge = BASE64URL(SHA-256(verifier))
+        - title: Authorize
+          text: GET /oauth/authorize?response_type=code&client_id=web-app&redirect_uri=...&scope=orders:read&state=xyz&code_challenge=...&code_challenge_method=S256 → 302 to redirect_uri?code=...&state=xyz
+        - title: Exchange
+          text: POST /oauth/token grant_type=authorization_code, code, redirect_uri, client_id, code_verifier → access + refresh token
+        - title: Refresh
+          text: POST /oauth/token grant_type=refresh_token → new pair; the old refresh token stops working
+      - type: callout
+        tone: note
+        text: In the lab the user 'logs in' at the authorize endpoint with Basic credentials so the flow can run without a browser. Real identity providers show a login page; tests there use a test-only login API, a pre-provisioned refresh token, or a browser driver.
+    practical_implementation:
+      blocks:
+      - type: paragraph
+        text: 'Start the auth lab first (`node auth-lab.mjs`, port 3463) — see *API Practice Labs: Setup*.'
+      - type: code
+        language: java
+        caption: src/test/java/com/example/api/AuthCodePkceTest.java
+        code: |
+          package com.example.api;
+
+          import static io.restassured.RestAssured.*;
+          import static org.hamcrest.Matchers.*;
+          import static org.junit.jupiter.api.Assertions.*;
+
+          import io.restassured.response.ExtractableResponse;
+          import io.restassured.response.Response;
+          import java.net.URI;
+          import java.nio.charset.StandardCharsets;
+          import java.security.MessageDigest;
+          import java.security.SecureRandom;
+          import java.util.Base64;
+          import org.junit.jupiter.api.Test;
+
+          class AuthCodePkceTest extends AuthLabTest {
+
+              static final String REDIRECT = "http://localhost:3463/callback";
+              static final Base64.Encoder B64URL = Base64.getUrlEncoder().withoutPadding();
+
+              static String verifier() {
+                  byte[] b = new byte[32]; new SecureRandom().nextBytes(b); return B64URL.encodeToString(b);
+              }
+              static String challenge(String verifier) throws Exception {
+                  return B64URL.encodeToString(MessageDigest.getInstance("SHA-256").digest(verifier.getBytes(StandardCharsets.US_ASCII)));
+              }
+              static String query(String location, String name) {
+                  for (String kv : URI.create(location).getQuery().split("&")) if (kv.startsWith(name + "=")) return kv.substring(name.length() + 1);
+                  return null;
+              }
+
+              // Example 1: authorize — returns the code from the redirect
+              static String authorize(String challenge) {
+                  String location = given().redirects().follow(false).auth().preemptive().basic("alice", "alice-pass")
+                      .queryParam("response_type", "code").queryParam("client_id", "web-app")
+                      .queryParam("redirect_uri", REDIRECT).queryParam("scope", "orders:read")
+                      .queryParam("state", "s-123").queryParam("code_challenge", challenge).queryParam("code_challenge_method", "S256")
+                      .when().get("/oauth/authorize")
+                      .then().statusCode(302).extract().header("Location");
+                  assertEquals("s-123", query(location, "state"));    // state must come back unchanged
+                  return query(location, "code");
+              }
+
+              static ExtractableResponse<Response> exchange(String code, String verifier) {
+                  return given().formParam("grant_type", "authorization_code").formParam("code", code)
+                      .formParam("redirect_uri", REDIRECT).formParam("client_id", "web-app").formParam("code_verifier", verifier)
+                      .when().post("/oauth/token").then().extract();
+              }
+
+              @Test // Example 2: the full flow
+              void fullFlow() throws Exception {
+                  String v = verifier();
+                  var tokens = exchange(authorize(challenge(v)), v);
+                  assertEquals(200, tokens.statusCode());
+                  given().auth().oauth2(tokens.path("access_token")).get("/api/orders")
+                      .then().statusCode(200).body("caller", equalTo("alice"));
+              }
+
+              @Test // Example 3: wrong verifier
+              void wrongVerifier() throws Exception {
+                  var r = exchange(authorize(challenge(verifier())), verifier());
+                  assertEquals(400, r.statusCode());
+                  assertEquals("invalid_grant", r.path("error"));
+              }
+
+              @Test // Example 4: a code works only once
+              void codeReuse() throws Exception {
+                  String v = verifier();
+                  String code = authorize(challenge(v));
+                  assertEquals(200, exchange(code, v).statusCode());
+                  assertEquals(400, exchange(code, v).statusCode());
+              }
+
+              @Test // Example 5: refresh-token rotation
+              void refreshRotation() throws Exception {
+                  String v = verifier();
+                  String refresh1 = exchange(authorize(challenge(v)), v).path("refresh_token");
+                  String refresh2 = given().formParam("grant_type", "refresh_token").formParam("refresh_token", refresh1)
+                      .formParam("client_id", "web-app").post("/oauth/token").then().statusCode(200).extract().path("refresh_token");
+                  assertNotEquals(refresh1, refresh2);
+                  given().formParam("grant_type", "refresh_token").formParam("refresh_token", refresh1).formParam("client_id", "web-app")
+                      .post("/oauth/token").then().statusCode(400).body("error", equalTo("invalid_grant"));
+              }
+
+              @Test // Example 6: unregistered redirect URI is refused without redirecting
+              void badRedirectUri() {
+                  given().redirects().follow(false).auth().preemptive().basic("alice", "alice-pass")
+                      .queryParam("response_type", "code").queryParam("client_id", "web-app")
+                      .queryParam("redirect_uri", "https://evil.example/cb").queryParam("code_challenge", "x").queryParam("code_challenge_method", "S256")
+                      .when().get("/oauth/authorize")
+                      .then().statusCode(400).body("error", equalTo("invalid_request"));
+              }
+          }
+    common_mistakes:
+      blocks:
+      - type: list
+        items:
+        - '**Skipping the state check.** `state` protects against CSRF; it must return unchanged.'
+        - '**Allowing `plain` PKCE or no PKCE.** Current guidance requires S256.'
+        - '**Redirect URI matching by prefix.** It must be an exact match, or codes can be sent to attacker sites.'
+        - '**Not testing refresh-token reuse.** With rotation, reuse must fail (and ideally revoke the family).'
+    exercises_beginner:
+      blocks:
+      - type: exercise
+        prompt: Start the flow with `code_challenge_method=plain`. What should happen?
+        solution: |
+          The lab redirects back with `error=invalid_request` ("PKCE with S256 is required"), because only S256 is accepted. Assert the Location contains `error=invalid_request`.
+    interview_questions:
+      blocks:
+      - type: qa
+        items:
+        - q: What problem does PKCE solve?
+          a: It binds the authorization code to the client that started the flow, so an intercepted code cannot be exchanged without the original verifier.
+        - q: What is refresh-token rotation?
+          a: Each refresh returns a new refresh token and invalidates the old one, so a stolen refresh token is detected when it is reused.
+        - q: How would you automate this flow in tests?
+          a: Use a test login API or headless login to obtain the code, generate PKCE values in code, and exchange the code with REST Assured; or use pre-provisioned refresh tokens in test environments.
+    topic_assessment:
+      blocks:
+      - type: qa
+        items:
+        - q: Which PKCE method should be used?
+          a: S256.
+        - q: Which parameter protects against CSRF in the redirect?
+          a: '`state`.'
+        - q: How many times may an authorization code be used?
+          a: Once.
+  intermediate:
+    interview_questions:
+      blocks:
+      - type: qa
+        items:
+        - q: Why is the implicit flow no longer recommended?
+          a: Tokens were returned in the URL fragment, exposed to browser history and scripts, with no way to bind them to the client; code + PKCE replaces it.

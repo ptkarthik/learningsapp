@@ -1,0 +1,883 @@
+slug: sql-coding-join-programs
+title: 'SQL Coding Programs: Joins (Inner, Left, Right, Full, Self, Cross, Semi and Anti)'
+summary: Complete, runnable SQL join queries — INNER, LEFT, RIGHT and FULL OUTER joins, self-joins for manager hierarchies, CROSS joins for combinations, semi-joins with EXISTS, anti-joins for "rows with no match", multi-table joins, join-with-aggregate reports and the classic ON-vs-WHERE trap — each with its own setup, the real result table and MySQL/PostgreSQL notes.
+baseDifficulty: intermediate
+estMinutes: 37
+technologies:
+- sql
+techVersionNote: Queries run on SQLite 3.45 (RIGHT/FULL JOIN need 3.39+); notes cover MySQL 8 and PostgreSQL 16+. Written content-first; answers not yet audited.
+provenance:
+  authorKind: ai
+  model: claude-opus-5-5
+  promptVersion: iq-1
+prerequisites:
+- slug: sql-joins-and-aggregation
+  strength: recommended
+objectives:
+  beginner:
+  - Answer the fresher-level questions on this topic clearly, with a small example.
+  intermediate:
+  - Answer 2–5-year-experience questions, including output and coding questions.
+  advanced:
+  - 'Handle senior and scenario questions: trade-offs, internals and design.'
+references:
+- url: https://www.sqlite.org/lang.html
+  title: SQL As Understood By SQLite
+  publisher: SQLite
+  isOfficial: true
+- url: https://www.postgresql.org/docs/current/sql.html
+  title: The SQL Language (PostgreSQL documentation)
+  publisher: PostgreSQL Global Development Group
+  isOfficial: true
+- url: https://dev.mysql.com/doc/refman/8.4/en/sql-statements.html
+  title: 'MySQL 8.4 Reference Manual: SQL Statements'
+  publisher: Oracle
+  isOfficial: true
+levels:
+  beginner:
+    simple_explanation:
+      blocks:
+      - type: heading
+        text: How to use this bank
+      - type: list
+        items:
+        - ★ marks the most-asked queries.
+        - 'Draw the two tables and say which rows survive: INNER = matches only, LEFT = all left rows, FULL = all rows from both.'
+        - A filter on the right table in WHERE turns a LEFT JOIN into an INNER JOIN — put it in ON.
+        - Joining on a non-unique key multiplies rows; check counts before and after.
+    interview_questions:
+      blocks:
+      - type: heading
+        text: Inner join
+      - type: qa
+        items:
+        - q: '★ Query: INNER JOIN employees to departments'
+          a: |
+            INNER JOIN returns only rows that have a match in both tables.
+            ```sql
+            CREATE TABLE departments (id INTEGER PRIMARY KEY, name TEXT);
+            CREATE TABLE employees (id INTEGER PRIMARY KEY, name TEXT, dept_id INTEGER);
+            INSERT INTO departments VALUES (1,'QA'),(2,'Dev'),(3,'HR');
+            INSERT INTO employees VALUES (1,'Asha',1),(2,'Ravi',2),(3,'Meera',1),(4,'John',NULL),(5,'Lina',9);
+            SELECT e.name, d.name AS dept
+            FROM employees e INNER JOIN departments d ON d.id = e.dept_id
+            ORDER BY e.id;
+            ```
+            Output:
+            ```text
+            name  | dept
+            ------+-----
+            Asha  | QA
+            Ravi  | Dev
+            Meera | QA
+            (3 rows)
+            ```
+            John (NULL dept) and Lina (dept 9 does not exist) disappear; HR has no employees so it does not appear. Same in MySQL/PostgreSQL; `JOIN` alone means INNER JOIN.
+        - q: 'Query: JOIN with USING'
+          a: |
+            USING(col) joins on a column with the same name in both tables and shows it once.
+            ```sql
+            CREATE TABLE customers (customer_id INTEGER PRIMARY KEY, name TEXT);
+            CREATE TABLE orders (order_id INTEGER PRIMARY KEY, customer_id INTEGER, amount INTEGER);
+            INSERT INTO customers VALUES (1,'Ann'),(2,'Bob');
+            INSERT INTO orders VALUES (10,1,250),(11,2,90),(12,1,40);
+            SELECT customer_id, name, order_id, amount FROM customers JOIN orders USING (customer_id) ORDER BY order_id;
+            ```
+            Output:
+            ```text
+            customer_id | name | order_id | amount
+            ------------+------+----------+-------
+            1           | Ann  | 10       | 250
+            2           | Bob  | 11       | 90
+            1           | Ann  | 12       | 40
+            (3 rows)
+            ```
+            USING works in MySQL and PostgreSQL. NATURAL JOIN (join on all same-named columns) is legal but risky — a new column silently changes the join.
+        - q: 'Query: Old-style comma join'
+          a: |
+            Listing tables with commas and joining in WHERE is an implicit INNER JOIN.
+            ```sql
+            CREATE TABLE departments (id INTEGER PRIMARY KEY, name TEXT);
+            CREATE TABLE employees (id INTEGER PRIMARY KEY, name TEXT, dept_id INTEGER);
+            INSERT INTO departments VALUES (1,'QA'),(2,'Dev');
+            INSERT INTO employees VALUES (1,'Asha',1),(2,'Ravi',2);
+            SELECT e.name, d.name FROM employees e, departments d WHERE d.id = e.dept_id ORDER BY e.id;
+            ```
+            Output:
+            ```text
+            name | name
+            -----+-----
+            Asha | QA
+            Ravi | Dev
+            (2 rows)
+            ```
+            Works everywhere, but forgetting the WHERE gives a cross join. Prefer explicit JOIN … ON.
+        - q: '★ Query: Join three tables'
+          a: |
+            Chain joins: orders → customers and orders → products.
+            ```sql
+            CREATE TABLE customers (id INTEGER PRIMARY KEY, name TEXT);
+            CREATE TABLE products (id INTEGER PRIMARY KEY, title TEXT, price INTEGER);
+            CREATE TABLE orders (id INTEGER PRIMARY KEY, customer_id INTEGER, product_id INTEGER, qty INTEGER);
+            INSERT INTO customers VALUES (1,'Ann'),(2,'Bob');
+            INSERT INTO products VALUES (1,'Mouse',500),(2,'Desk',7000);
+            INSERT INTO orders VALUES (1,1,1,2),(2,2,2,1),(3,1,2,1);
+            SELECT o.id, c.name, p.title, o.qty, o.qty * p.price AS line_total
+            FROM orders o
+            JOIN customers c ON c.id = o.customer_id
+            JOIN products p ON p.id = o.product_id
+            ORDER BY o.id;
+            ```
+            Output:
+            ```text
+            id | name | title | qty | line_total
+            ---+------+-------+-----+-----------
+            1  | Ann  | Mouse | 2   | 1000
+            2  | Bob  | Desk  | 1   | 7000
+            3  | Ann  | Desk  | 1   | 7000
+            (3 rows)
+            ```
+            Same everywhere.
+        - q: 'Query: Join with an extra condition in ON'
+          a: |
+            ON can hold more than the key equality.
+            ```sql
+            CREATE TABLE products (id INTEGER PRIMARY KEY, title TEXT);
+            CREATE TABLE prices (product_id INTEGER, currency TEXT, amount REAL);
+            INSERT INTO products VALUES (1,'Mouse'),(2,'Desk');
+            INSERT INTO prices VALUES (1,'INR',500),(1,'USD',6),(2,'INR',7000),(2,'USD',84);
+            SELECT p.title, pr.amount AS usd_price FROM products p
+            JOIN prices pr ON pr.product_id = p.id AND pr.currency = 'USD' ORDER BY p.id;
+            ```
+            Output:
+            ```text
+            title | usd_price
+            ------+----------
+            Mouse | 6.0
+            Desk  | 84.0
+            (2 rows)
+            ```
+            Same everywhere.
+      - type: heading
+        text: Outer joins
+      - type: qa
+        items:
+        - q: '★ Query: LEFT JOIN keeps all employees'
+          a: |
+            LEFT JOIN keeps every row from the left table; missing right-side values become NULL.
+            ```sql
+            CREATE TABLE departments (id INTEGER PRIMARY KEY, name TEXT);
+            CREATE TABLE employees (id INTEGER PRIMARY KEY, name TEXT, dept_id INTEGER);
+            INSERT INTO departments VALUES (1,'QA'),(2,'Dev'),(3,'HR');
+            INSERT INTO employees VALUES (1,'Asha',1),(2,'Ravi',2),(3,'John',NULL),(4,'Lina',9);
+            SELECT e.name, d.name AS dept FROM employees e LEFT JOIN departments d ON d.id = e.dept_id ORDER BY e.id;
+            ```
+            Output:
+            ```text
+            name | dept
+            -----+-----
+            Asha | QA
+            Ravi | Dev
+            John | NULL
+            Lina | NULL
+            (4 rows)
+            ```
+            Same everywhere. LEFT JOIN = LEFT OUTER JOIN.
+        - q: '★ Query: Departments with their employee count (including zero)'
+          a: |
+            LEFT JOIN from the parent and COUNT a right-side column so empty groups show 0.
+            ```sql
+            CREATE TABLE departments (id INTEGER PRIMARY KEY, name TEXT);
+            CREATE TABLE employees (id INTEGER PRIMARY KEY, name TEXT, dept_id INTEGER);
+            INSERT INTO departments VALUES (1,'QA'),(2,'Dev'),(3,'HR');
+            INSERT INTO employees VALUES (1,'Asha',1),(2,'Ravi',2),(3,'Meera',1);
+            SELECT d.name, COUNT(e.id) AS headcount
+            FROM departments d LEFT JOIN employees e ON e.dept_id = d.id
+            GROUP BY d.id, d.name ORDER BY d.id;
+            ```
+            Output:
+            ```text
+            name | headcount
+            -----+----------
+            QA   | 2
+            Dev  | 1
+            HR   | 0
+            (3 rows)
+            ```
+            `COUNT(*)` would wrongly give HR 1 (the NULL-extended row). Same everywhere.
+        - q: '★ Query: RIGHT JOIN'
+          a: |
+            RIGHT JOIN keeps every row from the right table — the mirror image of LEFT JOIN.
+            ```sql
+            CREATE TABLE departments (id INTEGER PRIMARY KEY, name TEXT);
+            CREATE TABLE employees (id INTEGER PRIMARY KEY, name TEXT, dept_id INTEGER);
+            INSERT INTO departments VALUES (1,'QA'),(2,'Dev'),(3,'HR');
+            INSERT INTO employees VALUES (1,'Asha',1),(2,'Ravi',2),(3,'John',NULL);
+            SELECT e.name, d.name AS dept FROM employees e RIGHT JOIN departments d ON d.id = e.dept_id ORDER BY d.id;
+            ```
+            Output:
+            ```text
+            name | dept
+            -----+-----
+            Asha | QA
+            Ravi | Dev
+            NULL | HR
+            (3 rows)
+            ```
+            RIGHT JOIN needs SQLite 3.39+; MySQL and PostgreSQL have always had it. Most teams rewrite it as a LEFT JOIN with the tables swapped.
+        - q: '★ Query: FULL OUTER JOIN'
+          a: |
+            FULL JOIN keeps unmatched rows from both sides.
+            ```sql
+            CREATE TABLE departments (id INTEGER PRIMARY KEY, name TEXT);
+            CREATE TABLE employees (id INTEGER PRIMARY KEY, name TEXT, dept_id INTEGER);
+            INSERT INTO departments VALUES (1,'QA'),(2,'Dev'),(3,'HR');
+            INSERT INTO employees VALUES (1,'Asha',1),(2,'Ravi',2),(3,'John',NULL);
+            SELECT e.name, d.name AS dept FROM employees e FULL OUTER JOIN departments d ON d.id = e.dept_id
+            ORDER BY e.id IS NULL, e.id, d.id;
+            ```
+            Output:
+            ```text
+            name | dept
+            -----+-----
+            Asha | QA
+            Ravi | Dev
+            John | NULL
+            NULL | HR
+            (4 rows)
+            ```
+            PostgreSQL supports FULL JOIN; SQLite since 3.39. MySQL does not — emulate it (next query).
+        - q: '★ Query: Emulate FULL OUTER JOIN with UNION (MySQL style)'
+          a: |
+            LEFT JOIN, plus the right rows that had no match.
+            ```sql
+            CREATE TABLE a (id INTEGER, val TEXT);
+            CREATE TABLE b (id INTEGER, val TEXT);
+            INSERT INTO a VALUES (1,'a1'),(2,'a2'),(3,'a3');
+            INSERT INTO b VALUES (2,'b2'),(3,'b3'),(4,'b4');
+            SELECT a.id AS a_id, a.val AS a_val, b.id AS b_id, b.val AS b_val FROM a LEFT JOIN b ON b.id = a.id
+            UNION ALL
+            SELECT NULL, NULL, b.id, b.val FROM b LEFT JOIN a ON a.id = b.id WHERE a.id IS NULL
+            ORDER BY 3, 1;
+            ```
+            Output:
+            ```text
+            a_id | a_val | b_id | b_val
+            -----+-------+------+------
+            1    | a1    | NULL | NULL
+            2    | a2    | 2    | b2
+            3    | a3    | 3    | b3
+            NULL | NULL  | 4    | b4
+            (4 rows)
+            ```
+            Using UNION ALL with the anti-join part avoids removing legitimate duplicate rows (plain UNION would).
+        - q: '★ Query: LEFT JOIN — filter in ON vs WHERE'
+          a: |
+            A condition on the right table in WHERE removes the NULL rows, turning the LEFT JOIN into an INNER JOIN.
+            ```sql
+            CREATE TABLE customers (id INTEGER PRIMARY KEY, name TEXT);
+            CREATE TABLE orders (id INTEGER PRIMARY KEY, customer_id INTEGER, status TEXT);
+            INSERT INTO customers VALUES (1,'Ann'),(2,'Bob'),(3,'Cid');
+            INSERT INTO orders VALUES (10,1,'PAID'),(11,2,'CANCELLED');
+            -- filter in ON: all customers kept, only PAID orders attached
+            SELECT c.name, o.id AS paid_order FROM customers c LEFT JOIN orders o ON o.customer_id = c.id AND o.status = 'PAID' ORDER BY c.id;
+            -- filter in WHERE: customers without a PAID order vanish
+            SELECT c.name, o.id AS paid_order FROM customers c LEFT JOIN orders o ON o.customer_id = c.id WHERE o.status = 'PAID' ORDER BY c.id;
+            ```
+            Output:
+            ```text
+            name | paid_order
+            -----+-----------
+            Ann  | 10
+            Bob  | NULL
+            Cid  | NULL
+            (3 rows)
+
+            name | paid_order
+            -----+-----------
+            Ann  | 10
+            (1 row)
+            ```
+            Same in every database — one of the most-asked join traps.
+      - type: heading
+        text: Self join
+      - type: qa
+        items:
+        - q: '★ Query: Employee with manager name (self join)'
+          a: |
+            Join the table to itself with two aliases.
+            ```sql
+            CREATE TABLE employees (id INTEGER PRIMARY KEY, name TEXT, manager_id INTEGER);
+            INSERT INTO employees VALUES (1,'Kavya',NULL),(2,'Asha',1),(3,'Ravi',1),(4,'Meera',2),(5,'John',2);
+            SELECT e.name AS employee, m.name AS manager
+            FROM employees e LEFT JOIN employees m ON m.id = e.manager_id ORDER BY e.id;
+            ```
+            Output:
+            ```text
+            employee | manager
+            ---------+--------
+            Kavya    | NULL
+            Asha     | Kavya
+            Ravi     | Kavya
+            Meera    | Asha
+            John     | Asha
+            (5 rows)
+            ```
+            LEFT JOIN keeps the top boss (no manager). Same everywhere.
+        - q: 'Query: Count direct reports per manager'
+          a: |
+            Self join plus GROUP BY.
+            ```sql
+            CREATE TABLE employees (id INTEGER PRIMARY KEY, name TEXT, manager_id INTEGER);
+            INSERT INTO employees VALUES (1,'Kavya',NULL),(2,'Asha',1),(3,'Ravi',1),(4,'Meera',2),(5,'John',2),(6,'Om',2);
+            SELECT m.name AS manager, COUNT(e.id) AS reports
+            FROM employees m JOIN employees e ON e.manager_id = m.id
+            GROUP BY m.id, m.name ORDER BY reports DESC;
+            ```
+            Output:
+            ```text
+            manager | reports
+            --------+--------
+            Asha    | 3
+            Kavya   | 2
+            (2 rows)
+            ```
+            Same everywhere.
+        - q: 'Query: Pairs of employees in the same department'
+          a: |
+            Self join with `a.id < b.id` avoids self-pairs and mirror duplicates.
+            ```sql
+            CREATE TABLE employees (id INTEGER PRIMARY KEY, name TEXT, dept TEXT);
+            INSERT INTO employees VALUES (1,'Asha','QA'),(2,'Ravi','Dev'),(3,'Meera','QA'),(4,'Om','QA'),(5,'Lina','Dev');
+            SELECT a.name AS emp1, b.name AS emp2, a.dept
+            FROM employees a JOIN employees b ON a.dept = b.dept AND a.id < b.id
+            ORDER BY a.dept, a.id, b.id;
+            ```
+            Output:
+            ```text
+            emp1  | emp2  | dept
+            ------+-------+-----
+            Ravi  | Lina  | Dev
+            Asha  | Meera | QA
+            Asha  | Om    | QA
+            Meera | Om    | QA
+            (4 rows)
+            ```
+            Using `<>` instead of `<` would list each pair twice (A-B and B-A).
+        - q: 'Query: Compare a row with the previous day (self join on date)'
+          a: |
+            Join each day to the day before to compute the change.
+            ```sql
+            CREATE TABLE daily_users (day TEXT PRIMARY KEY, users INTEGER);
+            INSERT INTO daily_users VALUES ('2026-03-01',100),('2026-03-02',130),('2026-03-03',120),('2026-03-04',160);
+            SELECT t.day, t.users, t.users - y.users AS change
+            FROM daily_users t LEFT JOIN daily_users y ON y.day = date(t.day, '-1 day') ORDER BY t.day;
+            ```
+            Output:
+            ```text
+            day        | users | change
+            -----------+-------+-------
+            2026-03-01 | 100   | NULL
+            2026-03-02 | 130   | 30
+            2026-03-03 | 120   | -10
+            2026-03-04 | 160   | 40
+            (4 rows)
+            ```
+            MySQL: `y.day = t.day - INTERVAL 1 DAY`; PostgreSQL: `y.day = t.day - 1` for DATE. LAG() is the modern alternative.
+      - type: heading
+        text: Cross join
+      - type: qa
+        items:
+        - q: '★ Query: CROSS JOIN — every combination'
+          a: |
+            CROSS JOIN pairs every left row with every right row (m × n rows).
+            ```sql
+            CREATE TABLE browsers (name TEXT);
+            CREATE TABLE platforms (os TEXT);
+            INSERT INTO browsers VALUES ('chrome'),('firefox'),('webkit');
+            INSERT INTO platforms VALUES ('linux'),('windows');
+            SELECT b.name, p.os FROM browsers b CROSS JOIN platforms p ORDER BY b.name, p.os;
+            ```
+            Output:
+            ```text
+            name    | os
+            --------+--------
+            chrome  | linux
+            chrome  | windows
+            firefox | linux
+            firefox | windows
+            webkit  | linux
+            webkit  | windows
+            (6 rows)
+            ```
+            Great for building a test matrix. Same in MySQL/PostgreSQL.
+        - q: 'Query: Calendar × users grid with LEFT JOIN for missing days'
+          a: |
+            Cross join users with dates, then LEFT JOIN facts to show zeros.
+            ```sql
+            CREATE TABLE users (name TEXT);
+            CREATE TABLE days (d TEXT);
+            CREATE TABLE logins (name TEXT, d TEXT);
+            INSERT INTO users VALUES ('ann'),('bob');
+            INSERT INTO days VALUES ('2026-03-01'),('2026-03-02');
+            INSERT INTO logins VALUES ('ann','2026-03-01'),('ann','2026-03-01'),('bob','2026-03-02');
+            SELECT u.name, d.d, COUNT(l.name) AS logins
+            FROM users u CROSS JOIN days d
+            LEFT JOIN logins l ON l.name = u.name AND l.d = d.d
+            GROUP BY u.name, d.d ORDER BY u.name, d.d;
+            ```
+            Output:
+            ```text
+            name | d          | logins
+            -----+------------+-------
+            ann  | 2026-03-01 | 2
+            ann  | 2026-03-02 | 0
+            bob  | 2026-03-01 | 0
+            bob  | 2026-03-02 | 1
+            (4 rows)
+            ```
+            Same everywhere; PostgreSQL can generate the days with `generate_series`.
+  intermediate:
+    interview_questions:
+      blocks:
+      - type: heading
+        text: Semi and anti joins
+      - type: qa
+        items:
+        - q: '★ Query: Customers with no orders (anti join with LEFT JOIN … IS NULL)'
+          a: |
+            LEFT JOIN, then keep rows where the right side is NULL.
+            ```sql
+            CREATE TABLE customers (id INTEGER PRIMARY KEY, name TEXT);
+            CREATE TABLE orders (id INTEGER PRIMARY KEY, customer_id INTEGER);
+            INSERT INTO customers VALUES (1,'Ann'),(2,'Bob'),(3,'Cid'),(4,'Dee');
+            INSERT INTO orders VALUES (10,1),(11,1),(12,3);
+            SELECT c.name FROM customers c LEFT JOIN orders o ON o.customer_id = c.id WHERE o.id IS NULL ORDER BY c.id;
+            ```
+            Output:
+            ```text
+            name
+            ----
+            Bob
+            Dee
+            (2 rows)
+            ```
+            Same everywhere. Test on the right table's primary key (never NULL in real rows).
+        - q: '★ Query: Customers with no orders (NOT EXISTS)'
+          a: |
+            NOT EXISTS is the clearest anti-join and is NULL-safe.
+            ```sql
+            CREATE TABLE customers (id INTEGER PRIMARY KEY, name TEXT);
+            CREATE TABLE orders (id INTEGER PRIMARY KEY, customer_id INTEGER);
+            INSERT INTO customers VALUES (1,'Ann'),(2,'Bob'),(3,'Cid'),(4,'Dee');
+            INSERT INTO orders VALUES (10,1),(11,1),(12,3);
+            SELECT c.name FROM customers c WHERE NOT EXISTS (SELECT 1 FROM orders o WHERE o.customer_id = c.id) ORDER BY c.id;
+            ```
+            Output:
+            ```text
+            name
+            ----
+            Bob
+            Dee
+            (2 rows)
+            ```
+            PostgreSQL and MySQL 8.0.17+ turn this into an efficient anti-join.
+        - q: '★ Query: NOT IN trap with NULL'
+          a: |
+            If the subquery returns a NULL, NOT IN matches nothing.
+            ```sql
+            CREATE TABLE customers (id INTEGER PRIMARY KEY, name TEXT);
+            CREATE TABLE orders (id INTEGER PRIMARY KEY, customer_id INTEGER);
+            INSERT INTO customers VALUES (1,'Ann'),(2,'Bob'),(3,'Cid');
+            INSERT INTO orders VALUES (10,1),(11,NULL);
+            SELECT COUNT(*) AS not_in_count FROM customers WHERE id NOT IN (SELECT customer_id FROM orders);
+            SELECT COUNT(*) AS not_exists_count FROM customers c WHERE NOT EXISTS (SELECT 1 FROM orders o WHERE o.customer_id = c.id);
+            ```
+            Output:
+            ```text
+            not_in_count
+            ------------
+            0
+            (1 row)
+
+            not_exists_count
+            ----------------
+            2
+            (1 row)
+            ```
+            `id NOT IN (1, NULL)` is `id<>1 AND id<>NULL` → unknown → no rows. Same in all databases. Use NOT EXISTS or add `WHERE customer_id IS NOT NULL`.
+        - q: '★ Query: Semi join — customers who have orders (EXISTS)'
+          a: |
+            EXISTS returns each left row once, even with many matches.
+            ```sql
+            CREATE TABLE customers (id INTEGER PRIMARY KEY, name TEXT);
+            CREATE TABLE orders (id INTEGER PRIMARY KEY, customer_id INTEGER);
+            INSERT INTO customers VALUES (1,'Ann'),(2,'Bob'),(3,'Cid');
+            INSERT INTO orders VALUES (10,1),(11,1),(12,1),(13,3);
+            SELECT c.name FROM customers c WHERE EXISTS (SELECT 1 FROM orders o WHERE o.customer_id = c.id) ORDER BY c.id;
+            SELECT c.name FROM customers c JOIN orders o ON o.customer_id = c.id ORDER BY c.id;
+            ```
+            Output:
+            ```text
+            name
+            ----
+            Ann
+            Cid
+            (2 rows)
+
+            name
+            ----
+            Ann
+            Ann
+            Ann
+            Cid
+            (4 rows)
+            ```
+            The plain JOIN repeats Ann three times — use EXISTS (or DISTINCT) when you only need the left rows.
+        - q: 'Query: Anti join with EXCEPT'
+          a: |
+            EXCEPT on the key columns gives ids present in one table but not the other.
+            ```sql
+            CREATE TABLE source_ids (id INTEGER);
+            CREATE TABLE target_ids (id INTEGER);
+            INSERT INTO source_ids VALUES (1),(2),(3),(4);
+            INSERT INTO target_ids VALUES (2),(4),(5);
+            SELECT id FROM source_ids EXCEPT SELECT id FROM target_ids;
+            ```
+            Output:
+            ```text
+            id
+            --
+            1
+            3
+            (2 rows)
+            ```
+            MySQL 8.0.31+ and PostgreSQL support EXCEPT; Oracle uses MINUS.
+        - q: 'Query: Products never ordered in March'
+          a: |
+            Anti join with a date condition inside the subquery.
+            ```sql
+            CREATE TABLE products (id INTEGER PRIMARY KEY, title TEXT);
+            CREATE TABLE orders (id INTEGER PRIMARY KEY, product_id INTEGER, order_date TEXT);
+            INSERT INTO products VALUES (1,'Mouse'),(2,'Desk'),(3,'Lamp');
+            INSERT INTO orders VALUES (1,1,'2026-03-04'),(2,2,'2026-02-20'),(3,3,'2026-03-30');
+            SELECT p.title FROM products p WHERE NOT EXISTS (
+              SELECT 1 FROM orders o WHERE o.product_id = p.id AND o.order_date BETWEEN '2026-03-01' AND '2026-03-31'
+            );
+            ```
+            Output:
+            ```text
+            title
+            -----
+            Desk
+            (1 row)
+            ```
+            Same everywhere.
+      - type: heading
+        text: Joins with aggregates
+      - type: qa
+        items:
+        - q: '★ Query: Total order value per customer'
+          a: |
+            Join, then group by the customer.
+            ```sql
+            CREATE TABLE customers (id INTEGER PRIMARY KEY, name TEXT);
+            CREATE TABLE orders (id INTEGER PRIMARY KEY, customer_id INTEGER, amount INTEGER);
+            INSERT INTO customers VALUES (1,'Ann'),(2,'Bob'),(3,'Cid');
+            INSERT INTO orders VALUES (1,1,100),(2,1,250),(3,2,75);
+            SELECT c.name, COALESCE(SUM(o.amount), 0) AS total, COUNT(o.id) AS orders
+            FROM customers c LEFT JOIN orders o ON o.customer_id = c.id
+            GROUP BY c.id, c.name ORDER BY total DESC;
+            ```
+            Output:
+            ```text
+            name | total | orders
+            -----+-------+-------
+            Ann  | 350   | 2
+            Bob  | 75    | 1
+            Cid  | 0     | 0
+            (3 rows)
+            ```
+            Same everywhere.
+        - q: '★ Query: Join fan-out bug (double counting)'
+          a: |
+            Joining two child tables at once multiplies rows and inflates SUMs.
+            ```sql
+            CREATE TABLE customers (id INTEGER PRIMARY KEY, name TEXT);
+            CREATE TABLE orders (id INTEGER PRIMARY KEY, customer_id INTEGER, amount INTEGER);
+            CREATE TABLE tickets (id INTEGER PRIMARY KEY, customer_id INTEGER);
+            INSERT INTO customers VALUES (1,'Ann');
+            INSERT INTO orders VALUES (1,1,100),(2,1,200);
+            INSERT INTO tickets VALUES (1,1),(2,1),(3,1);
+            -- wrong: 2 orders x 3 tickets = 6 rows
+            SELECT c.name, SUM(o.amount) AS wrong_total, COUNT(t.id) AS wrong_tickets
+            FROM customers c JOIN orders o ON o.customer_id = c.id JOIN tickets t ON t.customer_id = c.id GROUP BY c.id;
+            -- right: aggregate each child first
+            SELECT c.name, o.total, t.cnt
+            FROM customers c
+            JOIN (SELECT customer_id, SUM(amount) AS total FROM orders GROUP BY customer_id) o ON o.customer_id = c.id
+            JOIN (SELECT customer_id, COUNT(*) AS cnt FROM tickets GROUP BY customer_id) t ON t.customer_id = c.id;
+            ```
+            Output:
+            ```text
+            name | wrong_total | wrong_tickets
+            -----+-------------+--------------
+            Ann  | 900         | 6
+            (1 row)
+
+            name | total | cnt
+            -----+-------+----
+            Ann  | 300   | 3
+            (1 row)
+            ```
+            A common real-world reporting bug; same in every database.
+        - q: 'Query: Department with the highest total salary'
+          a: |
+            Join, group, order, limit.
+            ```sql
+            CREATE TABLE departments (id INTEGER PRIMARY KEY, name TEXT);
+            CREATE TABLE employees (id INTEGER PRIMARY KEY, dept_id INTEGER, salary INTEGER);
+            INSERT INTO departments VALUES (1,'QA'),(2,'Dev'),(3,'Ops');
+            INSERT INTO employees VALUES (1,1,60000),(2,1,52000),(3,2,90000),(4,3,40000);
+            SELECT d.name, SUM(e.salary) AS payroll FROM departments d JOIN employees e ON e.dept_id = d.id
+            GROUP BY d.id, d.name ORDER BY payroll DESC LIMIT 1;
+            ```
+            Output:
+            ```text
+            name | payroll
+            -----+--------
+            QA   | 112000
+            (1 row)
+            ```
+            Use RANK() or a HAVING = MAX subquery if ties must all be returned.
+        - q: 'Query: Average order value per city'
+          a: |
+            Join customers to orders and group by a customer attribute.
+            ```sql
+            CREATE TABLE customers (id INTEGER PRIMARY KEY, name TEXT, city TEXT);
+            CREATE TABLE orders (id INTEGER PRIMARY KEY, customer_id INTEGER, amount INTEGER);
+            INSERT INTO customers VALUES (1,'Ann','Pune'),(2,'Bob','Delhi'),(3,'Cid','Pune');
+            INSERT INTO orders VALUES (1,1,100),(2,2,300),(3,3,200),(4,3,60);
+            SELECT c.city, COUNT(*) AS orders, ROUND(AVG(o.amount), 2) AS avg_order
+            FROM orders o JOIN customers c ON c.id = o.customer_id GROUP BY c.city ORDER BY c.city;
+            ```
+            Output:
+            ```text
+            city  | orders | avg_order
+            ------+--------+----------
+            Delhi | 1      | 300.0
+            Pune  | 3      | 120.0
+            (2 rows)
+            ```
+            Same everywhere.
+        - q: 'Query: Join a table to a derived table of maxima'
+          a: |
+            Find the employees who earn their department's top salary.
+            ```sql
+            CREATE TABLE employees (id INTEGER PRIMARY KEY, name TEXT, dept TEXT, salary INTEGER);
+            INSERT INTO employees VALUES (1,'Asha','QA',60000),(2,'Meera','QA',61000),(3,'Ravi','Dev',90000),(4,'Lina','Dev',90000),(5,'Om','Ops',40000);
+            SELECT e.dept, e.name, e.salary
+            FROM employees e JOIN (SELECT dept, MAX(salary) AS mx FROM employees GROUP BY dept) m
+              ON m.dept = e.dept AND m.mx = e.salary
+            ORDER BY e.dept, e.name;
+            ```
+            Output:
+            ```text
+            dept | name  | salary
+            -----+-------+-------
+            Dev  | Lina  | 90000
+            Dev  | Ravi  | 90000
+            Ops  | Om    | 40000
+            QA   | Meera | 61000
+            (4 rows)
+            ```
+            Ties (Ravi and Lina) are both returned. Portable to every database.
+  advanced:
+    interview_questions:
+      blocks:
+      - type: heading
+        text: Non-equi and special joins
+      - type: qa
+        items:
+        - q: '★ Query: Non-equi join — salary grade lookup'
+          a: |
+            Join on a range with BETWEEN instead of equality.
+            ```sql
+            CREATE TABLE employees (name TEXT, salary INTEGER);
+            CREATE TABLE grades (grade TEXT, low INTEGER, high INTEGER);
+            INSERT INTO employees VALUES ('Asha',45000),('Ravi',72000),('Meera',101000);
+            INSERT INTO grades VALUES ('C',0,49999),('B',50000,99999),('A',100000,1000000);
+            SELECT e.name, e.salary, g.grade FROM employees e JOIN grades g ON e.salary BETWEEN g.low AND g.high ORDER BY e.salary;
+            ```
+            Output:
+            ```text
+            name  | salary | grade
+            ------+--------+------
+            Asha  | 45000  | C
+            Ravi  | 72000  | B
+            Meera | 101000 | A
+            (3 rows)
+            ```
+            Same everywhere. PostgreSQL range types (`int4range`) can do this with `@>`.
+        - q: 'Query: Price valid on the order date (effective-dated join)'
+          a: |
+            Join each order to the price row whose validity window contains the order date.
+            ```sql
+            CREATE TABLE prices (product TEXT, price INTEGER, valid_from TEXT, valid_to TEXT);
+            CREATE TABLE orders (id INTEGER, product TEXT, order_date TEXT);
+            INSERT INTO prices VALUES ('pen',10,'2026-01-01','2026-02-28'),('pen',12,'2026-03-01','9999-12-31');
+            INSERT INTO orders VALUES (1,'pen','2026-02-10'),(2,'pen','2026-03-05');
+            SELECT o.id, o.order_date, p.price FROM orders o
+            JOIN prices p ON p.product = o.product AND o.order_date >= p.valid_from AND o.order_date <= p.valid_to ORDER BY o.id;
+            ```
+            Output:
+            ```text
+            id | order_date | price
+            ---+------------+------
+            1  | 2026-02-10 | 10
+            2  | 2026-03-05 | 12
+            (2 rows)
+            ```
+            A typical SCD Type 2 lookup; same everywhere.
+        - q: 'Query: Running total with a self join (pre-window technique)'
+          a: |
+            Join each row to all earlier rows and sum.
+            ```sql
+            CREATE TABLE deposits (day INTEGER, amount INTEGER);
+            INSERT INTO deposits VALUES (1,100),(2,50),(3,25),(4,75);
+            SELECT a.day, a.amount, SUM(b.amount) AS running_total
+            FROM deposits a JOIN deposits b ON b.day <= a.day GROUP BY a.day, a.amount ORDER BY a.day;
+            ```
+            Output:
+            ```text
+            day | amount | running_total
+            ----+--------+--------------
+            1   | 100    | 100
+            2   | 50     | 150
+            3   | 25     | 175
+            4   | 75     | 250
+            (4 rows)
+            ```
+            O(n²); with window functions use `SUM(amount) OVER (ORDER BY day)`.
+        - q: 'Query: Find mutual friends (self join on a link table)'
+          a: |
+            Join the friendship table to itself on the shared friend.
+            ```sql
+            CREATE TABLE friends (user TEXT, friend TEXT);
+            INSERT INTO friends VALUES ('ann','bob'),('ann','cid'),('ann','dee'),('eve','bob'),('eve','dee'),('eve','fay');
+            SELECT a.friend AS mutual FROM friends a JOIN friends b ON a.friend = b.friend
+            WHERE a.user = 'ann' AND b.user = 'eve' ORDER BY mutual;
+            ```
+            Output:
+            ```text
+            mutual
+            ------
+            bob
+            dee
+            (2 rows)
+            ```
+            Same everywhere; INTERSECT is another way.
+        - q: 'Query: Rows in both tables but with different values'
+          a: |
+            Join on the key and compare the other columns.
+            ```sql
+            CREATE TABLE prod_users (id INTEGER, email TEXT, city TEXT);
+            CREATE TABLE stage_users (id INTEGER, email TEXT, city TEXT);
+            INSERT INTO prod_users VALUES (1,'a@x.com','Pune'),(2,'b@x.com','Delhi'),(3,'c@x.com',NULL);
+            INSERT INTO stage_users VALUES (1,'a@x.com','Pune'),(2,'b@x.com','Goa'),(3,'c@x.com','Agra');
+            SELECT p.id, p.city AS prod_city, s.city AS stage_city
+            FROM prod_users p JOIN stage_users s ON s.id = p.id
+            WHERE p.email IS NOT s.email OR p.city IS NOT s.city ORDER BY p.id;
+            ```
+            Output:
+            ```text
+            id | prod_city | stage_city
+            ---+-----------+-----------
+            2  | Delhi     | Goa
+            3  | NULL      | Agra
+            (2 rows)
+            ```
+            `IS NOT` is SQLite's NULL-safe inequality. PostgreSQL: `IS DISTINCT FROM`; MySQL: `NOT (a <=> b)`.
+        - q: 'Query: Join with OR condition'
+          a: |
+            A join can match on either of two columns.
+            ```sql
+            CREATE TABLE users (id INTEGER, name TEXT);
+            CREATE TABLE transfers (id INTEGER, from_user INTEGER, to_user INTEGER, amount INTEGER);
+            INSERT INTO users VALUES (1,'ann'),(2,'bob'),(3,'cid');
+            INSERT INTO transfers VALUES (1,1,2,50),(2,2,3,20),(3,3,1,10);
+            SELECT u.name, COUNT(t.id) AS transfers_involved FROM users u
+            LEFT JOIN transfers t ON t.from_user = u.id OR t.to_user = u.id GROUP BY u.id, u.name ORDER BY u.id;
+            ```
+            Output:
+            ```text
+            name | transfers_involved
+            -----+-------------------
+            ann  | 2
+            bob  | 2
+            cid  | 2
+            (3 rows)
+            ```
+            OR joins can be slow on big tables; a UNION ALL of two joins often uses indexes better.
+        - q: 'Query: Lateral-style top-1 per row with a correlated subquery'
+          a: |
+            Attach each customer's latest order amount.
+            ```sql
+            CREATE TABLE customers (id INTEGER PRIMARY KEY, name TEXT);
+            CREATE TABLE orders (id INTEGER PRIMARY KEY, customer_id INTEGER, order_date TEXT, amount INTEGER);
+            INSERT INTO customers VALUES (1,'Ann'),(2,'Bob'),(3,'Cid');
+            INSERT INTO orders VALUES (1,1,'2026-01-01',10),(2,1,'2026-03-01',99),(3,2,'2026-02-01',50);
+            SELECT c.name,
+              (SELECT o.amount FROM orders o WHERE o.customer_id = c.id ORDER BY o.order_date DESC LIMIT 1) AS last_amount
+            FROM customers c ORDER BY c.id;
+            ```
+            Output:
+            ```text
+            name | last_amount
+            -----+------------
+            Ann  | 99
+            Bob  | 50
+            Cid  | NULL
+            (3 rows)
+            ```
+            PostgreSQL and MySQL 8.0.14+ support `LEFT JOIN LATERAL (… LIMIT 1) ON true`, which can return several columns.
+        - q: 'Query: Hierarchy two levels up (double self join)'
+          a: |
+            Chain self joins to get manager and manager's manager.
+            ```sql
+            CREATE TABLE employees (id INTEGER PRIMARY KEY, name TEXT, manager_id INTEGER);
+            INSERT INTO employees VALUES (1,'CEO',NULL),(2,'VP',1),(3,'Lead',2),(4,'Dev',3);
+            SELECT e.name, m.name AS manager, g.name AS grand_manager
+            FROM employees e LEFT JOIN employees m ON m.id = e.manager_id LEFT JOIN employees g ON g.id = m.manager_id
+            ORDER BY e.id;
+            ```
+            Output:
+            ```text
+            name | manager | grand_manager
+            -----+---------+--------------
+            CEO  | NULL    | NULL
+            VP   | CEO     | NULL
+            Lead | VP      | CEO
+            Dev  | Lead    | VP
+            (4 rows)
+            ```
+            For unlimited depth use a recursive CTE.
+        - q: 'Query: Join count check before and after (QA sanity)'
+          a: |
+            Comparing row counts reveals duplicate keys in the joined table.
+            ```sql
+            CREATE TABLE orders (id INTEGER PRIMARY KEY, customer_id INTEGER);
+            CREATE TABLE customers (id INTEGER, name TEXT);
+            INSERT INTO orders VALUES (1,1),(2,2),(3,2);
+            INSERT INTO customers VALUES (1,'Ann'),(2,'Bob'),(2,'Bob duplicate');
+            SELECT (SELECT COUNT(*) FROM orders) AS orders_rows,
+                   (SELECT COUNT(*) FROM orders o JOIN customers c ON c.id = o.customer_id) AS joined_rows;
+            ```
+            Output:
+            ```text
+            orders_rows | joined_rows
+            ------------+------------
+            3           | 5
+            (1 row)
+            ```
+            joined_rows > orders_rows means customers.id is not unique — add a primary key or find the duplicate.

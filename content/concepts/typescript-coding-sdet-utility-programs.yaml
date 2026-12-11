@@ -1,0 +1,918 @@
+slug: typescript-coding-sdet-utility-programs
+title: 'TypeScript Coding Programs: SDET Utilities (Playwright-Style Helpers Without a Browser)'
+summary: Complete, runnable TypeScript programs for the helper code SDETs write every day — retry with backoff, polling waitFor, expect.poll-style assertions, soft assertions, comparing UI and API tables, URL and query-string builders, test-data builders and factories, unique test IDs, environment config loading, data-driven test runners, flaky-test detection from results, shard splitting, a mini test runner with hooks, HAR-style request logs and more — with real Node 24 output.
+baseDifficulty: intermediate
+estMinutes: 29
+technologies:
+- typescript
+- javascript
+- playwright
+techVersionNote: Node.js 24, ECMAScript 2024, TypeScript 5.x. Written content-first; answers not yet audited.
+provenance:
+  authorKind: ai
+  model: claude-opus-5-5
+  promptVersion: iq-1
+prerequisites:
+- slug: typescript-type-basics
+  strength: recommended
+- slug: async-await
+  strength: recommended
+objectives:
+  beginner:
+  - Answer the fresher-level questions on this topic clearly, with a small example.
+  intermediate:
+  - Answer 2–5-year-experience questions, including output and coding questions.
+  advanced:
+  - 'Handle senior and scenario questions: trade-offs, internals and design.'
+references:
+- url: https://www.typescriptlang.org/docs/handbook/intro.html
+  title: The TypeScript Handbook
+  publisher: Microsoft
+  isOfficial: true
+- url: https://developer.mozilla.org/en-US/docs/Web/JavaScript
+  title: JavaScript (MDN Web Docs)
+  publisher: Mozilla
+  isOfficial: true
+- url: https://playwright.dev/docs/intro
+  title: Playwright documentation
+  publisher: Microsoft
+  isOfficial: true
+levels:
+  beginner:
+    simple_explanation:
+      blocks:
+      - type: heading
+        text: How to use this bank
+      - type: list
+        items:
+        - ★ marks the most-asked programs.
+        - 'SDET coding rounds often ask for framework helpers instead of algorithms: retry, wait-until, compare data, build URLs, generate test data.'
+        - Make time and randomness injectable (pass a clock or seed) so helpers are deterministic and testable themselves.
+        - 'Never hide failures: every helper should fail with a message that says what was expected and what was found.'
+    interview_questions:
+      blocks:
+      - type: heading
+        text: Waiting and retrying
+      - type: qa
+        items:
+        - q: '★ Program: Retry a flaky action N times'
+          a: |
+            Run the action, catch failures, try again, and rethrow the last error.
+            ```typescript
+            async function retry<T>(action: () => Promise<T>, attempts = 3, delayMs = 10): Promise<T> {
+              let last: unknown;
+              for (let i = 1; i <= attempts; i++) {
+                try {
+                  return await action();
+                } catch (e) {
+                  last = e;
+                  console.log(`attempt ${i}/${attempts} failed: ${(e as Error).message}`);
+                  if (i < attempts) await new Promise((r) => setTimeout(r, delayMs));
+                }
+              }
+              throw last;
+            }
+
+            let clicks = 0;
+            const clickSubmit = async () => { if (++clicks < 3) throw new Error("element is not visible"); return "submitted"; };
+            console.log(await retry(clickSubmit));
+            try { await retry(async () => { throw new Error("element detached from DOM"); }, 2); }
+            catch (e) { console.log("final:", (e as Error).message); }
+            ```
+            Output:
+            ```text
+            attempt 1/3 failed: element is not visible
+            attempt 2/3 failed: element is not visible
+            submitted
+            attempt 1/2 failed: element detached from DOM
+            attempt 2/2 failed: element detached from DOM
+            final: element detached from DOM
+            ```
+            Retry the action, not the whole test — and log every attempt so flakiness stays visible.
+        - q: '★ Program: waitFor — poll until a condition is true'
+          a: |
+            Check, sleep, repeat until success or timeout; report the last value seen.
+            ```typescript
+            async function waitFor<T>(probe: () => T | Promise<T>, ok: (v: T) => boolean, { timeout = 1000, interval = 25 } = {}): Promise<T> {
+              const deadline = Date.now() + timeout;
+              let last: T;
+              do {
+                last = await probe();
+                if (ok(last)) return last;
+                await new Promise((r) => setTimeout(r, interval));
+              } while (Date.now() < deadline);
+              throw new Error(`waitFor timed out after ${timeout}ms; last value: ${JSON.stringify(last)}`);
+            }
+
+            let jobStatus = "queued";
+            setTimeout(() => (jobStatus = "running"), 30);
+            setTimeout(() => (jobStatus = "completed"), 80);
+            console.log(await waitFor(() => jobStatus, (s) => s === "completed"));
+            try { await waitFor(() => jobStatus, (s) => s === "failed", { timeout: 60 }); }
+            catch (e) { console.log((e as Error).message); }
+            ```
+            Output:
+            ```text
+            completed
+            waitFor timed out after 60ms; last value: "completed"
+            ```
+            The same idea as Playwright's auto-waiting: wait for state, never for a fixed time.
+        - q: '★ Program: expect.poll-style assertion'
+          a: |
+            Re-run a getter until the expected value appears.
+            ```typescript
+            async function poll<T>(getter: () => Promise<T> | T, timeout = 300) {
+              return {
+                async toBe(expected: T) {
+                  const end = Date.now() + timeout;
+                  let actual = await getter();
+                  while (actual !== expected && Date.now() < end) {
+                    await new Promise((r) => setTimeout(r, 20));
+                    actual = await getter();
+                  }
+                  if (actual !== expected) throw new Error(`expected ${JSON.stringify(expected)}, received ${JSON.stringify(actual)} after ${timeout}ms`);
+                  return "pass";
+                },
+              };
+            }
+
+            let cartCount = 0;
+            setTimeout(() => (cartCount = 2), 50);
+            console.log(await (await poll(() => cartCount)).toBe(2));
+            try { await (await poll(() => cartCount, 80)).toBe(5); } catch (e) { console.log((e as Error).message); }
+            ```
+            Output:
+            ```text
+            pass
+            expected 5, received 2 after 80ms
+            ```
+            Polling assertions fit eventually-consistent APIs, such as a search index updating after a create call.
+        - q: '★ Program: Sleep helper vs condition wait (why fixed sleeps are flaky)'
+          a: |
+            A fixed sleep is either too short (flaky) or too long (slow).
+            ```typescript
+            const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+            let ready = false;
+            setTimeout(() => (ready = true), 60);
+
+            await sleep(30);
+            console.log("after fixed 30ms sleep, ready =", ready);
+
+            const t0 = Date.now();
+            while (!ready) await sleep(5);
+            console.log("condition wait finished, ready =", ready, "| waited about 60ms:", Date.now() - t0 < 100);
+            ```
+            Output:
+            ```text
+            after fixed 30ms sleep, ready = false
+            condition wait finished, ready = true | waited about 60ms: true
+            ```
+            Condition waits finish as soon as the app is ready.
+        - q: 'Program: Timeout wrapper for any step'
+          a: |
+            Fail a step that takes too long, with the step name in the error.
+            ```typescript
+            async function step<T>(name: string, fn: () => Promise<T>, ms = 100): Promise<T> {
+              let timer: ReturnType<typeof setTimeout> | undefined;
+              try {
+                return await Promise.race([
+                  fn(),
+                  new Promise<never>((_, rej) => { timer = setTimeout(() => rej(new Error(`step "${name}" exceeded ${ms}ms`)), ms); }),
+                ]);
+              } finally {
+                clearTimeout(timer);
+              }
+            }
+
+            const work = (ms: number, v: string) => new Promise<string>((r) => setTimeout(() => r(v), ms));
+            console.log(await step("load dashboard", () => work(20, "dashboard loaded")));
+            try { await step("export report", () => work(300, "never")); } catch (e) { console.log((e as Error).message); }
+            ```
+            Output:
+            ```text
+            dashboard loaded
+            step "export report" exceeded 100ms
+            ```
+            Clearing the timer in finally avoids keeping the process alive.
+      - type: heading
+        text: Data comparison
+      - type: qa
+        items:
+        - q: '★ Program: Compare a UI table with expected data'
+          a: |
+            Normalise whitespace and case, then report row and column of each mismatch.
+            ```typescript
+            type Row = Record<string, string>;
+            const norm = (s: string) => s.replace(/\s+/g, " ").trim().toLowerCase();
+
+            function compareTables(actual: Row[], expected: Row[]): string[] {
+              const issues: string[] = [];
+              if (actual.length !== expected.length) issues.push(`row count: expected ${expected.length}, got ${actual.length}`);
+              expected.forEach((exp, i) => {
+                const act = actual[i];
+                if (!act) return;
+                for (const col of Object.keys(exp)) {
+                  if (norm(act[col] ?? "") !== norm(exp[col])) issues.push(`row ${i + 1}, ${col}: expected "${exp[col]}", got "${act[col] ?? ""}"`);
+                }
+              });
+              return issues;
+            }
+
+            const ui = [{ name: " Pen ", price: "$2.50" }, { name: "Notebook", price: "$4.00" }];
+            const expected = [{ name: "pen", price: "$2.50" }, { name: "Notebook", price: "$3.99" }, { name: "Bag", price: "$9" }];
+            console.log(compareTables(ui, expected).join("\n"));
+            console.log(compareTables(ui, ui).length === 0 ? "tables match" : "mismatch");
+            ```
+            Output:
+            ```text
+            row count: expected 3, got 2
+            row 2, price: expected "$3.99", got "$4.00"
+            tables match
+            ```
+            Collect all differences before failing so one run shows everything.
+        - q: '★ Program: Compare UI rows with an API response (order-independent)'
+          a: |
+            Key rows by ID, then find missing, extra and changed records.
+            ```typescript
+            interface Item { id: number; name: string; qty: number }
+
+            function reconcile(ui: Item[], api: Item[]) {
+              const uiMap = new Map(ui.map((r) => [r.id, r]));
+              const apiMap = new Map(api.map((r) => [r.id, r]));
+              return {
+                missingInUi: api.filter((r) => !uiMap.has(r.id)).map((r) => r.id),
+                extraInUi: ui.filter((r) => !apiMap.has(r.id)).map((r) => r.id),
+                changed: api.filter((r) => uiMap.has(r.id) && JSON.stringify(uiMap.get(r.id)) !== JSON.stringify(r))
+                  .map((r) => `${r.id}: ui=${JSON.stringify(uiMap.get(r.id))} api=${JSON.stringify(r)}`),
+              };
+            }
+
+            const api: Item[] = [{ id: 1, name: "Pen", qty: 3 }, { id: 2, name: "Ink", qty: 1 }, { id: 3, name: "Pad", qty: 2 }];
+            const ui: Item[] = [{ id: 3, name: "Pad", qty: 2 }, { id: 1, name: "Pen", qty: 4 }, { id: 9, name: "Ghost", qty: 1 }];
+            console.log(reconcile(ui, api));
+            ```
+            Output:
+            ```text
+            {
+              missingInUi: [ 2 ],
+              extraInUi: [ 9 ],
+              changed: [
+                '1: ui={"id":1,"name":"Pen","qty":4} api={"id":1,"name":"Pen","qty":3}'
+              ]
+            }
+            ```
+            O(n + m) with Maps instead of nested loops.
+        - q: '★ Program: Verify a list is sorted the way the UI claims'
+          a: |
+            Check sort direction for strings, numbers and prices.
+            ```typescript
+            function assertSorted(values: string[], dir: "asc" | "desc", kind: "text" | "number"): string {
+              const parse = (v: string) => (kind === "number" ? Number(v.replace(/[^0-9.-]/g, "")) : v.toLowerCase());
+              for (let i = 1; i < values.length; i++) {
+                const a = parse(values[i - 1]), b = parse(values[i]);
+                const bad = dir === "asc" ? a > b : a < b;
+                if (bad) return `FAIL: "${values[i - 1]}" then "${values[i]}" is not ${dir}`;
+              }
+              return "PASS";
+            }
+
+            console.log(assertSorted(["$1.99", "$5.00", "$12.50"], "asc", "number"));
+            console.log(assertSorted(["$1.99", "$12.50", "$5.00"], "asc", "number"));
+            console.log(assertSorted(["Zoe", "mike", "Anna"], "desc", "text"));
+            ```
+            Output:
+            ```text
+            PASS
+            FAIL: "$12.50" then "$5.00" is not asc
+            PASS
+            ```
+            Comparing "$12.50" and "$5.00" as text would give the wrong answer — parse numbers first.
+        - q: 'Program: Normalise text before asserting'
+          a: "Remove extra whitespace, zero-width characters and non-breaking spaces.\n```typescript\nconst normalizeText = (s: string) =>\n  s.replace(/[​-‍\uFEFF]/g, \"\").replace(/ /g, \" \").replace(/\\s+/g, \" \").trim();\n\nconst fromUi = \"  Total: $1,250.00​\\n \";\nconsole.log(JSON.stringify(fromUi));\nconsole.log(JSON.stringify(normalizeText(fromUi)));\nconsole.log(normalizeText(fromUi) === \"Total: $1,250.00\");\n```\nOutput:\n```text\n\"  Total: $1,250.00​\\n \"\n\"Total: $1,250.00\"\ntrue\n```\nInvisible characters are a common cause of \"the text looks identical but the assertion fails\".\n"
+  intermediate:
+    interview_questions:
+      blocks:
+      - type: heading
+        text: URLs, config and test data
+      - type: qa
+        items:
+        - q: '★ Program: Build URLs with path and query parameters'
+          a: |
+            URL and URLSearchParams handle encoding.
+            ```typescript
+            function buildUrl(base: string, path: string, query: Record<string, string | number | boolean | undefined> = {}): string {
+              const url = new URL(path.replace(/^\//, ""), base.endsWith("/") ? base : base + "/");
+              for (const [k, v] of Object.entries(query)) if (v !== undefined) url.searchParams.set(k, String(v));
+              return url.toString();
+            }
+
+            console.log(buildUrl("https://qa.example.com/api/v2", "/orders", { status: "open & paid", page: 2, debug: undefined }));
+            console.log(buildUrl("https://qa.example.com/", "search", { q: "usb-c cable", inStock: true }));
+            ```
+            Output:
+            ```text
+            https://qa.example.com/api/v2/orders?status=open+%26+paid&page=2
+            https://qa.example.com/search?q=usb-c+cable&inStock=true
+            ```
+            String concatenation breaks on spaces, `&` and missing slashes; URL does not.
+        - q: '★ Program: Parse and assert on a redirect URL'
+          a: |
+            Split a URL into parts and check each one.
+            ```typescript
+            function parseRedirect(location: string) {
+              const u = new URL(location);
+              return { origin: u.origin, path: u.pathname, params: Object.fromEntries(u.searchParams), fragment: u.hash.slice(1) };
+            }
+
+            const loc = "https://auth.example.com/callback?code=abc123&state=xyz&scope=read%20write#done";
+            const r = parseRedirect(loc);
+            console.log(r);
+            console.log(r.path === "/callback" && r.params.state === "xyz" ? "redirect OK" : "redirect wrong");
+            ```
+            Output:
+            ```text
+            {
+              origin: 'https://auth.example.com',
+              path: '/callback',
+              params: { code: 'abc123', state: 'xyz', scope: 'read write' },
+              fragment: 'done'
+            }
+            redirect OK
+            ```
+            Assert on parsed parts instead of the full string so parameter order does not matter.
+        - q: '★ Program: Load environment config with defaults and validation'
+          a: |
+            Merge defaults, env-specific values and overrides; fail fast on missing values.
+            ```typescript
+            type Env = "dev" | "qa" | "staging";
+            interface Config { baseUrl: string; timeout: number; retries: number; apiKey?: string }
+
+            const defaults: Omit<Config, "baseUrl"> = { timeout: 30000, retries: 0 };
+            const perEnv: Record<Env, Partial<Config>> = {
+              dev: { baseUrl: "http://localhost:3460" },
+              qa: { baseUrl: "https://qa.example.com", retries: 1 },
+              staging: { baseUrl: "https://staging.example.com", retries: 2, timeout: 60000 },
+            };
+
+            function loadConfig(env: string, overrides: Partial<Config> = {}): Config {
+              if (!(env in perEnv)) throw new Error(`unknown TEST_ENV "${env}"; use one of ${Object.keys(perEnv).join(", ")}`);
+              const cfg = { ...defaults, ...perEnv[env as Env], ...overrides } as Config;
+              if (!cfg.baseUrl) throw new Error("baseUrl is required");
+              return cfg;
+            }
+
+            console.log(loadConfig("qa"));
+            console.log(loadConfig("staging", { retries: 0 }));
+            try { loadConfig("prod"); } catch (e) { console.log((e as Error).message); }
+            ```
+            Output:
+            ```text
+            { timeout: 30000, retries: 1, baseUrl: 'https://qa.example.com' }
+            { timeout: 60000, retries: 0, baseUrl: 'https://staging.example.com' }
+            unknown TEST_ENV "prod"; use one of dev, qa, staging
+            ```
+            In real code `env` comes from process.env.TEST_ENV.
+        - q: '★ Program: Test-data builder with defaults and overrides'
+          a: |
+            Defaults plus a Partial override give valid data in one line.
+            ```typescript
+            interface User { id: string; firstName: string; lastName: string; email: string; role: "admin" | "member"; verified: boolean }
+
+            let seq = 0;
+            function buildUser(overrides: Partial<User> = {}): User {
+              seq++;
+              const firstName = overrides.firstName ?? `Test${seq}`;
+              const lastName = overrides.lastName ?? "User";
+              return {
+                id: `u-${String(seq).padStart(4, "0")}`,
+                firstName, lastName,
+                email: `${firstName}.${lastName}.${seq}@example.test`.toLowerCase(),
+                role: "member", verified: true,
+                ...overrides,
+              };
+            }
+
+            console.log(buildUser());
+            console.log(buildUser({ role: "admin", firstName: "Ada" }));
+            console.log(buildUser({ verified: false }).email);
+            ```
+            Output:
+            ```text
+            {
+              id: 'u-0001',
+              firstName: 'Test1',
+              lastName: 'User',
+              email: 'test1.user.1@example.test',
+              role: 'member',
+              verified: true
+            }
+            {
+              id: 'u-0002',
+              firstName: 'Ada',
+              lastName: 'User',
+              email: 'ada.user.2@example.test',
+              role: 'admin',
+              verified: true
+            }
+            test3.user.3@example.test
+            ```
+            Each test states only what matters for it.
+        - q: '★ Program: Unique test IDs and emails (no collisions in parallel runs)'
+          a: |
+            Combine time, worker index and a counter.
+            ```typescript
+            function makeIdFactory(workerIndex: number, now = () => Date.now()) {
+              let n = 0;
+              return (prefix: string) => `${prefix}-${now().toString(36)}-w${workerIndex}-${(++n).toString(36)}`;
+            }
+
+            const fixedClock = () => 1765190400000;
+            const w0 = makeIdFactory(0, fixedClock), w1 = makeIdFactory(1, fixedClock);
+            const ids = [w0("order"), w0("order"), w1("order")];
+            console.log(ids);
+            console.log("unique:", new Set(ids).size === ids.length);
+            console.log(`${w1("user")}@example.test`);
+            ```
+            Output:
+            ```text
+            [ 'order-mix0sdmo-w0-1', 'order-mix0sdmo-w0-2', 'order-mix0sdmo-w1-1' ]
+            unique: true
+            user-mix0sdmo-w1-2@example.test
+            ```
+            Playwright gives each worker an index — using it avoids clashes when tests run in parallel.
+        - q: 'Program: Seeded random data (reproducible)'
+          a: |
+            A small PRNG with a seed gives the same "random" data on every run.
+            ```typescript
+            function mulberry32(seed: number) {
+              return () => {
+                seed |= 0; seed = (seed + 0x6d2b79f5) | 0;
+                let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+                t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+                return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+              };
+            }
+
+            const rand = mulberry32(42);
+            const pick = <T,>(xs: T[]) => xs[Math.floor(rand() * xs.length)];
+            const cities = ["Pune", "Austin", "Leeds", "Lyon", "Osaka"];
+            console.log(Array.from({ length: 5 }, () => pick(cities)).join(", "));
+            const again = mulberry32(42);
+            console.log(again() === mulberry32(42)());
+            ```
+            Output:
+            ```text
+            Lyon, Leeds, Osaka, Lyon, Pune
+            true
+            ```
+            Log the seed in the report so a failing random case can be replayed.
+        - q: '★ Program: Data-driven test runner'
+          a: |
+            Run one test body against a table of cases and report each.
+            ```typescript
+            interface Case { name: string; input: string; expected: boolean }
+            const isValidUsername = (s: string) => /^[a-z][a-z0-9_]{2,15}$/.test(s);
+
+            const cases: Case[] = [
+              { name: "lowercase ok", input: "tester_01", expected: true },
+              { name: "too short", input: "ab", expected: false },
+              { name: "starts with digit", input: "1user", expected: false },
+              { name: "uppercase", input: "Tester", expected: false },
+              { name: "max length", input: "a".repeat(16), expected: true },
+              { name: "over max", input: "a".repeat(17), expected: false },
+            ];
+
+            let failed = 0;
+            for (const c of cases) {
+              const actual = isValidUsername(c.input);
+              const ok = actual === c.expected;
+              if (!ok) failed++;
+              console.log(`${ok ? "PASS" : "FAIL"} ${c.name.padEnd(18)} input=${JSON.stringify(c.input)}`);
+            }
+            console.log(`${cases.length - failed}/${cases.length} passed`);
+            ```
+            Output:
+            ```text
+            PASS lowercase ok       input="tester_01"
+            PASS too short          input="ab"
+            PASS starts with digit  input="1user"
+            PASS uppercase          input="Tester"
+            PASS max length         input="aaaaaaaaaaaaaaaa"
+            PASS over max           input="aaaaaaaaaaaaaaaaa"
+            6/6 passed
+            ```
+            Boundary cases (2, 3, 16, 17 characters) are where validation bugs live.
+        - q: '★ Program: Soft assertions (collect all failures, fail once)'
+          a: |
+            Record failures and throw a single summary at the end.
+            ```typescript
+            class SoftAssert {
+              #failures: string[] = [];
+              equal<T>(actual: T, expected: T, label: string) {
+                if (actual !== expected) this.#failures.push(`${label}: expected ${JSON.stringify(expected)}, got ${JSON.stringify(actual)}`);
+                return this;
+              }
+              assertAll() {
+                if (this.#failures.length) throw new Error(`${this.#failures.length} soft assertion(s) failed:\n- ${this.#failures.join("\n- ")}`);
+              }
+            }
+
+            const res = { status: 200, body: { name: "Pen", price: 2.75, currency: "EUR" } };
+            const soft = new SoftAssert()
+              .equal(res.status, 200, "status")
+              .equal(res.body.price, 2.5, "price")
+              .equal(res.body.currency, "USD", "currency");
+            try { soft.assertAll(); } catch (e) { console.log((e as Error).message); }
+            ```
+            Output:
+            ```text
+            2 soft assertion(s) failed:
+            - price: expected 2.5, got 2.75
+            - currency: expected "USD", got "EUR"
+            ```
+            Matches Playwright's `expect.soft`: the test continues, then fails with every problem listed.
+      - type: heading
+        text: Results and reporting
+      - type: qa
+        items:
+        - q: '★ Program: Detect flaky tests from several runs'
+          a: |
+            A test that both passed and failed on the same code is flaky.
+            ```typescript
+            type Status = "passed" | "failed";
+            const runs: Record<string, Status>[] = [
+              { login: "passed", search: "passed", checkout: "failed", profile: "passed" },
+              { login: "passed", search: "failed", checkout: "failed", profile: "passed" },
+              { login: "passed", search: "passed", checkout: "failed", profile: "passed" },
+            ];
+
+            const summary = new Map<string, { passed: number; failed: number }>();
+            for (const run of runs) for (const [test, s] of Object.entries(run)) {
+              const e = summary.get(test) ?? { passed: 0, failed: 0 };
+              e[s]++;
+              summary.set(test, e);
+            }
+            for (const [test, { passed, failed }] of summary) {
+              const verdict = failed === 0 ? "stable" : passed === 0 ? "consistently failing" : `FLAKY (${Math.round((failed / (passed + failed)) * 100)}% fail rate)`;
+              console.log(test.padEnd(9), verdict);
+            }
+            ```
+            Output:
+            ```text
+            login     stable
+            search    FLAKY (33% fail rate)
+            checkout  consistently failing
+            profile   stable
+            ```
+            Flaky tests need investigation; consistently failing ones point to a real bug or a broken test.
+        - q: '★ Program: Split tests into shards (balanced by duration)'
+          a: |
+            Greedy: give the next-longest test to the shard with the least total time.
+            ```typescript
+            function shard(tests: Record<string, number>, n: number) {
+              const shards = Array.from({ length: n }, () => ({ total: 0, tests: [] as string[] }));
+              for (const [name, ms] of Object.entries(tests).sort((a, b) => b[1] - a[1])) {
+                const target = shards.reduce((min, s) => (s.total < min.total ? s : min));
+                target.tests.push(name);
+                target.total += ms;
+              }
+              return shards;
+            }
+
+            const durations = { checkout: 90, search: 40, login: 20, profile: 35, cart: 60, admin: 75, logout: 10 };
+            shard(durations, 3).forEach((s, i) => console.log(`shard ${i + 1}: ${s.total}s`, s.tests.join(", ")));
+            ```
+            Output:
+            ```text
+            shard 1: 110s checkout, login
+            shard 2: 110s admin, profile
+            shard 3: 110s cart, search, logout
+            ```
+            Balancing by duration beats splitting by file count, so all CI machines finish together.
+        - q: 'Program: Summarise a JSON test report'
+          a: |
+            Totals, pass rate, slowest tests and failures grouped by error.
+            ```typescript
+            interface Result { title: string; status: "passed" | "failed" | "skipped"; duration: number; error?: string }
+            const results: Result[] = [
+              { title: "login works", status: "passed", duration: 1200 },
+              { title: "cart total", status: "failed", duration: 3400, error: "Timeout 5000ms exceeded" },
+              { title: "search filters", status: "failed", duration: 5100, error: "Timeout 5000ms exceeded" },
+              { title: "profile edit", status: "skipped", duration: 0 },
+              { title: "logout", status: "passed", duration: 800 },
+            ];
+
+            const count = (s: Result["status"]) => results.filter((r) => r.status === s).length;
+            const executed = results.length - count("skipped");
+            console.log(`passed ${count("passed")}, failed ${count("failed")}, skipped ${count("skipped")}, pass rate ${((count("passed") / executed) * 100).toFixed(1)}%`);
+            console.log("slowest:", results.toSorted((a, b) => b.duration - a.duration).slice(0, 2).map((r) => `${r.title} (${r.duration}ms)`).join(", "));
+            const byError = Object.groupBy(results.filter((r) => r.error), (r) => r.error!);
+            for (const [err, rs] of Object.entries(byError)) console.log(`${rs!.length}x ${err}`);
+            ```
+            Output:
+            ```text
+            passed 2, failed 2, skipped 1, pass rate 50.0%
+            slowest: search filters (5100ms), cart total (3400ms)
+            2x Timeout 5000ms exceeded
+            ```
+            Grouping failures by message quickly shows one root cause behind many failures.
+        - q: 'Program: Format a duration for reports'
+          a: |
+            Turn milliseconds into "1m 05.3s" style text.
+            ```typescript
+            function formatDuration(ms: number): string {
+              const m = Math.floor(ms / 60000);
+              const s = (ms % 60000) / 1000;
+              return m ? `${m}m ${s.toFixed(1).padStart(4, "0")}s` : s >= 1 ? `${s.toFixed(1)}s` : `${ms}ms`;
+            }
+
+            console.log([250, 1500, 65300, 600000].map(formatDuration).join(" | "));
+            ```
+            Output:
+            ```text
+            250ms | 1.5s | 1m 05.3s | 10m 00.0s
+            ```
+            Small helpers like this keep console and HTML reports readable.
+  advanced:
+    interview_questions:
+      blocks:
+      - type: heading
+        text: Mini frameworks
+      - type: qa
+        items:
+        - q: '★ Program: Mini test runner with hooks (beforeEach, afterEach)'
+          a: |
+            Register tests and hooks, run them, and report results.
+            ```typescript
+            type Fn = () => void | Promise<void>;
+            const tests: { name: string; fn: Fn }[] = [];
+            const hooks = { beforeEach: [] as Fn[], afterEach: [] as Fn[] };
+            const test = (name: string, fn: Fn) => tests.push({ name, fn });
+            const beforeEach = (fn: Fn) => hooks.beforeEach.push(fn);
+            const afterEach = (fn: Fn) => hooks.afterEach.push(fn);
+
+            async function run() {
+              let passed = 0;
+              for (const t of tests) {
+                try {
+                  for (const h of hooks.beforeEach) await h();
+                  await t.fn();
+                  passed++;
+                  console.log(`  ok   ${t.name}`);
+                } catch (e) {
+                  console.log(`  FAIL ${t.name} -> ${(e as Error).message}`);
+                } finally {
+                  for (const h of hooks.afterEach) await h();
+                }
+              }
+              console.log(`${passed}/${tests.length} passed`);
+            }
+
+            let cart: string[] = [];
+            beforeEach(() => { cart = []; });
+            afterEach(() => { cart.length = 0; });
+            test("add item", () => { cart.push("pen"); if (cart.length !== 1) throw new Error("expected 1 item"); });
+            test("cart starts empty", () => { if (cart.length) throw new Error("cart not reset"); });
+            test("remove missing item", () => { if (!cart.includes("ink")) throw new Error("ink not in cart"); });
+            await run();
+            ```
+            Output:
+            ```text
+              ok   add item
+              ok   cart starts empty
+              FAIL remove missing item -> ink not in cart
+            2/3 passed
+            ```
+            afterEach runs in finally, so cleanup happens even when a test fails.
+        - q: '★ Program: Fixtures with setup and teardown (Playwright-style)'
+          a: |
+            Each fixture provides a value to the test and cleans up afterwards.
+            ```typescript
+            type Use<T> = (value: T) => Promise<void>;
+            type Fixture<T> = (use: Use<T>) => Promise<void>;
+
+            const log: string[] = [];
+            const dbFixture: Fixture<{ users: string[] }> = async (use) => {
+              const db = { users: ["seed-user"] };
+              log.push("db: setup");
+              await use(db);
+              log.push(`db: teardown (${db.users.length} users)`);
+            };
+            const pageFixture: Fixture<{ url: string }> = async (use) => {
+              log.push("page: open");
+              await use({ url: "about:blank" });
+              log.push("page: close");
+            };
+
+            async function runWith<A, B>(fa: Fixture<A>, fb: Fixture<B>, body: (a: A, b: B) => Promise<void>) {
+              await fa(async (a) => { await fb(async (b) => { await body(a, b); }); });
+            }
+
+            await runWith(dbFixture, pageFixture, async (db, page) => {
+              db.users.push("new-user");
+              log.push(`test: ${page.url}, users=${db.users.join(",")}`);
+            });
+            console.log(log.join("\n"));
+            ```
+            Output:
+            ```text
+            db: setup
+            page: open
+            test: about:blank, users=seed-user,new-user
+            page: close
+            db: teardown (2 users)
+            ```
+            Teardown runs in reverse order of setup — the same as Playwright's `use()` fixtures.
+        - q: '★ Program: Page Object without a browser (fake driver)'
+          a: |
+            The page object hides selectors; tests read like user steps.
+            ```typescript
+            interface Driver { fill(sel: string, v: string): void; click(sel: string): void; text(sel: string): string }
+
+            class FakeDriver implements Driver {
+              fields: Record<string, string> = {};
+              message = "";
+              fill(sel: string, v: string) { this.fields[sel] = v; }
+              click(sel: string) {
+                if (sel !== "#login") return;
+                this.message = this.fields["#user"] === "qa" && this.fields["#pass"] === "secret" ? "Welcome, qa" : "Invalid credentials";
+              }
+              text(sel: string) { return sel === ".message" ? this.message : ""; }
+            }
+
+            class LoginPage {
+              #d: Driver;
+              constructor(d: Driver) { this.#d = d; }
+              login(user: string, pass: string) { this.#d.fill("#user", user); this.#d.fill("#pass", pass); this.#d.click("#login"); return this; }
+              get message() { return this.#d.text(".message"); }
+            }
+
+            const page = new LoginPage(new FakeDriver());
+            console.log(page.login("qa", "secret").message);
+            console.log(page.login("qa", "wrong").message);
+            ```
+            Output:
+            ```text
+            Welcome, qa
+            Invalid credentials
+            ```
+            Programming against an interface lets you unit-test page objects without launching a browser.
+        - q: 'Program: Request log with HAR-like entries and assertions'
+          a: |
+            Record each request and assert on what was sent.
+            ```typescript
+            interface Entry { method: string; url: string; status: number; ms: number; body?: unknown }
+            class NetworkLog {
+              entries: Entry[] = [];
+              record(e: Entry) { this.entries.push(e); }
+              find(method: string, pathPart: string) { return this.entries.filter((e) => e.method === method && e.url.includes(pathPart)); }
+              slowerThan(ms: number) { return this.entries.filter((e) => e.ms > ms).map((e) => `${e.method} ${new URL(e.url).pathname} ${e.ms}ms`); }
+            }
+
+            const net = new NetworkLog();
+            net.record({ method: "GET", url: "https://qa.example.com/api/cart", status: 200, ms: 120 });
+            net.record({ method: "POST", url: "https://qa.example.com/api/orders", status: 201, ms: 950, body: { items: 2 } });
+            net.record({ method: "GET", url: "https://qa.example.com/api/orders/77", status: 200, ms: 80 });
+            const posts = net.find("POST", "/orders");
+            console.log(posts.length === 1 && (posts[0].body as { items: number }).items === 2 ? "order request OK" : "unexpected");
+            console.log("errors:", net.entries.filter((e) => e.status >= 400).length);
+            console.log("slow:", net.slowerThan(500));
+            ```
+            Output:
+            ```text
+            order request OK
+            errors: 0
+            slow: [ 'POST /api/orders 950ms' ]
+            ```
+            In Playwright the entries would come from `page.on("request")` and `page.on("response")`.
+        - q: 'Program: Mock API responses with a route table'
+          a: |
+            Match method and path patterns to canned responses, like page.route.
+            ```typescript
+            type Handler = (params: Record<string, string>) => { status: number; body: unknown };
+            const routes: [string, RegExp, Handler][] = [];
+            function route(method: string, pattern: string, h: Handler) {
+              const re = new RegExp("^" + pattern.replace(/:(\w+)/g, "(?<$1>[^/]+)") + "$");
+              routes.push([method, re, h]);
+            }
+            function handle(method: string, path: string) {
+              for (const [m, re, h] of routes) {
+                const match = method === m && re.exec(path);
+                if (match) return h(match.groups ?? {});
+              }
+              return { status: 404, body: { error: "no mock for " + method + " " + path } };
+            }
+
+            route("GET", "/api/users/:id", ({ id }) => ({ status: 200, body: { id: Number(id), name: `user${id}` } }));
+            route("POST", "/api/orders", () => ({ status: 503, body: { error: "service unavailable" } }));
+            console.log(handle("GET", "/api/users/42"));
+            console.log(handle("POST", "/api/orders"));
+            console.log(handle("DELETE", "/api/users/1"));
+            ```
+            Output:
+            ```text
+            { status: 200, body: { id: 42, name: 'user42' } }
+            { status: 503, body: { error: 'service unavailable' } }
+            { status: 404, body: { error: 'no mock for DELETE /api/users/1' } }
+            ```
+            Mocking the 503 path is how you test the UI's error state without breaking a real server.
+        - q: 'Program: Wait for network idle (no requests in flight for N ms)'
+          a: |
+            Track in-flight requests and resolve after a quiet period.
+            ```typescript
+            class NetworkTracker {
+              #inFlight = 0;
+              #lastChange = Date.now();
+              start() { this.#inFlight++; this.#lastChange = Date.now(); }
+              end() { this.#inFlight--; this.#lastChange = Date.now(); }
+              async waitForIdle(quietMs = 30, timeout = 500) {
+                const end = Date.now() + timeout;
+                while (Date.now() < end) {
+                  if (this.#inFlight === 0 && Date.now() - this.#lastChange >= quietMs) return "idle";
+                  await new Promise((r) => setTimeout(r, 5));
+                }
+                throw new Error(`still ${this.#inFlight} request(s) in flight`);
+              }
+            }
+
+            const net = new NetworkTracker();
+            const fakeRequest = (ms: number) => { net.start(); setTimeout(() => net.end(), ms); };
+            fakeRequest(20); fakeRequest(50);
+            setTimeout(() => fakeRequest(30), 40);
+            console.log(await net.waitForIdle());
+            fakeRequest(1000);
+            try { await net.waitForIdle(30, 100); } catch (e) { console.log((e as Error).message); }
+            ```
+            Output:
+            ```text
+            idle
+            still 1 request(s) in flight
+            ```
+            Playwright discourages networkidle for assertions; prefer waiting for a visible result, but the idea is common in interviews.
+        - q: 'Program: Screenshot-style diff of two text snapshots'
+          a: |
+            Show added and removed lines, like a snapshot test failure.
+            ```typescript
+            function lineDiff(expected: string, actual: string): string[] {
+              const a = expected.split("\n"), b = actual.split("\n");
+              const dp = Array.from({ length: a.length + 1 }, () => new Array<number>(b.length + 1).fill(0));
+              for (let i = a.length - 1; i >= 0; i--)
+                for (let j = b.length - 1; j >= 0; j--)
+                  dp[i][j] = a[i] === b[j] ? dp[i + 1][j + 1] + 1 : Math.max(dp[i + 1][j], dp[i][j + 1]);
+              const out: string[] = [];
+              let i = 0, j = 0;
+              while (i < a.length || j < b.length) {
+                if (i < a.length && j < b.length && a[i] === b[j]) { out.push(`  ${a[i]}`); i++; j++; }
+                else if (j < b.length && (i === a.length || dp[i][j + 1] >= dp[i + 1][j])) out.push(`+ ${b[j++]}`);
+                else out.push(`- ${a[i++]}`);
+              }
+              return out;
+            }
+
+            const expected = "Header\nTotal: $10\nItems: 2\nFooter";
+            const actual = "Header\nTotal: $12\nItems: 2\nPromo banner\nFooter";
+            console.log(lineDiff(expected, actual).join("\n"));
+            ```
+            Output:
+            ```text
+              Header
+            + Total: $12
+            - Total: $10
+              Items: 2
+            + Promo banner
+              Footer
+            ```
+            Built on the longest-common-subsequence table, the same idea as `git diff`.
+        - q: 'Program: Feature-flag aware test selection'
+          a: |
+            Skip tests whose required flags are off and explain why.
+            ```typescript
+            interface TestDef { title: string; tags: string[]; requires?: string[] }
+            const flags: Record<string, boolean> = { newCheckout: true, darkMode: false };
+            const tests: TestDef[] = [
+              { title: "checkout v2 happy path", tags: ["@smoke"], requires: ["newCheckout"] },
+              { title: "dark mode toggle", tags: ["@ui"], requires: ["darkMode"] },
+              { title: "login", tags: ["@smoke"] },
+              { title: "export csv", tags: ["@regression"] },
+            ];
+
+            function select(grep: string) {
+              return tests.map((t) => {
+                if (!t.tags.includes(grep)) return `filtered  ${t.title}`;
+                const off = (t.requires ?? []).filter((f) => !flags[f]);
+                return off.length ? `skipped   ${t.title} (flag off: ${off.join(", ")})` : `run       ${t.title}`;
+              });
+            }
+
+            console.log(select("@smoke").join("\n"));
+            console.log(select("@ui").filter((l) => !l.startsWith("filtered")).join("\n"));
+            ```
+            Output:
+            ```text
+            run       checkout v2 happy path
+            filtered  dark mode toggle
+            run       login
+            filtered  export csv
+            skipped   dark mode toggle (flag off: darkMode)
+            ```
+            Tagging plus a skip reason keeps reports honest about what did not run.

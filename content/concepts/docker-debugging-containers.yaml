@@ -1,0 +1,214 @@
+slug: docker-debugging-containers
+title: 'Docker: Debugging a Failing Container'
+summary: 'A repeatable checklist for containers that exit, never become healthy, cannot be reached or run stale code: ps -a,
+  logs, inspect exit codes and OOMKilled, overriding the entrypoint with a shell, port conflicts and network mistakes — each
+  with a real reproduction.'
+baseDifficulty: intermediate
+estMinutes: 35
+technologies:
+- docker
+techVersionNote: Docker Engine 29.10.1, Compose v5.8.1 on Windows (Git Bash); node:24-alpine, python:3.13-slim, postgres:18.
+  All commands run on 2026-12-07.
+provenance:
+  authorKind: ai
+  model: claude-opus-5-5
+  promptVersion: deep-devops-1
+prerequisites:
+- slug: docker-for-testers
+  strength: recommended
+- slug: docker-exec-and-logs
+  strength: recommended
+objectives:
+  beginner:
+  - Find why a container exited.
+  - Open a shell in an image that crashes on start.
+  intermediate:
+  - Diagnose health, networking and stale-image problems.
+  - Read exit codes.
+references:
+- url: https://docs.docker.com/engine/containers/run/#exit-status
+  title: Exit status
+  publisher: Docker Docs
+  isOfficial: true
+- url: https://docs.docker.com/reference/cli/docker/inspect/
+  title: docker inspect
+  publisher: Docker Docs
+  isOfficial: true
+- url: https://docs.docker.com/config/daemon/logs/
+  title: Daemon logs
+  publisher: Docker Docs
+  isOfficial: true
+levels:
+  beginner:
+    what_is:
+      blocks:
+      - type: paragraph
+        text: 'Debugging a container means answering, in order: is it running, what did it print, how did it exit, what configuration
+          did it really get, and can the caller reach it?'
+    why_exists:
+      blocks:
+      - type: paragraph
+        text: Most "the tests are broken" reports in containerised environments are environment problems. Testers who can
+          diagnose them save hours and file precise bugs.
+      - type: callout
+        tone: tip
+        text: Test environment does not come up in CI; one service keeps restarting; tests get connection refused; a fix seems
+          not to take effect.
+        title: When a tester uses this
+    analogy:
+      blocks:
+      - type: paragraph
+        text: 'A car that will not start: check the dashboard lights (status), listen to the noise (logs), read the fault
+          code (exit code), then open the bonnet (shell).'
+    simple_explanation:
+      blocks:
+      - type: table
+        headers:
+        - Exit code
+        - Usual meaning
+        rows:
+        - - '0'
+          - Finished normally (expected for one-shot test containers)
+        - - '1'
+          - Application error — read the logs
+        - - '125'
+          - Docker could not run the container (bad option)
+        - - 126 / 127
+          - Command not executable / not found
+        - - '137'
+          - SIGKILL — stop timeout or out of memory
+        - - '139'
+          - Segmentation fault
+        - - '143'
+          - SIGTERM — stopped gracefully
+    practical_implementation:
+      blocks:
+      - type: heading
+        text: Reproduction 1 — container exits immediately
+      - type: code
+        language: bash
+        caption: Wrong start file
+        code: |
+          docker run -d --name ref-broken --label lesson=dcref practice-api:1.0 missing.mjs > /dev/null   # CMD overridden with a wrong file
+          sleep 2
+          docker ps -a --filter name=ref-broken --format '{{.Names}} {{.Status}}'
+          docker inspect --format 'exit={{.State.ExitCode}} oom={{.State.OOMKilled}}' ref-broken
+          docker logs ref-broken 2>&1 | grep -m1 Error
+          docker run --rm --entrypoint sh practice-api:1.0 -c 'pwd; ls'   # open the image with a shell instead of node
+          docker rm ref-broken > /dev/null
+      - type: code
+        language: text
+        caption: Output
+        code: |
+          ref-broken Exited (1) 3 seconds ago
+          exit=1 oom=false
+          Error: Cannot find module '/app/missing.mjs'
+          /app
+          practice-api.mjs
+      - type: heading
+        text: Reproduction 2 — slow stop, exit 137
+      - type: paragraph
+        text: '`docker stop ref-api` took 10 seconds and the status was `Exited (137)`: Node as PID 1 ignored SIGTERM. Fix:
+          `--init` / `init: true`.'
+      - type: heading
+        text: Reproduction 3 — stale image
+      - type: paragraph
+        text: 'After fixing `smoke.py`, `docker compose run --rm tests` still printed `FAIL three seed books`. The tests image
+          had been built before the fix; `run` does not rebuild. `run --build` fixed it. When a fix "does not work" in Docker,
+          check the image creation time: `docker image inspect --format ''{{.Created}}'' dcref-tests`.'
+      - type: heading
+        text: Reproduction 4 — path mangling on Windows
+      - type: paragraph
+        text: '`docker run --rm -v ref-reports:/out alpine cat /out/r.txt` failed with `cat: can''t open ''C:/Program Files/Git/out/r.txt''`
+          in Git Bash. `export MSYS_NO_PATHCONV=1` fixed it.'
+      - type: heading
+        text: The checklist
+      - type: steps
+        items:
+        - title: Status
+          text: '`docker ps -a` — running, restarting, exited (code)?'
+        - title: Logs
+          text: '`docker logs --tail 100 name`.'
+        - title: Exit details
+          text: '`docker inspect --format ''{{json .State}}'' name` — ExitCode, OOMKilled, Health log.'
+        - title: Config
+          text: '`docker inspect` — Env, Cmd, Entrypoint, Mounts, Networks, image id.'
+        - title: Shell
+          text: '`docker exec -it name sh` if running; `docker run --rm -it --entrypoint sh image` if it crashes.'
+        - title: Network
+          text: 'From a container on the same network: `curl http://service:port/health`.'
+        - title: Image freshness
+          text: Rebuild with `--build` / `--no-cache` and compare `Created`.
+    common_mistakes:
+      blocks:
+      - type: list
+        items:
+        - Restarting containers again and again instead of reading the logs.
+        - Debugging the host port from inside the container network (or the other way round).
+        - Assuming the image contains your latest code.
+        - 'Ignoring `OOMKilled: true` and raising timeouts instead of memory.'
+    exercises_beginner:
+      blocks:
+      - type: exercise
+        prompt: A Postgres container exits with code 1 and the log says the superuser password is not specified.
+        solution: Set `POSTGRES_PASSWORD` (or `POSTGRES_HOST_AUTH_METHOD` for throw-away use).
+      - type: exercise
+        prompt: '`docker run -p 3480:3480 ...` fails with "port is already allocated".'
+        solution: Find who owns it (`docker ps --filter publish=3480`, or `netstat -ano` on Windows) and stop it, or use another
+          host port.
+    interview_questions:
+      blocks:
+      - type: qa
+        items:
+        - q: Container keeps restarting — your steps?
+          a: '`docker ps -a` and restart count, `docker logs` of the last attempt, `inspect` exit code and OOMKilled, then
+            reproduce with `--entrypoint sh` to test the start command by hand.'
+    topic_assessment:
+      blocks:
+      - type: qa
+        items:
+        - q: What does exit code 137 indicate?
+          a: SIGKILL — after a stop timeout or OOM.
+        - q: How do you get a shell in an image whose start command crashes?
+          a: '`docker run --rm -it --entrypoint sh image`.'
+  intermediate:
+    internals:
+      blocks:
+      - type: paragraph
+        text: 'A container''s state machine: created → running → (paused) → exited; with a restart policy Docker restarts
+          exited containers with growing back-off, which shows as `Restarting (1) …`. The daemon''s own logs (Docker Desktop:
+          Troubleshoot → logs; Linux: `journalctl -u docker`) explain failures before the container starts, such as image
+          pulls, mounts and port bindings. `docker events --since 10m` shows the timeline of create/start/die/oom events.'
+    practical_implementation:
+      blocks:
+      - type: code
+        language: bash
+        caption: Timeline of what happened to the stack
+        code: |
+          docker events --since 10m --until 0s --filter type=container --format '{{.Time}} {{.Actor.Attributes.name}} {{.Action}}'
+    scenarios:
+      blocks:
+      - type: qa
+        items:
+        - q: The API is healthy and published on 3480, the test container still gets connection refused at localhost:3480.
+          a: Inside the test container localhost is itself. Use `http://api:3480` on the shared network.
+        - q: CI says `no space left on device` while building.
+          a: 'Images and build cache filled the disk: `docker system df`, then prune build cache and images that belong to
+            your jobs (filter by label).'
+    common_mistakes:
+      blocks:
+      - type: list
+        items:
+        - Running `docker system prune -a --volumes` on a shared agent to fix one job.
+    exercises_intermediate:
+      blocks:
+      - type: exercise
+        prompt: Find which container was OOM-killed in the last hour.
+        solution: '`docker events --since 1h --filter event=oom` or `docker inspect --format ''{{.Name}} {{.State.OOMKilled}}''
+          $(docker ps -aq)`.'
+    interview_questions:
+      blocks:
+      - type: qa
+        items:
+        - q: How do you prove an environment issue rather than a product bug?
+          a: Evidence from container status, logs, config and image versions, reproduced on a clean stack (`down -v`, rebuild).

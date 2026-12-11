@@ -1,0 +1,678 @@
+slug: maven-lifecycle-profiles-surefire-failsafe
+title: Maven in Depth for Test Suites — Lifecycle, Profiles, Surefire, Failsafe and Multi-Module
+summary: The Maven details a test framework owner needs — every lifecycle phase, all dependency scopes, profiles and their activation, resource filtering, Surefire and Failsafe configuration (includes, forks, reruns, failure handling), dependency conflicts with the Enforcer and versions plugins, multi-module builds, settings.xml with mirrors and servers, and the Maven Wrapper.
+baseDifficulty: intermediate
+estMinutes: 60
+technologies: [maven, java]
+techVersionNote: Written for Apache Maven 3.9.16 (wrapper 3.3.4), Surefire/Failsafe 3.6.1, Compiler 3.16.0, Resources 3.5.0, Enforcer 3.7.0, Versions 2.26.0, JUnit 6.1.3. Examples not yet run.
+provenance:
+  authorKind: ai
+  model: claude-opus-5-5
+  promptVersion: deep-java-stack-1
+prerequisites:
+  - { slug: maven-for-testers, strength: required }
+  - { slug: junit-fundamentals, strength: recommended }
+objectives:
+  beginner:
+    - Name the phases of the default lifecycle and say which plugin goal runs in each phase of a test project.
+    - Choose the right dependency scope (compile, provided, runtime, test, system, import) and use optional dependencies.
+    - Create profiles activated by -P, properties, environment variables, files, the OS or the JDK.
+  intermediate:
+    - Configure Surefire and Failsafe — includes and excludes, forks, system properties and environment variables, reruns of failing tests, failure handling.
+    - Keep dependency versions under control with BOMs, the Enforcer plugin and the versions plugin.
+    - Structure a multi-module test repository, configure settings.xml mirrors and servers, and pin Maven with the wrapper.
+references:
+  - url: https://maven.apache.org/guides/introduction/introduction-to-the-lifecycle.html
+    title: Introduction to the Build Lifecycle
+    publisher: Apache Maven
+    isOfficial: true
+  - url: https://maven.apache.org/guides/introduction/introduction-to-profiles.html
+    title: Introduction to Build Profiles
+    publisher: Apache Maven
+    isOfficial: true
+  - url: https://maven.apache.org/surefire/maven-surefire-plugin/
+    title: Maven Surefire Plugin
+    publisher: Apache Maven
+    isOfficial: true
+  - url: https://maven.apache.org/surefire/maven-failsafe-plugin/
+    title: Maven Failsafe Plugin
+    publisher: Apache Maven
+    isOfficial: true
+  - url: https://maven.apache.org/settings.html
+    title: Settings Reference
+    publisher: Apache Maven
+    isOfficial: true
+  - url: https://maven.apache.org/tools/wrapper/
+    title: Maven Wrapper
+    publisher: Apache Maven
+    isOfficial: true
+
+levels:
+  beginner:
+    what_is:
+      blocks:
+        - type: paragraph
+          text: >-
+            The maven-for-testers lesson showed how to run tests with Maven. This lesson opens the box: what exactly
+            happens between `mvn` and the first test, how a single pom can serve local, QA and CI runs, how unit and
+            integration tests are separated, and how a whole team gets the same versions of Maven and every library.
+        - type: table
+          caption: The default lifecycle, with what a test project binds to it
+          headers: [Phase, Default work in a jar project]
+          rows:
+            - ['`validate`', 'Check the project is correct (Enforcer rules usually run here)']
+            - ['`initialize`', 'Set up properties (e.g. build-helper, JaCoCo agent in `prepare-agent`)']
+            - ['`generate-sources` / `process-sources`', 'Generate code (OpenAPI clients, Cucumber glue generators)']
+            - ['`process-resources`', '`resources:resources` — copy (and filter) `src/main/resources`']
+            - ['`compile`', '`compiler:compile` — compile `src/main/java`']
+            - ['`process-test-resources`', '`resources:testResources` — copy (and filter) `src/test/resources`']
+            - ['`test-compile`', '`compiler:testCompile` — compile `src/test/java`']
+            - ['`test`', '`surefire:test` — unit tests']
+            - ['`package`', '`jar:jar` — build the jar']
+            - ['`pre-integration-test`', 'Start things: Docker containers, the app, a stub server']
+            - ['`integration-test`', '`failsafe:integration-test` — run `*IT` tests; failures do not stop the build yet']
+            - ['`post-integration-test`', 'Stop what was started — runs even when ITs failed']
+            - ['`verify`', '`failsafe:verify` — now fail the build if any IT failed']
+            - ['`install`', 'Copy the artifact to `~/.m2/repository`']
+            - ['`deploy`', 'Upload it to a remote repository']
+        - type: paragraph
+          text: >-
+            Running a phase runs **every earlier phase** too. There are two more lifecycles: `clean` (`pre-clean`,
+            `clean`, `post-clean`) and `site`. `mvn clean verify` runs the clean lifecycle, then the default lifecycle
+            up to `verify`.
+    why_exists:
+      blocks:
+        - type: paragraph
+          text: >-
+            Test framework owners spend surprising amounts of time on the build: "it works on my machine" (different
+            Maven or JDK), "CI ran the wrong environment" (profile not activated), "integration tests left Docker
+            running" (wrong phase), "NoSuchMethodError after upgrading Selenium" (dependency conflict), "the build is
+            green but nothing ran" (includes). Each of these has a precise Maven answer in this lesson.
+    analogy:
+      blocks:
+        - type: paragraph
+          text: >-
+            The lifecycle is an **assembly line** with fixed stations (phases). Plugins are **workers** standing at
+            stations; you choose which worker stands where, but you cannot reorder the stations. Profiles are
+            **shift plans** — the night shift adds a quality inspector (Failsafe) and changes the target factory
+            (base URL). settings.xml is your **personal badge** with keys to the warehouses (repositories), and the
+            wrapper makes sure every factory uses the same model of line.
+    simple_explanation:
+      blocks:
+        - type: heading
+          text: Dependency scopes
+        - type: table
+          caption: Scopes and where the jar is available
+          headers: [Scope, Compile main, Compile/run tests, In the packaged app, Typical example]
+          rows:
+            - ['`compile` (default)', 'yes', 'yes', 'yes', 'Jackson in a shared test-utils library']
+            - ['`provided`', 'yes', 'yes', 'no — the runtime supplies it', 'Servlet API, Lombok']
+            - ['`runtime`', 'no', 'yes', 'yes', 'JDBC drivers, `logback-classic`']
+            - ['`test`', 'no', 'yes', 'no', 'JUnit, TestNG, AssertJ, REST Assured']
+            - ['`system`', 'yes', 'yes', 'no', 'A jar from a fixed path — deprecated, avoid']
+            - ['`import`', '—', '—', '—', 'Only in `<dependencyManagement>` with `<type>pom</type>`: import a BOM']
+        - type: paragraph
+          text: >-
+            `<optional>true</optional>` on a dependency means "I use this, but projects that depend on me do not get
+            it transitively". Test-utility libraries mark heavy, rarely used integrations (for example a database
+            driver) optional so users add them only when needed.
+        - type: heading
+          text: Profiles
+        - type: paragraph
+          text: >-
+            A **profile** is a named block of pom configuration (properties, dependencies, plugins) that is merged in
+            only when the profile is active. Activate it explicitly with `-P qa` (several: `-P qa,headless`; disable one
+            with `-P !headless`) or automatically with `<activation>`.
+        - type: table
+          caption: Activation options
+          headers: [Activation, Active when]
+          rows:
+            - ['`<activeByDefault>true</activeByDefault>`', 'No other profile of this pom is active — and it switches off as soon as any `-P` is given']
+            - ['`<property><name>env</name><value>qa</value></property>`', '`-Denv=qa` is set (`<name>!env</name>`: when not set)']
+            - ['`<property><name>env.CI</name></property>`', 'The environment variable `CI` exists']
+            - ['`<file><exists>local.properties</exists></file>`', 'The file exists (or `<missing>`)']
+            - ['`<os><family>windows</family></os>`', 'Building on Windows']
+            - ['`<jdk>[21,)</jdk>`', 'Building with JDK 21 or newer']
+        - type: code
+          language: text
+          caption: Inspecting what Maven really uses
+          code: |
+            mvn help:active-profiles          # which profiles are active, and why
+            mvn help:effective-pom -P qa      # the merged pom with profile qa
+            mvn help:evaluate -Dexpression=base.url -q -DforceStdout   # the value of one property
+    practical_implementation:
+      blocks:
+        - type: paragraph
+          text: >-
+            The project tests a tiny `PriceService`. Unit tests (`*Test`) run in `test`, integration tests (`*IT`) in
+            `integration-test`/`verify`. Profiles choose the environment, resource filtering writes the chosen values
+            into a properties file, and Surefire reruns flaky failures.
+        - type: code
+          language: xml
+          caption: pom.xml
+          code: |
+            <?xml version="1.0" encoding="UTF-8"?>
+            <project xmlns="http://maven.apache.org/POM/4.0.0"
+                     xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+                     xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
+              <modelVersion>4.0.0</modelVersion>
+              <groupId>com.example</groupId>
+              <artifactId>maven-deep</artifactId>
+              <version>1.0-SNAPSHOT</version>
+
+              <properties>
+                <maven.compiler.release>17</maven.compiler.release>
+                <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
+                <!-- defaults, overridden by profiles or -D -->
+                <env>local</env>
+                <base.url>http://localhost:3470</base.url>
+                <groups/>
+                <rerun.count>0</rerun.count>
+              </properties>
+
+              <dependencyManagement>
+                <dependencies>
+                  <dependency>
+                    <groupId>org.junit</groupId>
+                    <artifactId>junit-bom</artifactId>
+                    <version>6.1.3</version>
+                    <type>pom</type>
+                    <scope>import</scope>
+                  </dependency>
+                </dependencies>
+              </dependencyManagement>
+
+              <dependencies>
+                <dependency>
+                  <groupId>org.junit.jupiter</groupId>
+                  <artifactId>junit-jupiter</artifactId>
+                  <scope>test</scope>
+                </dependency>
+              </dependencies>
+
+              <build>
+                <testResources>
+                  <testResource>
+                    <directory>src/test/resources</directory>
+                    <filtering>true</filtering>   <!-- replaces ${...} in test resources -->
+                  </testResource>
+                </testResources>
+
+                <plugins>
+                  <plugin>
+                    <groupId>org.apache.maven.plugins</groupId>
+                    <artifactId>maven-enforcer-plugin</artifactId>
+                    <version>3.7.0</version>
+                    <executions>
+                      <execution>
+                        <id>enforce</id>
+                        <goals><goal>enforce</goal></goals>
+                        <configuration>
+                          <rules>
+                            <requireMavenVersion><version>[3.9,)</version></requireMavenVersion>
+                            <requireJavaVersion><version>[17,)</version></requireJavaVersion>
+                            <dependencyConvergence/>
+                            <banDuplicatePomDependencyVersions/>
+                          </rules>
+                        </configuration>
+                      </execution>
+                    </executions>
+                  </plugin>
+                  <plugin>
+                    <groupId>org.apache.maven.plugins</groupId>
+                    <artifactId>maven-resources-plugin</artifactId>
+                    <version>3.5.0</version>
+                  </plugin>
+                  <plugin>
+                    <groupId>org.apache.maven.plugins</groupId>
+                    <artifactId>maven-compiler-plugin</artifactId>
+                    <version>3.16.0</version>
+                  </plugin>
+                  <plugin>
+                    <groupId>org.apache.maven.plugins</groupId>
+                    <artifactId>maven-surefire-plugin</artifactId>
+                    <version>3.6.1</version>
+                    <configuration>
+                      <includes>
+                        <include>**/*Test.java</include>
+                      </includes>
+                      <excludes>
+                        <exclude>**/manual/**</exclude>
+                      </excludes>
+                      <groups>${groups}</groups>
+                      <rerunFailingTestsCount>${rerun.count}</rerunFailingTestsCount>
+                      <forkCount>1</forkCount>
+                      <reuseForks>true</reuseForks>
+                      <argLine>-Xmx512m -Dfile.encoding=UTF-8</argLine>
+                      <systemPropertyVariables>
+                        <test.env>${env}</test.env>
+                      </systemPropertyVariables>
+                      <environmentVariables>
+                        <TZ>UTC</TZ>
+                      </environmentVariables>
+                    </configuration>
+                  </plugin>
+                  <plugin>
+                    <groupId>org.apache.maven.plugins</groupId>
+                    <artifactId>maven-failsafe-plugin</artifactId>
+                    <version>3.6.1</version>
+                    <executions>
+                      <execution>
+                        <goals>
+                          <goal>integration-test</goal>
+                          <goal>verify</goal>
+                        </goals>
+                      </execution>
+                    </executions>
+                    <configuration>
+                      <systemPropertyVariables>
+                        <base.url>${base.url}</base.url>
+                      </systemPropertyVariables>
+                    </configuration>
+                  </plugin>
+                </plugins>
+              </build>
+
+              <profiles>
+                <profile>
+                  <id>qa</id>
+                  <properties>
+                    <env>qa</env>
+                    <base.url>https://qa.shop.example.test</base.url>
+                  </properties>
+                </profile>
+                <profile>
+                  <id>ci</id>
+                  <activation>
+                    <property><name>env.CI</name></property>   <!-- most CI systems set CI=true -->
+                  </activation>
+                  <properties>
+                    <rerun.count>1</rerun.count>
+                  </properties>
+                </profile>
+                <profile>
+                  <id>smoke</id>
+                  <properties>
+                    <groups>smoke</groups>
+                  </properties>
+                </profile>
+              </profiles>
+            </project>
+        - type: code
+          language: java
+          caption: src/main/java/com/example/price/PriceService.java
+          code: |
+            package com.example.price;
+
+            import java.math.BigDecimal;
+            import java.math.RoundingMode;
+
+            public class PriceService {
+
+                public BigDecimal withVat(BigDecimal net, int vatPercent) {
+                    if (net.signum() < 0) {
+                        throw new IllegalArgumentException("Net price must not be negative");
+                    }
+                    BigDecimal factor = BigDecimal.ONE.add(BigDecimal.valueOf(vatPercent).movePointLeft(2));
+                    return net.multiply(factor).setScale(2, RoundingMode.HALF_UP);
+                }
+            }
+        - type: code
+          language: properties
+          caption: src/test/resources/test-env.properties
+          code: |
+            # Filled in by Maven resource filtering at process-test-resources
+            env=${env}
+            base.url=${base.url}
+        - type: code
+          language: java
+          caption: src/test/java/com/example/price/PriceServiceTest.java
+          code: |
+            package com.example.price;
+
+            import org.junit.jupiter.api.Tag;
+            import org.junit.jupiter.api.Test;
+
+            import java.io.InputStream;
+            import java.math.BigDecimal;
+            import java.util.Properties;
+
+            import static org.junit.jupiter.api.Assertions.assertEquals;
+            import static org.junit.jupiter.api.Assertions.assertThrows;
+
+            class PriceServiceTest {
+                private final PriceService service = new PriceService();
+
+                @Test
+                @Tag("smoke")
+                void addsVat() {
+                    assertEquals(new BigDecimal("11.90"), service.withVat(new BigDecimal("10.00"), 19));
+                }
+
+                @Test
+                void rejectsNegativeNet() {
+                    assertThrows(IllegalArgumentException.class, () -> service.withVat(new BigDecimal("-1"), 19));
+                }
+
+                @Test
+                void filteredResourceHasTheActiveEnvironment() throws Exception {
+                    Properties p = new Properties();
+                    try (InputStream in = getClass().getResourceAsStream("/test-env.properties")) {
+                        p.load(in);
+                    }
+                    // the profile and the Surefire system property must agree
+                    assertEquals(System.getProperty("test.env"), p.getProperty("env"));
+                }
+            }
+        - type: code
+          language: java
+          caption: src/test/java/com/example/price/PriceApiIT.java
+          code: |
+            package com.example.price;
+
+            import org.junit.jupiter.api.Test;
+
+            import static org.junit.jupiter.api.Assertions.assertTrue;
+
+            /** Runs in Failsafe's integration-test phase because the name ends in IT. */
+            class PriceApiIT {
+
+                @Test
+                void baseUrlIsPassedFromThePom() {
+                    String baseUrl = System.getProperty("base.url");
+                    assertTrue(baseUrl.startsWith("http"), "base.url was " + baseUrl);
+                }
+            }
+        - type: code
+          language: text
+          caption: Commands for this project
+          code: |
+            mvn test                         # unit tests, env=local
+            mvn verify                       # unit tests, then PriceApiIT, then fail if an IT failed
+            mvn verify -P qa                 # same against the qa properties
+            mvn test -P smoke                # only @Tag("smoke")
+            mvn test -Dgroups=smoke          # the same, without a profile
+            mvn test -Denv=staging           # a one-off value (still filtered into test-env.properties)
+            mvn test -Dtest=PriceServiceTest#addsVat     # one method
+            mvn verify -DskipITs             # skip Failsafe only
+            mvn verify -DskipTests           # skip Surefire and Failsafe (tests are compiled)
+            mvn verify -Dmaven.test.skip=true          # do not even compile tests
+            mvn test -Dmaven.test.failure.ignore=true  # report failures but finish green (rarely wise)
+            mvn test -Dsurefire.rerunFailingTestsCount=2   # rerun each failing test up to twice
+            mvn -fae verify                  # fail at end: build all modules, report all failures
+            mvn -o test                      # offline: use only ~/.m2
+            mvn -U verify                    # force a check for newer SNAPSHOTs
+            mvn -T 4 verify                  # build modules on 4 threads
+    common_mistakes:
+      blocks:
+        - type: list
+          items:
+            - '**Relying on `activeByDefault`.** As soon as someone passes any `-P`, the default profile switches off. Put defaults in `<properties>` and let profiles override them.'
+            - '**Filtering everything.** Resource filtering also replaces `${...}` in JSON fixtures and binary files (corrupting images). Filter only the files that need it, using two `<testResource>` entries with `<includes>`/`<excludes>`.'
+            - '**`-DskipTests` in CI.** It hides failures. If a step must be fast, run `-P smoke`, not "no tests".'
+            - '**Naming integration tests `*Test`.** Surefire picks them up in the unit phase, where the application is not running yet. End integration test names with `IT`.'
+            - '**Running `mvn integration-test` instead of `mvn verify`.** The post-integration-test cleanup runs, but the `verify` goal that fails the build does not — the build is green with failing ITs.'
+    exercises_beginner:
+      blocks:
+        - type: exercise
+          prompt: Add a profile `staging` that sets env=staging and base.url=https://staging.shop.example.test and is activated automatically when the system property `env` is staging.
+          solution: |
+            ```xml
+            <profile>
+              <id>staging</id>
+              <activation>
+                <property><name>env</name><value>staging</value></property>
+              </activation>
+              <properties>
+                <base.url>https://staging.shop.example.test</base.url>
+              </properties>
+            </profile>
+            ```
+            `mvn verify -Denv=staging` activates it; `env` itself already comes from the command line.
+        - type: exercise
+          prompt: Which phases run for `mvn verify` in this project, and which plugin goals run in them?
+          solution: 'validate (enforcer:enforce), process-resources, compile, process-test-resources (resources:testResources with filtering), test-compile, test (surefire:test), package (jar:jar), integration-test (failsafe:integration-test), verify (failsafe:verify) — plus the empty phases in between.'
+        - type: exercise
+          prompt: Your tests need the PostgreSQL JDBC driver only at runtime, and a project that depends on your test-utils jar should not receive Selenium unless it asks for it. Which scope/flag for each?
+          solution: The driver with `<scope>runtime</scope>` (or `test` if only tests need it); Selenium with `<optional>true</optional>` in the test-utils pom.
+    topic_assessment:
+      blocks:
+        - type: qa
+          items:
+            - q: Why does Failsafe bind two goals, integration-test and verify?
+              a: So that a failing IT does not stop the build before `post-integration-test` has cleaned up. `verify` fails the build afterwards.
+            - q: What is the difference between -DskipTests and -Dmaven.test.skip=true?
+              a: '`skipTests` compiles the tests but does not run them; `maven.test.skip` does not even compile them (and test-jar builds then miss classes).'
+            - q: How do you see which profiles are active?
+              a: '`mvn help:active-profiles` (add the same `-P`/`-D` options you use for the build).'
+  intermediate:
+    internals:
+      blocks:
+        - type: heading
+          text: Surefire and Failsafe options a framework owner uses
+        - type: table
+          caption: Configuration (both plugins unless noted)
+          headers: [Option, Effect]
+          rows:
+            - ['`includes` / `excludes`', 'Which test classes run. Defaults: Surefire `**/Test*.java`, `**/*Test.java`, `**/*Tests.java`, `**/*TestCase.java`; Failsafe `**/IT*.java`, `**/*IT.java`, `**/*ITCase.java`.']
+            - ['`test` (`-Dtest=`)', 'Classes/methods to run; overrides includes. Patterns: `Price*`, `PriceServiceTest#adds*`, `!Slow*`.']
+            - ['`groups` / `excludedGroups`', 'JUnit tag expressions or TestNG groups.']
+            - ['`forkCount` / `reuseForks`', '`forkCount=2C` = two JVMs per CPU core; with `reuseForks=false` every class gets a fresh JVM (slow, but isolates static state).']
+            - ['`parallel` / `threadCount`', 'Surefire-managed parallelism (TestNG and JUnit 4); for JUnit Jupiter use junit-platform.properties instead.']
+            - ['`argLine`', 'JVM options for the forked test JVM: heap, agents (JaCoCo sets `@{argLine}`), `-Dfile.encoding`.']
+            - ['`systemPropertyVariables` / `environmentVariables`', 'Pass values to the test JVM. `-Dname=value` on the command line is also passed through.']
+            - ['`rerunFailingTestsCount`', 'Rerun failures up to N times; a test that passes on rerun is reported as a **flake**, not a failure.']
+            - ['`skipAfterFailureCount`', 'Stop after N failures — fast feedback on a broken build.']
+            - ['`failIfNoSpecifiedTests` / `failIfNoTests`', 'Fail when `-Dtest` matches nothing or no tests exist.']
+            - ['`testFailureIgnore`', 'Do not fail the build on test failures (`-Dmaven.test.failure.ignore`).']
+            - ['`runOrder`', '`alphabetical`, `random`, `failedfirst`, `balanced`, `filesystem` — `failedfirst` speeds up fixing.']
+            - ['`reportsDirectory`', 'Where XML/TXT reports go (`target/surefire-reports`, `target/failsafe-reports`).']
+            - ['`summaryFile` (Failsafe)', 'Where `integration-test` records results for `verify`.']
+        - type: heading
+          text: How a version conflict is decided
+        - type: paragraph
+          text: >-
+            Maven's "nearest wins" rule picks the version closest to your pom, not the newest. Three tools keep that
+            under control: **BOMs** imported in `dependencyManagement` (one version for a family), the **Enforcer**
+            rules `dependencyConvergence` (fail if two paths bring different versions) and `requireUpperBoundDeps`
+            (fail if the chosen version is older than one that was requested), and the **versions plugin** to see what
+            is outdated.
+        - type: code
+          language: text
+          caption: Dependency commands
+          code: |
+            mvn dependency:tree -Dincludes=com.fasterxml.jackson.core     # who brings Jackson?
+            mvn dependency:tree -Dverbose                                 # also the versions that lost
+            mvn dependency:analyze                                        # used-but-undeclared / declared-but-unused
+            mvn dependency:go-offline                                     # download everything (Docker image layers)
+            mvn versions:display-dependency-updates                       # newer library versions
+            mvn versions:display-plugin-updates                           # newer plugin versions
+            mvn versions:display-property-updates                         # for versions kept in <properties>
+            mvn versions:set-property -Dproperty=selenium.version -DnewVersion=4.54.0
+    practical_implementation:
+      blocks:
+        - type: heading
+          text: A multi-module test repository
+        - type: code
+          language: text
+          caption: Layout
+          code: |
+            shop-tests/
+              pom.xml                 <- parent: <packaging>pom</packaging>, versions, plugins
+              test-core/pom.xml       <- config, logging, API clients, test data (compile scope)
+              api-tests/pom.xml       <- depends on test-core; REST tests
+              ui-tests/pom.xml        <- depends on test-core; Selenium tests
+              .mvn/wrapper/maven-wrapper.properties
+              mvnw, mvnw.cmd
+        - type: code
+          language: xml
+          caption: The parent pom (key parts)
+          code: |
+            <project>
+              <modelVersion>4.0.0</modelVersion>
+              <groupId>com.example.shop</groupId>
+              <artifactId>shop-tests</artifactId>
+              <version>1.0-SNAPSHOT</version>
+              <packaging>pom</packaging>
+
+              <modules>
+                <module>test-core</module>
+                <module>api-tests</module>
+                <module>ui-tests</module>
+              </modules>
+
+              <properties>
+                <maven.compiler.release>17</maven.compiler.release>
+                <selenium.version>4.54.0</selenium.version>
+              </properties>
+
+              <dependencyManagement>
+                <dependencies>
+                  <dependency>
+                    <groupId>com.example.shop</groupId>
+                    <artifactId>test-core</artifactId>
+                    <version>${project.version}</version>
+                  </dependency>
+                  <dependency>
+                    <groupId>org.junit</groupId>
+                    <artifactId>junit-bom</artifactId>
+                    <version>6.1.3</version>
+                    <type>pom</type>
+                    <scope>import</scope>
+                  </dependency>
+                </dependencies>
+              </dependencyManagement>
+
+              <build>
+                <pluginManagement>   <!-- versions and config; children opt in -->
+                  <plugins>
+                    <plugin>
+                      <groupId>org.apache.maven.plugins</groupId>
+                      <artifactId>maven-surefire-plugin</artifactId>
+                      <version>3.6.1</version>
+                    </plugin>
+                  </plugins>
+                </pluginManagement>
+              </build>
+            </project>
+        - type: code
+          language: text
+          caption: Working with modules
+          code: |
+            mvn verify                          # all modules in dependency order (the "reactor")
+            mvn verify -pl api-tests -am        # api-tests plus what it needs (-am = also make)
+            mvn verify -pl test-core -amd       # test-core plus modules that depend on it
+            mvn verify -pl '!ui-tests'          # everything except ui-tests
+            mvn verify -rf :ui-tests            # resume from ui-tests after a failure
+        - type: heading
+          text: settings.xml — mirrors, servers and proxies
+        - type: code
+          language: xml
+          caption: ~/.m2/settings.xml (company network example)
+          code: |
+            <settings>
+              <mirrors>
+                <mirror>
+                  <id>company-nexus</id>
+                  <mirrorOf>*</mirrorOf>   <!-- send every repository request to the company proxy -->
+                  <url>https://nexus.company.example/repository/maven-public/</url>
+                </mirror>
+              </mirrors>
+              <servers>
+                <server>
+                  <id>company-nexus</id>  <!-- must equal the mirror or repository id -->
+                  <username>${env.NEXUS_USER}</username>
+                  <password>${env.NEXUS_TOKEN}</password>
+                </server>
+              </servers>
+              <proxies>
+                <proxy>
+                  <id>office</id>
+                  <active>true</active>
+                  <protocol>https</protocol>
+                  <host>proxy.company.example</host>
+                  <port>8080</port>
+                  <nonProxyHosts>localhost|*.company.example</nonProxyHosts>
+                </proxy>
+              </proxies>
+            </settings>
+        - type: paragraph
+          text: >-
+            settings.xml is per user (`~/.m2/settings.xml`) or per installation (`conf/settings.xml`); CI usually
+            writes one from secrets, or passes `-s ci-settings.xml`. Never commit real passwords — read them from
+            environment variables as above, or use Maven's password encryption.
+        - type: heading
+          text: The Maven Wrapper
+        - type: code
+          language: text
+          caption: Adding and using the wrapper
+          code: |
+            mvn wrapper:wrapper -Dmaven=3.9.16      # creates mvnw, mvnw.cmd and .mvn/wrapper/maven-wrapper.properties
+            ./mvnw verify                           # Linux/macOS (and Git Bash)
+            mvnw.cmd verify                         # Windows cmd / PowerShell: .\mvnw.cmd verify
+        - type: paragraph
+          text: >-
+            The wrapper downloads the pinned Maven version on first use, so every laptop and CI agent builds with the
+            same Maven. Commit `mvnw`, `mvnw.cmd` and `.mvn/wrapper/maven-wrapper.properties`. Upgrading Maven is then a
+            one-line change reviewed like any other.
+    scenarios:
+      blocks:
+        - type: qa
+          items:
+            - q: Integration tests start a Docker container in pre-integration-test. After a failing IT the container keeps running on the CI agent.
+              a: Someone runs `mvn integration-test`, or the stop goal is bound to `verify`. Bind the stop goal to `post-integration-test` and always run `mvn verify` — Failsafe lets the ITs fail without stopping the build until `verify`.
+            - q: After adding a reporting library, Selenium tests fail with NoSuchMethodError in Guava.
+              a: The library brought an older Guava, and "nearest wins" picked it. `mvn dependency:tree -Dincludes=com.google.guava -Dverbose` shows both; fix with the Selenium BOM / a managed Guava version in `dependencyManagement`, and add the Enforcer's `dependencyConvergence` so the next conflict fails the build early.
+            - q: The CI build is green although the team deleted half the tests by mistake.
+              a: Publish the Surefire report and watch test counts; set `failIfNoSpecifiedTests`, and consider a quality gate that compares the number of tests with the previous build.
+    common_mistakes:
+      blocks:
+        - type: list
+          items:
+            - '**`rerunFailingTestsCount` everywhere.** It turns real intermittent bugs into "flakes" nobody looks at. Enable it in the CI profile only, and track flakes in the report.'
+            - '**Overwriting `argLine` and losing the JaCoCo agent.** Use `@{argLine} -Xmx512m` so the agent property set earlier is kept.'
+            - '**Plugins without versions.** Maven then uses old defaults bound by the super-pom. Pin every plugin (the Enforcer rule `requirePluginVersions` checks this).'
+            - '**`<mirrorOf>*</mirrorOf>` with a missing server entry.** Every download fails with 401. The server id must match the mirror id.'
+            - '**Different Maven versions on laptops and CI.** Use the wrapper.'
+    exercises_intermediate:
+      blocks:
+        - type: exercise
+          prompt: Configure Surefire so that, in the ci profile only, it stops after 10 failures and runs previously failed tests first.
+          solution: |
+            ```xml
+            <profile>
+              <id>ci</id>
+              <build>
+                <plugins>
+                  <plugin>
+                    <groupId>org.apache.maven.plugins</groupId>
+                    <artifactId>maven-surefire-plugin</artifactId>
+                    <configuration>
+                      <skipAfterFailureCount>10</skipAfterFailureCount>
+                      <runOrder>failedfirst</runOrder>
+                    </configuration>
+                  </plugin>
+                </plugins>
+              </build>
+            </profile>
+            ```
+        - type: exercise
+          prompt: Filter only `test-env.properties`, and copy every other test resource unchanged.
+          solution: |
+            ```xml
+            <testResources>
+              <testResource>
+                <directory>src/test/resources</directory>
+                <filtering>true</filtering>
+                <includes><include>test-env.properties</include></includes>
+              </testResource>
+              <testResource>
+                <directory>src/test/resources</directory>
+                <filtering>false</filtering>
+                <excludes><exclude>test-env.properties</exclude></excludes>
+              </testResource>
+            </testResources>
+            ```
+        - type: exercise
+          prompt: Run only the api-tests module and the modules it needs, against qa, with 2 forks per CPU core.
+          solution: '`./mvnw verify -pl api-tests -am -P qa -DforkCount=2C`'

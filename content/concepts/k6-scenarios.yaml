@@ -1,0 +1,374 @@
+slug: k6-scenarios
+title: 'k6: Scenarios — Multiple Workloads, setup/teardown, Groups and Tags'
+summary: 'Model several user types in one test with scenarios: separate executors, exec functions, start times and tags; share
+  data with setup() and teardown(); organise requests with groups; name dynamic URLs; and run requests in parallel with http.batch.'
+baseDifficulty: intermediate
+estMinutes: 35
+technologies:
+- performance-testing
+- javascript
+techVersionNote: k6 2.4.0 (grafana/k6 image) in Docker 29.10.1 against the practice API; scripts run on 2026-12-07.
+provenance:
+  authorKind: ai
+  model: claude-opus-5-5
+  promptVersion: deep-devops-1
+prerequisites:
+- slug: load-testing-with-k6
+  strength: recommended
+- slug: k6-executors
+  strength: recommended
+objectives:
+  beginner:
+  - Define several scenarios with exec functions.
+  - Use setup and teardown.
+  intermediate:
+  - Use groups, tags and http.batch.
+  - Understand the k6 test lifecycle.
+references:
+- url: https://grafana.com/docs/k6/latest/using-k6/scenarios/
+  title: Scenarios
+  publisher: Grafana k6 docs
+  isOfficial: true
+- url: https://grafana.com/docs/k6/latest/using-k6/test-lifecycle/
+  title: Test lifecycle
+  publisher: Grafana k6 docs
+  isOfficial: true
+- url: https://grafana.com/docs/k6/latest/using-k6/tags-and-groups/
+  title: Tags and groups
+  publisher: Grafana k6 docs
+  isOfficial: true
+levels:
+  beginner:
+    what_is:
+      blocks:
+      - type: paragraph
+        text: 'A **scenario** is an independent workload in a test: its own executor, function (`exec`), start time, environment
+          and tags. One k6 run can mix browsing users, admins and a background API client.'
+    why_exists:
+      blocks:
+      - type: paragraph
+        text: Real traffic is a mix. Testing one flow alone misses contention between them (e.g. writes locking tables that
+          reads need).
+      - type: callout
+        tone: tip
+        text: 90% browse + 10% admin in one test, a warm-up scenario that starts first, or a protocol-level load plus a single
+          browser user measuring real page timings.
+        title: When a tester uses this
+    analogy:
+      blocks:
+      - type: paragraph
+        text: Scenarios are different queues at an airport — economy, business, staff — each with its own flow, all using
+          the same building at the same time.
+    simple_explanation:
+      blocks:
+      - type: table
+        headers:
+        - Lifecycle stage
+        - Runs
+        - Use
+        rows:
+        - - init (top-level code)
+          - Once per VU
+          - Imports, options, open() files, SharedArray
+        - - '`setup()`'
+          - Once before all scenarios
+          - Login service account, create test data; return data
+        - - VU code (`default` or `exec` function)
+          - Every iteration
+          - The load
+        - - '`teardown(data)`'
+          - Once at the end
+          - Clean up, verify
+        - - '`handleSummary(data)`'
+          - After teardown
+          - Custom summary output
+      - type: table
+        headers:
+        - Feature
+        - Purpose
+        rows:
+        - - '`group(''name'', fn)`'
+          - Group requests; group_duration metric; nested names
+        - - '`tags: { name: ''…'' }`'
+          - Name a request for metrics (aggregate dynamic URLs)
+        - - Scenario `tags`
+          - Tag all metrics of a scenario
+        - - '`http.batch([...])`'
+          - Send requests in parallel from one VU
+    practical_implementation:
+      blocks:
+      - type: paragraph
+        text: Examples run k6 from the official image against the practice books API (`ddo-api:3480` on the Docker network
+          `ddo-perf`; `localhost:3480` when run directly). `BASE_URL` is passed as an environment variable so the scripts
+          work in both places.
+      - type: code
+        language: text
+        caption: users.csv
+        code: |
+          username,password,role
+          alice,alice-pass,user
+          bob,bob-pass,user
+          admin,admin-pass,admin
+      - type: heading
+        text: Worked example — two scenarios sharing setup data
+      - type: code
+        language: javascript
+        caption: journey.js
+        code: |
+          // journey.js — data from CSV, login in setup, correlation, groups, checks, custom metrics, thresholds
+          import http from 'k6/http';
+          import { check, group, sleep, fail } from 'k6';
+          import { SharedArray } from 'k6/data';
+          import exec from 'k6/execution';
+          import { Counter, Trend, Rate } from 'k6/metrics';
+
+          const BASE = __ENV.BASE_URL || 'http://localhost:3480';
+          const JSON_HEADERS = { 'Content-Type': 'application/json' };
+
+          // Read the CSV once in the init stage; SharedArray keeps one copy for all VUs
+          const users = new SharedArray('users', () => {
+            const [header, ...lines] = open('./users.csv').trim().split(/\r?\n/);
+            const keys = header.split(',');
+            return lines.map((line) => Object.fromEntries(line.split(',').map((v, i) => [keys[i], v])));
+          });
+
+          const booksCreated = new Counter('books_created');
+          const createTime = new Trend('create_book_duration', true);
+          const searchHit = new Rate('search_hit');
+
+          export const options = {
+            scenarios: {
+              browse: { executor: 'constant-vus', vus: 3, duration: '5s', exec: 'browse', tags: { journey: 'browse' } },
+              admin:  { executor: 'per-vu-iterations', vus: 1, iterations: 3, exec: 'createAndDelete', startTime: '1s',
+                        tags: { journey: 'admin' } },
+            },
+            thresholds: {
+              http_req_failed: ['rate<0.01'],
+              'http_req_duration{journey:browse}': ['p(95)<300'],
+              'http_req_duration{name:GET /books/:id}': ['p(99)<500'],
+              checks: [{ threshold: 'rate==1', abortOnFail: true, delayAbortEval: '2s' }],
+              books_created: ['count==3'],
+              search_hit: ['rate>0.9'],
+            },
+          };
+
+          // setup runs once; whatever it returns is passed to every VU
+          export function setup() {
+            const admin = users.find((u) => u.role === 'admin');
+            const res = http.post(`${BASE}/auth/login`, JSON.stringify({ username: admin.username, password: admin.password }),
+              { headers: JSON_HEADERS });
+            if (res.status !== 200) fail(`admin login failed: ${res.status}`);
+            return { adminToken: res.json('token') };
+          }
+
+          export function browse() {
+            // each VU picks "its" user from the CSV
+            const user = users[(exec.vu.idInTest - 1) % users.length];
+
+            group('login', () => {
+              const res = http.post(`${BASE}/auth/login`, JSON.stringify({ username: user.username, password: user.password }),
+                { headers: JSON_HEADERS, tags: { name: 'POST /auth/login' } });
+              check(res, { 'login 200': (r) => r.status === 200, 'has token': (r) => r.json('token') !== undefined });
+            });
+
+            group('browse', () => {
+              const list = http.get(`${BASE}/books?limit=5`, { tags: { name: 'GET /books' } });
+              const ids = list.json('items.#.id');                      // correlation: take ids from the response
+              const id = ids[Math.floor(Math.random() * ids.length)];
+              const one = http.get(`${BASE}/books/${id}`, { tags: { name: 'GET /books/:id' } });   // one name for all ids
+              check(one, { 'book 200': (r) => r.status === 200, 'same id': (r) => r.json('id') === id });
+
+              const search = http.get(`${BASE}/books?author=Fowler`, { tags: { name: 'GET /books?author' } });
+              searchHit.add(search.json('total') > 0);
+            });
+
+            group('parallel requests', () => {
+              const responses = http.batch([
+                ['GET', `${BASE}/health`, null, { tags: { name: 'GET /health' } }],
+                ['GET', `${BASE}/books/1`, null, { tags: { name: 'GET /books/:id' } }],
+              ]);
+              check(responses[0], { 'health 200': (r) => r.status === 200 });
+            });
+
+            // a 404 that the test expects: do not count it as a failed request
+            const missing = http.get(`${BASE}/books/99999`, {
+              tags: { name: 'GET /books/:id (missing)' },
+              responseCallback: http.expectedStatuses(404),
+            });
+            check(missing, { 'missing book is 404': (r) => r.status === 404 });
+            sleep(0.5);
+          }
+
+          export function createAndDelete(data) {
+            const auth = { headers: { ...JSON_HEADERS, Authorization: `Bearer ${data.adminToken}` } };
+            const res = http.post(`${BASE}/books`,
+              JSON.stringify({ title: `k6 book ${exec.scenario.iterationInTest}`, author: 'k6', year: 2026 }),
+              { ...auth, tags: { name: 'POST /books' } });
+            createTime.add(res.timings.duration);
+            if (check(res, { 'created 201': (r) => r.status === 201 })) {
+              booksCreated.add(1);
+              const del = http.del(`${BASE}/books/${res.json('id')}`, null, { ...auth, tags: { name: 'DELETE /books/:id' } });
+              check(del, { 'deleted 204': (r) => r.status === 204 });
+            }
+          }
+
+          // teardown runs once at the end with the same data
+          export function teardown(data) {
+            const res = http.get(`${BASE}/books`);
+            console.log(`books after the test: ${res.json('total')}`);
+          }
+
+          // replace the end-of-test summary: write JSON and a short text file
+          export function handleSummary(data) {
+            const m = data.metrics;
+            const line = `checks=${(m.checks.values.rate * 100).toFixed(1)}% p95=${m.http_req_duration.values['p(95)'].toFixed(1)}ms ` +
+              `created=${m.books_created.values.count}\n`;
+            return { stdout: line, 'results/summary.json': JSON.stringify(data, null, 2), 'results/summary.txt': line };
+          }
+      - type: code
+        language: bash
+        caption: Run with Docker
+        code: |
+          docker run --rm --network ddo-perf -v "$PWD:/scripts" -w /scripts \
+            -e BASE_URL=http://ddo-api:3480 grafana/k6:2.4.0 run journey.js
+      - type: table
+        headers:
+        - Check / metric
+        - Result
+        rows:
+        - - login 200 / has token
+          - 30 / 30 passed
+        - - book 200 / same id
+          - 30 / 30 passed
+        - - health 200
+          - 30 passed
+        - - missing book is 404
+          - 30 passed
+        - - created 201 / deleted 204
+          - 3 / 3 passed
+        - - checks
+          - rate 1 (186 passes, 0 fails) — threshold `rate==1` ok
+        - - http_reqs
+          - 218; http_req_failed 0% (the expected 404s do not count)
+        - - http_req_duration
+          - avg 1.19 ms, p(95) 2.94 ms
+        - - books_created
+          - 3 — threshold `count==3` ok
+        - - search_hit
+          - rate 1 — threshold `rate>0.9` ok
+        - - teardown log
+          - '`books after the test: 3`'
+        - - stdout from handleSummary
+          - '`checks=100.0% p95=2.9ms created=3`'
+        caption: journey.js results (from results/summary.json)
+      - type: list
+        items:
+        - '`browse` (constant-vus, 3 VUs, 5 s) runs `exec: ''browse''`; `admin` (per-vu-iterations, 1 VU × 3) runs `createAndDelete`
+          and starts at 1 s.'
+        - '`setup()` logs in the admin once and returns `{ adminToken }`; every `createAndDelete(data)` call receives it.
+          setup data is copied to each VU — keep it small and read-only.'
+        - Groups `login`, `browse`, `parallel requests` appear in the summary with their checks; `group_duration` measures
+          each.
+        - '`http.batch` sends `/health` and `/books/1` in parallel, as a browser would load resources.'
+        - Every dynamic URL has a `name` tag (`GET /books/:id`) so all ids aggregate into one series.
+        - '`teardown` read the final total (`books after the test: 3`) — the admin scenario cleaned up after itself.'
+    common_mistakes:
+      blocks:
+      - type: list
+        items:
+        - Making HTTP calls in init code (not allowed — use setup).
+        - Returning large data from setup (copied to every VU).
+        - Expecting setup data to be mutable shared state — VUs get copies.
+        - No `name` tag on `/books/${id}` — metrics explode into one series per id.
+        - Overlapping scenarios unintentionally because startTime was not set.
+    exercises_beginner:
+      blocks:
+      - type: exercise
+        prompt: Add a `search` scenario with 2 VUs that only searches, starting after 10 s.
+        solution: '`search: { executor: ''constant-vus'', vus: 2, duration: ''1m'', exec: ''search'', startTime: ''10s'',
+          tags: { journey: ''search'' } }` and export a `search()` function.'
+      - type: exercise
+        prompt: Name requests to `/orders/123`, `/orders/456` as one metric.
+        solution: '`http.get(url, { tags: { name: ''GET /orders/:id'' } })`.'
+    interview_questions:
+      blocks:
+      - type: qa
+        items:
+        - q: Explain the k6 lifecycle.
+          a: init code per VU (imports, options, files) → setup once → VU iterations per scenario → teardown once → handleSummary.
+            setup's return value is passed to VU functions and teardown.
+        - q: How do you model different user types?
+          a: One scenario per persona, each with its own executor, exec function, tags and start time, all in one test.
+        - q: What does http.batch do?
+          a: Sends several requests in parallel from one VU and returns all responses — useful to model browsers loading resources
+            concurrently.
+    topic_assessment:
+      blocks:
+      - type: qa
+        items:
+        - q: Where do you log in a shared admin account once?
+          a: In setup(), returning the token.
+        - q: How many times does teardown run?
+          a: Once.
+        - q: Why tag requests with `name`?
+          a: To aggregate dynamic URLs into one metric series.
+  intermediate:
+    internals:
+      blocks:
+      - type: paragraph
+        text: 'Each VU is a separate JavaScript runtime; init code runs once per VU (and once more for option parsing). setup
+          and teardown run in their own VU. Scenario tags and `exec.scenario` / `exec.vu` (from `k6/execution`) give runtime
+          context: `exec.vu.idInTest` is how journey.js assigns each VU its own CSV user.'
+      - type: paragraph
+        text: Groups add a `group` tag (`::login`) to every metric inside them. Avoid groups for dynamic names — each name
+          becomes a metric series.
+    practical_implementation:
+      blocks:
+      - type: heading
+        text: Per-scenario environment and options (not run)
+      - type: code
+        language: javascript
+        caption: env and exec per scenario
+        code: |
+          export const options = {
+            scenarios: {
+              eu: { executor: 'constant-vus', vus: 10, duration: '5m', exec: 'shop', env: { REGION: 'eu' } },
+              us: { executor: 'constant-vus', vus: 10, duration: '5m', exec: 'shop', env: { REGION: 'us' } },
+            },
+          };
+          export function shop() {
+            http.get(`https://${__ENV.REGION}.shop.example.test/`);
+          }
+    scenarios:
+      blocks:
+      - type: steps
+        items:
+        - title: Admin scenario fails with 401 halfway through a long test
+          text: setup token expired; refresh inside the scenario when needed instead of relying on one setup token for hours.
+        - title: Summary shows thousands of URLs
+          text: Missing name tags; add them.
+        - title: Teardown reports leftover data
+          text: A scenario's clean-up step did not run because a check failed before it; make deletions unconditional or clean
+            up in teardown.
+    common_mistakes:
+      blocks:
+      - type: list
+        items:
+        - Putting assertions on business data in teardown that parallel tests by other people can change.
+        - Nested groups many levels deep, making reports unreadable.
+    exercises_intermediate:
+      blocks:
+      - type: exercise
+        prompt: Create 20 products in setup, return their ids, and have VUs pick random ones.
+        solution: setup loops `http.post` 20 times collecting `res.json('id')`, returns `{ ids }`; VU code uses `data.ids[Math.floor(Math.random()*data.ids.length)]`;
+          teardown deletes them.
+    interview_questions:
+      blocks:
+      - type: qa
+        items:
+        - q: How do VUs share data in k6?
+          a: They don't share memory; use SharedArray for read-only data loaded in init, setup() return values (copied), or
+            an external service for mutable state.
+        - q: Groups vs tags?
+          a: Groups structure the script and add a group tag plus group_duration; tags are arbitrary key-values on requests
+            or scenarios for filtering and thresholds.

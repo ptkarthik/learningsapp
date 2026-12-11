@@ -1,0 +1,209 @@
+slug: rest-assured-json-schema-validation
+title: 'REST Assured: JSON Schema Validation'
+summary: 'How to validate a response against a JSON Schema with REST Assured''s json-schema-validator: writing a schema, required fields, types, formats, enums, additionalProperties, and using schemas to catch contract drift.'
+baseDifficulty: intermediate
+estMinutes: 30
+technologies:
+- api-testing
+- java
+techVersionNote: REST Assured 7.0.0 (json-path-gpath, xml-path-gpath), Jackson 2.23.0, JUnit 6.1.3, Java 17+. Written for the API labs; not yet run (audit pending).
+provenance:
+  authorKind: ai
+  model: claude-opus-5-5
+  promptVersion: deep-api-2
+prerequisites:
+- slug: api-practice-labs-setup
+  strength: required
+- slug: rest-assured-api-testing
+  strength: recommended
+objectives:
+  beginner:
+  - Write a JSON Schema for a resource.
+  - Validate responses with matchesJsonSchemaInClasspath.
+  - Decide how strict a schema should be.
+references:
+- url: https://json-schema.org/understanding-json-schema/
+  title: Understanding JSON Schema
+  publisher: JSON Schema
+  isOfficial: true
+- url: https://github.com/rest-assured/rest-assured/wiki/Usage
+  title: REST Assured — Usage guide
+  publisher: REST Assured
+  isOfficial: true
+levels:
+  beginner:
+    what_is:
+      blocks:
+      - type: paragraph
+        text: 'A **JSON Schema** describes the shape of JSON: which fields are required, their types, allowed values, number ranges and string formats. With the `json-schema-validator` module, one assertion checks a whole response against the schema: `body(matchesJsonSchemaInClasspath("schemas/product.json"))`. Schema checks catch structural changes — renamed fields, wrong types, missing fields — that value-based tests easily miss.'
+    why_exists:
+      blocks:
+      - type: heading
+        text: When a tester uses this
+      - type: list
+        items:
+        - 'Every important response: as a fast structural check next to value checks.'
+        - Detecting unannounced API changes in CI.
+        - Responses with many fields where writing individual checks is impractical.
+        - 'Error responses: check they follow Problem Details.'
+    simple_explanation:
+      blocks:
+      - type: table
+        caption: Schema keywords testers use most
+        headers:
+        - Keyword
+        - Meaning
+        rows:
+        - - '`type`'
+          - object, array, string, number, integer, boolean, null
+        - - '`required`'
+          - Fields that must be present
+        - - '`properties`'
+          - Schema for each field
+        - - '`additionalProperties: false`'
+          - No unexpected fields allowed
+        - - '`enum`'
+          - Allowed values
+        - - '`minimum`, `maximum`, `exclusiveMinimum`'
+          - Number ranges
+        - - '`minLength`, `maxLength`, `pattern`'
+          - String rules
+        - - '`items`, `minItems`'
+          - Array contents
+        - - '`$ref`, `$defs`'
+          - Reuse parts of a schema
+      - type: callout
+        tone: note
+        text: REST Assured's validator module supports JSON Schema draft 4 by default (via the json-schema-validator library). Keep schemas to draft-4 keywords, or configure a newer validator, and set `$schema` accordingly.
+    practical_implementation:
+      blocks:
+      - type: paragraph
+        text: 'Start the API lab first (`node api-lab.mjs`, port 3461) — see *API Practice Labs: Setup*. Put schemas under `src/test/resources/schemas/`.'
+      - type: code
+        language: json
+        caption: src/test/resources/schemas/product.json
+        code: |+
+          {
+            "$schema": "http://json-schema.org/draft-04/schema#",
+            "title": "Product",
+            "type": "object",
+            "required": ["id", "name", "category", "price", "stock"],
+            "additionalProperties": false,
+            "properties": {
+              "id":       { "type": "integer", "minimum": 1 },
+              "name":     { "type": "string", "minLength": 1, "maxLength": 50 },
+              "category": { "enum": ["home", "office", "electronics"] },
+              "price":    { "type": "number", "minimum": 0, "exclusiveMinimum": true, "maximum": 10000 },
+              "stock":    { "type": "integer", "minimum": 0 }
+            }
+          }
+
+      - type: code
+        language: json
+        caption: src/test/resources/schemas/product-page.json
+        code: |+
+          {
+            "$schema": "http://json-schema.org/draft-04/schema#",
+            "type": "object",
+            "required": ["items", "page", "size", "total", "totalPages"],
+            "properties": {
+              "items": { "type": "array", "items": { "$ref": "product.json" } },
+              "page": { "type": "integer", "minimum": 1 },
+              "size": { "type": "integer", "minimum": 1 },
+              "total": { "type": "integer", "minimum": 0 },
+              "totalPages": { "type": "integer", "minimum": 0 }
+            }
+          }
+
+      - type: code
+        language: json
+        caption: src/test/resources/schemas/problem.json
+        code: |+
+          {
+            "$schema": "http://json-schema.org/draft-04/schema#",
+            "type": "object",
+            "required": ["status", "title"],
+            "properties": {
+              "type": { "type": "string" },
+              "title": { "type": "string" },
+              "status": { "type": "integer", "minimum": 400, "maximum": 599 },
+              "detail": { "type": "string" }
+            }
+          }
+
+      - type: code
+        language: java
+        caption: src/test/java/com/example/api/SchemaValidationTest.java
+        code: |
+          package com.example.api;
+
+          import static io.restassured.RestAssured.*;
+          import static org.hamcrest.Matchers.*;
+          import static org.junit.jupiter.api.Assertions.*;
+
+          import static io.restassured.module.jsv.JsonSchemaValidator.matchesJsonSchema;
+          import static io.restassured.module.jsv.JsonSchemaValidator.matchesJsonSchemaInClasspath;
+
+          import org.junit.jupiter.api.Test;
+
+          class SchemaValidationTest extends LabTest {
+
+              @Test // Example 1: one product
+              void productMatchesSchema() {
+                  get("/products/1").then().statusCode(200).body(matchesJsonSchemaInClasspath("schemas/product.json"));
+              }
+
+              @Test // Example 2: a page of products ($ref to product.json)
+              void pageMatchesSchema() {
+                  get("/products").then().body(matchesJsonSchemaInClasspath("schemas/product-page.json"));
+              }
+
+              @Test // Example 3: error responses follow Problem Details
+              void errorsMatchProblemSchema() {
+                  get("/products/999").then().statusCode(404).body(matchesJsonSchemaInClasspath("schemas/problem.json"));
+              }
+
+              @Test // Example 4: an inline schema proves a drift is caught
+              void driftIsCaught() {
+                  String strictOld = """
+                      {"type":"object","required":["id","title"],"properties":{"title":{"type":"string"}}}
+                      """;
+                  AssertionError e = assertThrows(AssertionError.class,
+                      () -> get("/products/1").then().body(matchesJsonSchema(strictOld)));
+                  assertTrue(e.getMessage().contains("title"), e.getMessage());
+              }
+          }
+    common_mistakes:
+      blocks:
+      - type: list
+        items:
+        - '**Schemas without `required`.** Every field becomes optional and an empty object passes.'
+        - '**Schema-only tests.** A schema cannot tell whether the price is the right price; keep value checks too.'
+        - '**Generating schemas from one response and never reviewing them.** Generated schemas copy whatever the API did, including bugs.'
+        - '**Mixing schema drafts.** Keywords like `exclusiveMinimum` changed meaning between drafts.'
+    exercises_beginner:
+      blocks:
+      - type: exercise
+        prompt: Change `product.json` so that a product may have an optional `description` string up to 200 characters. Which test proves the schema still rejects a 201-character description?
+        solution: |
+          Add `"description": {"type": "string", "maxLength": 200}` to properties (not to required). Then validate an inline JSON value with `matchesJsonSchemaInClasspath` against a 201-character description via `/echo`, or with `JsonSchemaValidator` directly, and expect an AssertionError.
+    interview_questions:
+      blocks:
+      - type: qa
+        items:
+        - q: What does JSON Schema validation catch that value assertions miss?
+          a: 'Structural changes across the whole response: missing or renamed fields, wrong types, unexpected new fields, invalid enum values.'
+        - q: 'Should schemas use additionalProperties: false?'
+          a: In provider/contract tests often yes, to catch accidental leaks; for consumer tests it can be too strict, because adding fields is usually a compatible change.
+        - q: Where do schemas come from?
+          a: Ideally from the API's OpenAPI definition, so tests and documentation share one source.
+    topic_assessment:
+      blocks:
+      - type: qa
+        items:
+        - q: Which keyword lists mandatory fields?
+          a: '`required`.'
+        - q: Which REST Assured matcher loads a schema from the classpath?
+          a: '`matchesJsonSchemaInClasspath`.'
+        - q: Which keyword limits values to a fixed list?
+          a: '`enum`.'

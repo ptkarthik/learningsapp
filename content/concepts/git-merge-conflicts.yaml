@@ -1,0 +1,240 @@
+slug: git-merge-conflicts
+title: 'Git: Resolving Merge, Rebase and Stash Conflicts'
+summary: 'Drills for the three conflicts testers meet: merge, rebase and stash pop. Reading conflict markers, ours vs theirs,
+  why taking a whole file is risky, abort commands and checking the result.'
+baseDifficulty: intermediate
+estMinutes: 35
+technologies:
+- git
+techVersionNote: Git 2.45.2. Every command was run in a scratch repository on 2026-12-07; commit hashes will differ on your
+  machine.
+provenance:
+  authorKind: ai
+  model: claude-opus-5-5
+  promptVersion: deep-devops-1
+prerequisites:
+- slug: git-basics
+  strength: recommended
+- slug: git-merge-vs-rebase
+  strength: recommended
+objectives:
+  beginner:
+  - Read conflict markers and resolve them by editing.
+  - List conflicted files and finish or abort a merge.
+  intermediate:
+  - Know what ours/theirs mean in merge vs rebase.
+  - Verify a resolution with tests and diffs.
+references:
+- url: https://git-scm.com/docs/git-merge#_how_conflicts_are_presented
+  title: How conflicts are presented
+  publisher: git-scm.com
+  isOfficial: true
+- url: https://git-scm.com/docs/git-checkout
+  title: git-checkout (--ours/--theirs)
+  publisher: git-scm.com
+  isOfficial: true
+- url: https://git-scm.com/docs/git-mergetool
+  title: git-mergetool
+  publisher: git-scm.com
+  isOfficial: true
+levels:
+  beginner:
+    what_is:
+      blocks:
+      - type: paragraph
+        text: A conflict happens when two branches changed the same lines (or one deleted a file the other edited). Git stops,
+          writes both versions into the file between markers and waits for you to decide.
+    why_exists:
+      blocks:
+      - type: paragraph
+        text: 'Git cannot know whether TIMEOUT should be 15 or 20 — only a person who understands the change can. Test code
+          conflicts often: page objects, shared fixtures and config files are edited by many people.'
+      - type: callout
+        tone: tip
+        text: Every time you update a long-running test branch, cherry-pick a fix to a release branch or pop an old stash.
+        title: When a tester uses this
+    analogy:
+      blocks:
+      - type: paragraph
+        text: Two editors changed the same sentence in a shared document; the tool highlights both versions and asks you to
+          write the final one.
+    simple_explanation:
+      blocks:
+      - type: code
+        language: text
+        caption: Conflict markers
+        code: |
+          <<<<<<< HEAD
+          TIMEOUT = 15              <- your current branch (ours)
+          =======
+          TIMEOUT = 20              <- the branch coming in (theirs)
+          >>>>>>> feature/timeout
+      - type: table
+        headers:
+        - Command
+        - Use
+        rows:
+        - - '`git diff --name-only --diff-filter=U`'
+          - List conflicted files
+        - - '`git status`'
+          - Conflicted files show as `UU`
+        - - '`git add file`'
+          - Mark resolved
+        - - '`git merge --continue` / `git rebase --continue` / `git cherry-pick --continue`'
+          - Finish
+        - - '`git merge --abort` / `git rebase --abort`'
+          - Go back to before you started
+        - - '`git checkout --ours file` / `--theirs file`'
+          - Take one whole side of a file
+        - - '`git diff`'
+          - During a conflict shows a combined diff of both sides
+    practical_implementation:
+      blocks:
+      - type: heading
+        text: Drill 1 — merge conflict
+      - type: code
+        language: bash
+        caption: Both branches changed TIMEOUT
+        code: |
+          git merge feature/timeout
+          git diff --name-only --diff-filter=U
+          sed -n '1,7p' config.py
+      - type: code
+        language: text
+        caption: Output
+        code: |
+          Auto-merging config.py
+          CONFLICT (content): Merge conflict in config.py
+          Automatic merge failed; fix conflicts and then commit the result.
+          config.py
+          BASE_URL = "http://localhost:3480"
+          <<<<<<< HEAD
+          TIMEOUT = 15
+          =======
+          TIMEOUT = 20
+          >>>>>>> feature/timeout
+          # ---------------------------------
+      - type: code
+        language: bash
+        caption: 'Resolve: keep 20 and remove markers, then commit'
+        code: |
+          # in an editor: delete the markers and the line you do not want. Scripted here:
+          sed -i '/^<<<<<<<\|^=======\|^>>>>>>>/d; /TIMEOUT = 15/d' config.py
+          git add config.py && git commit -q --no-edit
+      - type: heading
+        text: Drill 2 — rebase conflict and the --theirs trap
+      - type: code
+        language: bash
+        caption: Taking a whole side during a rebase
+        code: |
+          git switch feature/browser
+          git rebase main > /dev/null 2>&1; git status --short
+          git checkout --theirs config.py        # during a rebase, theirs = the commit being replayed
+          grep -E 'TIMEOUT|BROWSER' config.py
+      - type: code
+        language: text
+        caption: Output
+        code: |
+          UU config.py
+          Updated 1 path from the index
+          TIMEOUT = 10
+          BROWSER = "firefox"
+      - type: callout
+        tone: warning
+        text: TIMEOUT went back to 10. `--theirs` took the whole file from the old feature commit and threw away main's TIMEOUT
+          = 20 that had merged cleanly. Resolve conflicts line by line; use whole-file options only for generated files such
+          as lock files or snapshots.
+      - type: heading
+        text: Drill 3 — stash pop conflict
+      - type: code
+        language: bash
+        caption: A conflicting pop keeps the stash
+        code: |
+          git stash pop 2>&1 | grep -i conflict; git status --short
+          git stash list
+      - type: code
+        language: text
+        caption: Output
+        code: |
+          CONFLICT (content): Merge conflict in config.py
+          UU config.py
+          stash@{0}: On main: retries wip
+    common_mistakes:
+      blocks:
+      - type: list
+        items:
+        - 'Committing files that still contain `<<<<<<<` — add a CI check: `git diff --check` or `grep -rn ''^<<<<<<<''`.'
+        - Mixing up ours/theirs during a rebase (they are reversed compared with merge).
+        - 'Resolving and not running the tests: the file compiles but the behaviour is a mix nobody intended.'
+        - Accepting both sides blindly in an IDE and duplicating a test method.
+    exercises_beginner:
+      blocks:
+      - type: exercise
+        prompt: 'Create a conflict deliberately: two branches change the same assertion message. Resolve it keeping both ideas.'
+        solution: Edit to a combined message, remove all three marker lines, `git add`, `git commit`.
+      - type: exercise
+        prompt: You are halfway through a messy merge and want to start again.
+        solution: '`git merge --abort`.'
+    interview_questions:
+      blocks:
+      - type: qa
+        items:
+        - q: How do you resolve a merge conflict?
+          a: List conflicted files, edit each to the correct final content, remove markers, `git add`, continue/commit, then
+            run the tests.
+        - q: What do ours and theirs mean during a rebase?
+          a: Ours is the branch you are rebasing onto (e.g. main); theirs is your commit being replayed — the opposite of
+            a merge.
+    topic_assessment:
+      blocks:
+      - type: qa
+        items:
+        - q: Which status code marks a conflicted file?
+          a: '`UU` (both modified).'
+        - q: Does a conflicting `stash pop` delete the stash?
+          a: No, it is kept until you drop it.
+  intermediate:
+    internals:
+      blocks:
+      - type: paragraph
+        text: 'During a conflict the index holds up to three versions of the file: stage 1 = merge base, stage 2 = ours, stage
+          3 = theirs. `git show :1:config.py`, `:2:` and `:3:` print them. `git checkout --ours` copies stage 2 into the working
+          tree. Setting `git config merge.conflictStyle zdiff3` adds the base version between `|||||||` and `=======`, which
+          shows what both sides started from.'
+    practical_implementation:
+      blocks:
+      - type: steps
+        items:
+        - title: See the base
+          text: '`git config --global merge.conflictStyle zdiff3`.'
+        - title: Use a tool if you prefer
+          text: '`git mergetool` opens your configured three-way tool (VS Code, IntelliJ, Meld).'
+        - title: Verify
+          text: '`git diff HEAD` after resolving; run the affected tests before `--continue`.'
+        - title: Generated files
+          text: 'For lock files and snapshots, take one side and regenerate: `git checkout --theirs package-lock.json && npm
+            install`.'
+    scenarios:
+      blocks:
+      - type: qa
+        items:
+        - q: A file was deleted on main but edited on your branch (modify/delete conflict).
+          a: 'Decide: if the tests moved elsewhere, port your edit there and `git rm` the file; if it should stay, `git add`
+            it.'
+    common_mistakes:
+      blocks:
+      - type: list
+        items:
+        - Resolving the same conflict on every rebase step — enable `rerere`.
+        - Line-ending only conflicts from mixed `core.autocrlf` settings; add a `.gitattributes` with `* text=auto`.
+    exercises_intermediate:
+      blocks:
+      - type: exercise
+        prompt: During a conflict, print the base, ours and theirs versions of `config.py`.
+        solution: '`git show :1:config.py`, `git show :2:config.py`, `git show :3:config.py`.'
+    interview_questions:
+      blocks:
+      - type: qa
+        items:
+        - q: How can CI catch leftover conflict markers?
+          a: Run `git diff --check origin/main...HEAD` or a grep for marker lines as an early pipeline step.

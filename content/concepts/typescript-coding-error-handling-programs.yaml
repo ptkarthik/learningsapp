@@ -1,0 +1,686 @@
+slug: typescript-coding-error-handling-programs
+title: 'TypeScript Coding Programs: Error Handling'
+summary: Complete, runnable TypeScript error-handling programs — try/catch/finally flow, built-in error types, custom error classes with codes, error cause chaining, unknown in catch, AggregateError, Result types instead of throwing, async error handling, finally with return, assertion helpers, input validation, safe JSON parsing, global handlers and retry-on-specific-errors — with real Node 24 output.
+baseDifficulty: intermediate
+estMinutes: 25
+technologies:
+- typescript
+- javascript
+techVersionNote: Node.js 24, ECMAScript 2024, TypeScript 5.x. Written content-first; answers not yet audited.
+provenance:
+  authorKind: ai
+  model: claude-opus-5-5
+  promptVersion: iq-1
+prerequisites:
+- slug: typescript-type-basics
+  strength: recommended
+- slug: async-await
+  strength: recommended
+objectives:
+  beginner:
+  - Answer the fresher-level questions on this topic clearly, with a small example.
+  intermediate:
+  - Answer 2–5-year-experience questions, including output and coding questions.
+  advanced:
+  - 'Handle senior and scenario questions: trade-offs, internals and design.'
+references:
+- url: https://www.typescriptlang.org/docs/handbook/intro.html
+  title: The TypeScript Handbook
+  publisher: Microsoft
+  isOfficial: true
+- url: https://developer.mozilla.org/en-US/docs/Web/JavaScript
+  title: JavaScript (MDN Web Docs)
+  publisher: Mozilla
+  isOfficial: true
+levels:
+  beginner:
+    simple_explanation:
+      blocks:
+      - type: heading
+        text: How to use this bank
+      - type: list
+        items:
+        - ★ marks the most-asked programs.
+        - Throw Error objects, never strings — only Error gives a stack trace and `instanceof` checks.
+        - 'In TypeScript the caught value is `unknown`: narrow it before reading `.message`.'
+        - In test code, an assertion failure is just a thrown error — knowing error flow explains how test runners report failures.
+    interview_questions:
+      blocks:
+      - type: heading
+        text: try, catch and finally
+      - type: qa
+        items:
+        - q: '★ Program: try/catch/finally execution order'
+          a: |
+            finally runs whether or not an error is thrown.
+            ```typescript
+            function run(shouldFail: boolean): string {
+              const log: string[] = [];
+              try {
+                log.push("try start");
+                if (shouldFail) throw new Error("boom");
+                log.push("try end");
+              } catch (e) {
+                log.push(`catch: ${(e as Error).message}`);
+              } finally {
+                log.push("finally");
+              }
+              return log.join(" > ");
+            }
+
+            console.log(run(false));
+            console.log(run(true));
+            ```
+            Output:
+            ```text
+            try start > try end > finally
+            try start > catch: boom > finally
+            ```
+            Code after a throw inside the try block never runs.
+        - q: '★ Program: Built-in error types'
+          a: |
+            Different mistakes produce different Error subclasses.
+            ```typescript
+            const attempts: [string, () => unknown][] = [
+              ["TypeError", () => (null as any).length],
+              ["ReferenceError", () => eval("notDefined")],
+              ["RangeError", () => new Array(-1)],
+              ["SyntaxError", () => JSON.parse("{bad json}")],
+              ["URIError", () => decodeURIComponent("%")],
+            ];
+            for (const [label, fn] of attempts) {
+              try { fn(); } catch (e) { console.log(label.padEnd(15), (e as Error).name, e instanceof Error); }
+            }
+            ```
+            Output:
+            ```text
+            TypeError       TypeError true
+            ReferenceError  ReferenceError true
+            RangeError      RangeError true
+            SyntaxError     SyntaxError true
+            URIError        URIError true
+            ```
+            All of them extend Error, so a generic `instanceof Error` check catches every one.
+        - q: '★ Program: Throwing and catching a custom error class'
+          a: |
+            Extend Error and set `name` so logs show the right type.
+            ```typescript
+            class ValidationError extends Error {
+              field: string;
+              constructor(field: string, message: string) {
+                super(message);
+                this.name = "ValidationError";
+                this.field = field;
+              }
+            }
+
+            function validateEmail(email: string): string {
+              if (!/^[^@\s]+@[^@\s]+\.[a-z]{2,}$/i.test(email)) throw new ValidationError("email", `invalid email: ${email}`);
+              return email.toLowerCase();
+            }
+
+            for (const e of ["QA@Example.com", "not-an-email"]) {
+              try { console.log("ok:", validateEmail(e)); }
+              catch (err) {
+                if (err instanceof ValidationError) console.log(`${err.name} on ${err.field}: ${err.message}`);
+                else throw err;
+              }
+            }
+            ```
+            Output:
+            ```text
+            ok: qa@example.com
+            ValidationError on email: invalid email: not-an-email
+            ```
+            Rethrow anything you did not expect instead of swallowing it.
+        - q: '★ Program: The caught value is unknown — narrow it safely'
+          a: |
+            Anything can be thrown, including strings and objects.
+            ```typescript
+            function messageOf(e: unknown): string {
+              if (e instanceof Error) return e.message;
+              if (typeof e === "string") return e;
+              if (typeof e === "object" && e !== null && "message" in e) return String((e as { message: unknown }).message);
+              return JSON.stringify(e);
+            }
+
+            const throwers: (() => never)[] = [
+              () => { throw new Error("real error"); },
+              () => { throw "a string"; },
+              () => { throw { message: "plain object" }; },
+              () => { throw 42; },
+            ];
+            for (const t of throwers) { try { t(); } catch (e) { console.log(messageOf(e)); } }
+            ```
+            Output:
+            ```text
+            real error
+            a string
+            plain object
+            42
+            ```
+            With `useUnknownInCatchVariables` (on under `strict`), `e.message` would not compile without narrowing.
+        - q: '★ Program: Error properties — name, message and stack'
+          a: |
+            The stack shows where the error was created.
+            ```typescript
+            function level3() { throw new Error("deep failure"); }
+            function level2() { level3(); }
+            function level1() { level2(); }
+
+            try { level1(); } catch (e) {
+              const err = e as Error;
+              console.log(err.name, "-", err.message);
+              const frames = err.stack!.split("\n").slice(1, 4).map((l) => l.trim().split(" ")[1]);
+              console.log(frames);
+              console.log(String(err));
+            }
+            ```
+            Output:
+            ```text
+            Error - deep failure
+            [ 'level3', 'level2', 'level1' ]
+            Error: deep failure
+            ```
+            Stack frames read innermost first.
+        - q: 'Program: finally overrides a return value'
+          a: |
+            A return in finally replaces the try block's return — usually a bug.
+            ```typescript
+            function tricky(): string {
+              try { return "from try"; } finally { console.log("finally runs before the value is returned"); }
+            }
+            function override(): string {
+              // eslint-disable-next-line no-unsafe-finally
+              try { return "from try"; } finally { return "from finally"; }
+            }
+            function swallow(): string {
+              // eslint-disable-next-line no-unsafe-finally
+              try { throw new Error("lost"); } finally { return "error swallowed"; }
+            }
+
+            console.log(tricky());
+            console.log(override());
+            console.log(swallow());
+            ```
+            Output:
+            ```text
+            finally runs before the value is returned
+            from try
+            from finally
+            error swallowed
+            ```
+            Never return or throw from finally; linters flag it.
+        - q: 'Program: Nested try/catch and rethrowing'
+          a: |
+            An inner handler can log and rethrow to the outer one.
+            ```typescript
+            function parseConfig(text: string) {
+              try {
+                return JSON.parse(text);
+              } catch (e) {
+                console.log("inner: logging parse failure");
+                throw e;
+              }
+            }
+
+            try { parseConfig("{ retries: 2 }"); }
+            catch (e) { console.log("outer:", (e as Error).name); }
+            ```
+            Output:
+            ```text
+            inner: logging parse failure
+            outer: SyntaxError
+            ```
+            Only catch where you can add value: logging, context, or recovery.
+        - q: 'Program: Guard clauses instead of deep try blocks'
+          a: |
+            Validate early and throw with a clear message.
+            ```typescript
+            function transfer(from: number, amount: number): number {
+              if (!Number.isFinite(amount)) throw new TypeError("amount must be a number");
+              if (amount <= 0) throw new RangeError("amount must be positive");
+              if (amount > from) throw new Error(`insufficient funds: balance ${from}, requested ${amount}`);
+              return from - amount;
+            }
+
+            for (const amt of [50, -5, Number.NaN, 500]) {
+              try { console.log("new balance", transfer(100, amt)); }
+              catch (e) { console.log((e as Error).name + ":", (e as Error).message); }
+            }
+            ```
+            Output:
+            ```text
+            new balance 50
+            RangeError: amount must be positive
+            TypeError: amount must be a number
+            Error: insufficient funds: balance 100, requested 500
+            ```
+            The right error type tells callers what went wrong without parsing messages.
+  intermediate:
+    interview_questions:
+      blocks:
+      - type: heading
+        text: Error patterns
+      - type: qa
+        items:
+        - q: '★ Program: Error cause chaining'
+          a: |
+            Wrap a low-level error with context and keep the original in `cause`.
+            ```typescript
+            function readUser(json: string) {
+              try {
+                return JSON.parse(json);
+              } catch (e) {
+                throw new Error("Failed to load user fixture", { cause: e });
+              }
+            }
+
+            try { readUser("{oops"); } catch (e) {
+              const err = e as Error;
+              console.log(err.message);
+              console.log("caused by:", (err.cause as Error).name);
+            }
+            ```
+            Output:
+            ```text
+            Failed to load user fixture
+            caused by: SyntaxError
+            ```
+            `cause` keeps the root problem visible without losing the high-level context.
+        - q: '★ Program: HTTP error class hierarchy'
+          a: |
+            A base class plus specific subclasses lets callers catch broadly or narrowly.
+            ```typescript
+            class HttpError extends Error {
+              status: number;
+              constructor(status: number, message: string) { super(message); this.name = new.target.name; this.status = status; }
+              get retryable() { return this.status >= 500 || this.status === 429; }
+            }
+            class NotFoundError extends HttpError { constructor(path: string) { super(404, `${path} not found`); } }
+            class ServerError extends HttpError { constructor(msg = "server error") { super(500, msg); } }
+
+            function fakeRequest(path: string): never {
+              if (path === "/missing") throw new NotFoundError(path);
+              throw new ServerError("database unavailable");
+            }
+
+            for (const p of ["/missing", "/orders"]) {
+              try { fakeRequest(p); } catch (e) {
+                if (e instanceof HttpError) console.log(e.name, e.status, e.message, "retryable:", e.retryable);
+              }
+            }
+            ```
+            Output:
+            ```text
+            NotFoundError 404 /missing not found retryable: false
+            ServerError 500 database unavailable retryable: true
+            ```
+            `new.target.name` sets `name` automatically for every subclass.
+        - q: '★ Program: Result type instead of throwing'
+          a: |
+            Return `{ ok, value }` or `{ ok, error }` so callers must handle failure.
+            ```typescript
+            type Result<T, E = string> = { ok: true; value: T } | { ok: false; error: E };
+
+            function parseAge(input: string): Result<number> {
+              const n = Number(input);
+              if (!Number.isInteger(n)) return { ok: false, error: `"${input}" is not a whole number` };
+              if (n < 0 || n > 150) return { ok: false, error: `${n} is out of range` };
+              return { ok: true, value: n };
+            }
+
+            for (const s of ["42", "abc", "200"]) {
+              const r = parseAge(s);
+              console.log(r.ok ? `age=${r.value}` : `error: ${r.error}`);
+            }
+            ```
+            Output:
+            ```text
+            age=42
+            error: "abc" is not a whole number
+            error: 200 is out of range
+            ```
+            Expected failures (bad input) suit a Result; truly exceptional cases still throw.
+        - q: '★ Program: Safe JSON parse with a fallback'
+          a: |
+            Wrap JSON.parse and report what went wrong.
+            ```typescript
+            function safeParse<T>(text: string, fallback: T): { data: T; error?: string } {
+              try {
+                return { data: JSON.parse(text) as T };
+              } catch (e) {
+                return { data: fallback, error: (e as Error).message };
+              }
+            }
+
+            console.log(safeParse('{"retries":3}', {}));
+            const bad = safeParse("{retries:3}", { retries: 0 });
+            console.log(bad.data, bad.error ? "parse error captured" : "");
+            console.log(safeParse("", []).data);
+            ```
+            Output:
+            ```text
+            { data: { retries: 3 } }
+            { retries: 0 } parse error captured
+            []
+            ```
+            API tests often receive HTML error pages instead of JSON — parsing safely gives a clear failure.
+        - q: '★ Program: Async errors — await inside try/catch'
+          a: |
+            A rejected promise becomes a thrown error at the await.
+            ```typescript
+            const api = (ok: boolean) => new Promise<string>((res, rej) => setTimeout(() => (ok ? res("200 OK") : rej(new Error("503"))), 5));
+
+            async function call(ok: boolean) {
+              try {
+                const r = await api(ok);
+                console.log("success:", r);
+              } catch (e) {
+                console.log("failed:", (e as Error).message);
+              }
+            }
+
+            await call(true);
+            await call(false);
+            const r = await api(false).catch((e: Error) => `fallback after ${e.message}`);
+            console.log(r);
+            ```
+            Output:
+            ```text
+            success: 200 OK
+            failed: 503
+            fallback after 503
+            ```
+            `.catch` on the promise is handy for a default value.
+        - q: '★ Program: try/catch does not catch errors in callbacks'
+          a: |
+            An error thrown later in a timer escapes the surrounding try.
+            ```typescript
+            process.on("uncaughtException", (e) => console.log("uncaughtException:", e.message));
+
+            try {
+              setTimeout(() => { throw new Error("thrown inside timer"); }, 0);
+              console.log("try block finished");
+            } catch {
+              console.log("never printed");
+            }
+
+            try {
+              await new Promise((_, rej) => setTimeout(() => rej(new Error("rejected inside timer")), 5));
+            } catch (e) {
+              console.log("caught with await:", (e as Error).message);
+            }
+            ```
+            Output:
+            ```text
+            try block finished
+            uncaughtException: thrown inside timer
+            caught with await: rejected inside timer
+            ```
+            The try block finished long before the timer ran; promises plus await fix this.
+        - q: 'Program: AggregateError — collecting many failures'
+          a: |
+            Report every validation failure at once.
+            ```typescript
+            function validate(user: { name?: string; email?: string; age?: number }) {
+              const errors: Error[] = [];
+              if (!user.name) errors.push(new Error("name is required"));
+              if (!user.email?.includes("@")) errors.push(new Error("email is invalid"));
+              if ((user.age ?? 0) < 18) errors.push(new Error("must be 18 or older"));
+              if (errors.length) throw new AggregateError(errors, `${errors.length} validation errors`);
+            }
+
+            try { validate({ email: "nope", age: 15 }); } catch (e) {
+              if (e instanceof AggregateError) {
+                console.log(e.message);
+                e.errors.forEach((x: Error) => console.log(" -", x.message));
+              }
+            }
+            ```
+            Output:
+            ```text
+            3 validation errors
+             - name is required
+             - email is invalid
+             - must be 18 or older
+            ```
+            Soft assertions in Playwright follow the same "collect, then fail" idea.
+        - q: 'Program: Assertion helpers (asserts condition)'
+          a: |
+            A TypeScript `asserts` function narrows types after it returns.
+            ```typescript
+            function assert(cond: unknown, msg: string): asserts cond {
+              if (!cond) throw new Error(`Assertion failed: ${msg}`);
+            }
+            function assertEqual<T>(actual: T, expected: T, label = "value") {
+              if (actual !== expected) throw new Error(`${label}: expected ${JSON.stringify(expected)}, got ${JSON.stringify(actual)}`);
+            }
+
+            const res: { status: number; body?: { id: number } } = { status: 201, body: { id: 9 } };
+            assert(res.body, "body present");
+            console.log("id is", res.body.id);
+            try { assertEqual(res.status, 200, "status"); } catch (e) { console.log((e as Error).message); }
+            ```
+            Output:
+            ```text
+            id is 9
+            status: expected 200, got 201
+            ```
+            After `assert(res.body, ...)`, TypeScript knows `res.body` is defined.
+        - q: 'Program: Node''s built-in assert module'
+          a: |
+            `assert.deepStrictEqual` gives a readable diff on failure.
+            ```typescript
+            import assert from "node:assert/strict";
+
+            assert.equal(2 + 2, 4);
+            assert.deepEqual({ a: [1, 2] }, { a: [1, 2] });
+            try {
+              assert.deepEqual({ status: "pass", count: 3 }, { status: "pass", count: 4 });
+            } catch (e) {
+              const err = e as assert.AssertionError;
+              console.log(err.name, err.code);
+              console.log("actual count:", (err.actual as { count: number }).count, "expected:", (err.expected as { count: number }).count);
+            }
+            assert.throws(() => JSON.parse("{"), SyntaxError);
+            console.log("assert.throws passed");
+            ```
+            Output:
+            ```text
+            AssertionError ERR_ASSERTION
+            actual count: 3 expected: 4
+            assert.throws passed
+            ```
+            Every JS test runner reports a thrown AssertionError as a failed test.
+        - q: 'Program: Retry only on retryable errors'
+          a: |
+            Do not retry a 400 Bad Request; do retry 503 and timeouts.
+            ```typescript
+            class HttpError extends Error { status: number; constructor(s: number) { super(`HTTP ${s}`); this.status = s; } }
+            const isRetryable = (e: unknown) => e instanceof HttpError && (e.status >= 500 || e.status === 429);
+
+            async function withRetry<T>(fn: () => Promise<T>, max = 3): Promise<T> {
+              for (let i = 1; ; i++) {
+                try { return await fn(); }
+                catch (e) {
+                  if (!isRetryable(e) || i >= max) throw e;
+                  console.log(`attempt ${i}: ${(e as Error).message}, retrying`);
+                }
+              }
+            }
+
+            const statuses = [503, 429, 200];
+            console.log(await withRetry(async () => { const s = statuses.shift()!; if (s !== 200) throw new HttpError(s); return "ok"; }));
+            try { await withRetry(async () => { throw new HttpError(400); }); } catch (e) { console.log("not retried:", (e as Error).message); }
+            ```
+            Output:
+            ```text
+            attempt 1: HTTP 503, retrying
+            attempt 2: HTTP 429, retrying
+            ok
+            not retried: HTTP 400
+            ```
+            Retrying client errors only hides real bugs and wastes time.
+  advanced:
+    interview_questions:
+      blocks:
+      - type: heading
+        text: Robust error handling
+      - type: qa
+        items:
+        - q: 'Program: Cleanup with try/finally (resource handling)'
+          a: |
+            Release resources even when the work throws.
+            ```typescript
+            class Browser {
+              static open = 0;
+              name: string;
+              constructor(name: string) { this.name = name; Browser.open++; }
+              close() { Browser.open--; console.log(`closed ${this.name}`); }
+            }
+
+            function runTest(fail: boolean) {
+              const b = new Browser(fail ? "failing-test" : "passing-test");
+              try {
+                if (fail) throw new Error("assertion failed");
+                return "passed";
+              } finally {
+                b.close();
+              }
+            }
+
+            console.log(runTest(false));
+            try { runTest(true); } catch (e) { console.log("test error:", (e as Error).message); }
+            console.log("open browsers:", Browser.open);
+            ```
+            Output:
+            ```text
+            closed passing-test
+            passed
+            closed failing-test
+            test error: assertion failed
+            open browsers: 0
+            ```
+            Leaked browsers or connections are a classic cause of slow, flaky suites.
+        - q: 'Program: Wrapping errors with context at each layer'
+          a: |
+            Add where it happened without losing the original.
+            ```typescript
+            function repo() { throw new Error("connection refused"); }
+            function service() { try { repo(); } catch (e) { throw new Error("UserService.getUser failed", { cause: e }); } }
+            function controller() { try { service(); } catch (e) { throw new Error("GET /users/7 failed", { cause: e }); } }
+
+            function chain(e: unknown): string[] {
+              const out: string[] = [];
+              for (let cur = e as Error | undefined; cur; cur = cur.cause as Error | undefined) out.push(cur.message);
+              return out;
+            }
+
+            try { controller(); } catch (e) { console.log(chain(e).join("\n  caused by: ")); }
+            ```
+            Output:
+            ```text
+            GET /users/7 failed
+              caused by: UserService.getUser failed
+              caused by: connection refused
+            ```
+            Walking `cause` gives a readable chain for logs and reports.
+        - q: 'Program: Error boundary for a list of tasks'
+          a: "Run every task, keep going on failure, summarise at the end.\n```typescript\ntype Outcome = { name: string; ok: boolean; error?: string };\n\nasync function runAll(tasks: Record<string, () => Promise<void> | void>): Promise<Outcome[]> {\n  const out: Outcome[] = [];\n  for (const [name, fn] of Object.entries(tasks)) {\n    try { await fn(); out.push({ name, ok: true }); }\n    catch (e) { out.push({ name, ok: false, error: e instanceof Error ? e.message : String(e) }); }\n  }\n  return out;\n}\n\nconst results = await runAll({\n  login: () => {},\n  search: () => { throw new Error(\"element not found: #search\"); },\n  cart: async () => { await Promise.reject(new Error(\"timeout 5000ms\")); },\n  logout: () => {},\n});\nresults.forEach((r) => console.log(r.ok ? \"PASS\" : \"FAIL\", r.name, r.error ?? \"\"));\nconsole.log(`${results.filter((r) => r.ok).length}/${results.length} passed`);\n```\nOutput:\n```text\nPASS login \nFAIL search element not found: #search\nFAIL cart timeout 5000ms\nPASS logout \n2/4 passed\n```\nThis is the core loop of every test runner.\n"
+        - q: 'Program: Typed error codes with exhaustive handling'
+          a: |
+            A union of codes forces every case to be handled.
+            ```typescript
+            type ErrorCode = "AUTH_EXPIRED" | "NOT_FOUND" | "RATE_LIMITED";
+            class AppError extends Error {
+              code: ErrorCode;
+              constructor(code: ErrorCode, msg: string) { super(msg); this.code = code; this.name = "AppError"; }
+            }
+
+            function userMessage(e: AppError): string {
+              switch (e.code) {
+                case "AUTH_EXPIRED": return "Please log in again.";
+                case "NOT_FOUND": return "That item no longer exists.";
+                case "RATE_LIMITED": return "Too many requests, try later.";
+                default: { const x: never = e.code; return x; }
+              }
+            }
+
+            for (const c of ["AUTH_EXPIRED", "NOT_FOUND", "RATE_LIMITED"] as ErrorCode[]) console.log(c, "->", userMessage(new AppError(c, c)));
+            ```
+            Output:
+            ```text
+            AUTH_EXPIRED -> Please log in again.
+            NOT_FOUND -> That item no longer exists.
+            RATE_LIMITED -> Too many requests, try later.
+            ```
+            Adding a code without a case is a compile error.
+        - q: 'Program: Timeout error with AbortSignal'
+          a: |
+            AbortSignal.timeout rejects with a TimeoutError DOMException.
+            ```typescript
+            async function slowTask(signal: AbortSignal): Promise<string> {
+              return new Promise((resolve, reject) => {
+                const t = setTimeout(() => resolve("done"), 500);
+                signal.addEventListener("abort", () => { clearTimeout(t); reject(signal.reason); });
+              });
+            }
+
+            try { await slowTask(AbortSignal.timeout(20)); }
+            catch (e) { console.log((e as DOMException).name, "-", (e as DOMException).message); }
+            console.log(await slowTask(AbortSignal.timeout(1000)).catch(() => "unexpected"));
+            ```
+            Output:
+            ```text
+            TimeoutError - The operation was aborted due to timeout
+            done
+            ```
+            Check `name === "TimeoutError"` vs `"AbortError"` to tell a timeout from a manual cancel.
+        - q: 'Program: Global handlers for unhandled errors'
+          a: |
+            Last-resort logging for rejections and exceptions nobody caught.
+            ```typescript
+            const seen: string[] = [];
+            process.on("unhandledRejection", (r) => seen.push(`unhandledRejection: ${(r as Error).message}`));
+            process.on("uncaughtException", (e) => seen.push(`uncaughtException: ${e.message}`));
+
+            Promise.reject(new Error("forgot to await"));
+            setTimeout(() => { throw new Error("bug in timer"); }, 0);
+            setTimeout(() => console.log(seen.join("\n")), 20);
+            ```
+            Output:
+            ```text
+            unhandledRejection: forgot to await
+            uncaughtException: bug in timer
+            ```
+            Use these to log and exit cleanly, not to keep running in an unknown state.
+        - q: 'Program: Validation errors mapped to field messages'
+          a: |
+            Collect issues per field — the shape most APIs return in a 400 body.
+            ```typescript
+            type Issues = Record<string, string[]>;
+            function validateSignup(input: Record<string, unknown>): Issues {
+              const issues: Issues = {};
+              const add = (f: string, m: string) => (issues[f] ??= []).push(m);
+              if (typeof input.username !== "string" || input.username.length < 3) add("username", "at least 3 characters");
+              const pw = String(input.password ?? "");
+              if (pw.length < 8) add("password", "at least 8 characters");
+              if (!/\d/.test(pw)) add("password", "must contain a digit");
+              if (input.password !== input.confirm) add("confirm", "does not match password");
+              return issues;
+            }
+
+            console.log(validateSignup({ username: "qa", password: "abc", confirm: "abd" }));
+            console.log(validateSignup({ username: "tester", password: "s3cretpass", confirm: "s3cretpass" }));
+            ```
+            Output:
+            ```text
+            {
+              username: [ 'at least 3 characters' ],
+              password: [ 'at least 8 characters', 'must contain a digit' ],
+              confirm: [ 'does not match password' ]
+            }
+            {}
+            ```
+            An empty object means valid. Negative tests assert each field message.

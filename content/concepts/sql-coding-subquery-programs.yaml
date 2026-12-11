@@ -1,0 +1,754 @@
+slug: sql-coding-subquery-programs
+title: 'SQL Coding Programs: Subqueries and Correlated Subqueries'
+summary: Complete, runnable SQL subquery programs — scalar subqueries, IN/NOT IN, EXISTS/NOT EXISTS, ANY/ALL emulation, derived tables, subqueries in SELECT, WHERE, FROM and HAVING, correlated subqueries for per-group comparisons, and subqueries inside UPDATE and DELETE — each with its own setup, the real result table and MySQL/PostgreSQL notes.
+baseDifficulty: intermediate
+estMinutes: 35
+technologies:
+- sql
+techVersionNote: Queries run on SQLite 3.45; notes cover MySQL 8 and PostgreSQL 16+. Written content-first; answers not yet audited.
+provenance:
+  authorKind: ai
+  model: claude-opus-5-5
+  promptVersion: iq-1
+prerequisites:
+- slug: sql-advanced-for-testers
+  strength: recommended
+objectives:
+  beginner:
+  - Answer the fresher-level questions on this topic clearly, with a small example.
+  intermediate:
+  - Answer 2–5-year-experience questions, including output and coding questions.
+  advanced:
+  - 'Handle senior and scenario questions: trade-offs, internals and design.'
+references:
+- url: https://www.sqlite.org/lang.html
+  title: SQL As Understood By SQLite
+  publisher: SQLite
+  isOfficial: true
+- url: https://www.postgresql.org/docs/current/sql.html
+  title: The SQL Language (PostgreSQL documentation)
+  publisher: PostgreSQL Global Development Group
+  isOfficial: true
+- url: https://dev.mysql.com/doc/refman/8.4/en/sql-statements.html
+  title: 'MySQL 8.4 Reference Manual: SQL Statements'
+  publisher: Oracle
+  isOfficial: true
+levels:
+  beginner:
+    simple_explanation:
+      blocks:
+      - type: heading
+        text: How to use this bank
+      - type: list
+        items:
+        - ★ marks the most-asked queries.
+        - A scalar subquery must return one row and one column — or NULL when it returns none.
+        - A correlated subquery refers to the outer row and runs (logically) once per outer row.
+        - Prefer EXISTS over IN for "has a match" on large or nullable data.
+    interview_questions:
+      blocks:
+      - type: heading
+        text: Scalar subqueries
+      - type: qa
+        items:
+        - q: '★ Query: Employees earning more than the average'
+          a: |
+            A scalar subquery returns one value that the outer query compares against.
+            ```sql
+            CREATE TABLE employees (id INTEGER PRIMARY KEY, name TEXT, salary INTEGER);
+            INSERT INTO employees VALUES (1,'Asha',60000),(2,'Ravi',75000),(3,'Meera',52000),(4,'John',48000),(5,'Lina',90000);
+            SELECT name, salary FROM employees WHERE salary > (SELECT AVG(salary) FROM employees) ORDER BY salary DESC;
+            ```
+            Output:
+            ```text
+            name | salary
+            -----+-------
+            Lina | 90000
+            Ravi | 75000
+            (2 rows)
+            ```
+            Average = 65000. Same in MySQL and PostgreSQL.
+        - q: '★ Query: Employee(s) with the maximum salary'
+          a: |
+            Compare with MAX in a subquery; ties are all returned.
+            ```sql
+            CREATE TABLE employees (id INTEGER PRIMARY KEY, name TEXT, salary INTEGER);
+            INSERT INTO employees VALUES (1,'Asha',60000),(2,'Ravi',90000),(3,'Meera',52000),(4,'Lina',90000);
+            SELECT name, salary FROM employees WHERE salary = (SELECT MAX(salary) FROM employees) ORDER BY name;
+            ```
+            Output:
+            ```text
+            name | salary
+            -----+-------
+            Lina | 90000
+            Ravi | 90000
+            (2 rows)
+            ```
+            `ORDER BY salary DESC LIMIT 1` would return only one of the tied employees.
+        - q: 'Query: Scalar subquery in the SELECT list'
+          a: |
+            Show each salary next to the company average.
+            ```sql
+            CREATE TABLE employees (id INTEGER PRIMARY KEY, name TEXT, salary INTEGER);
+            INSERT INTO employees VALUES (1,'Asha',60000),(2,'Ravi',75000),(3,'Meera',45000);
+            SELECT name, salary, (SELECT AVG(salary) FROM employees) AS company_avg,
+                   salary - (SELECT AVG(salary) FROM employees) AS diff
+            FROM employees ORDER BY id;
+            ```
+            Output:
+            ```text
+            name  | salary | company_avg | diff
+            ------+--------+-------------+---------
+            Asha  | 60000  | 60000.0     | 0.0
+            Ravi  | 75000  | 60000.0     | 15000.0
+            Meera | 45000  | 60000.0     | -15000.0
+            (3 rows)
+            ```
+            `AVG(salary) OVER ()` gives the same without repeating the subquery.
+        - q: 'Query: Scalar subquery that returns no row'
+          a: |
+            An empty scalar subquery yields NULL.
+            ```sql
+            CREATE TABLE employees (id INTEGER PRIMARY KEY, name TEXT, dept TEXT, salary INTEGER);
+            INSERT INTO employees VALUES (1,'Asha','QA',60000);
+            SELECT (SELECT salary FROM employees WHERE dept = 'HR') AS hr_salary;
+            ```
+            Output:
+            ```text
+            hr_salary
+            ---------
+            NULL
+            (1 row)
+            ```
+            If a scalar subquery returns more than one row, PostgreSQL and MySQL raise an error; SQLite silently uses the first row.
+        - q: 'Query: Employees hired after a specific employee'
+          a: |
+            Use a subquery to look up the reference value.
+            ```sql
+            CREATE TABLE employees (id INTEGER PRIMARY KEY, name TEXT, hired TEXT);
+            INSERT INTO employees VALUES (1,'Asha','2022-04-01'),(2,'Ravi','2023-01-15'),(3,'Meera','2021-09-30'),(4,'Om','2024-06-01');
+            SELECT name, hired FROM employees WHERE hired > (SELECT hired FROM employees WHERE name = 'Asha') ORDER BY hired;
+            ```
+            Output:
+            ```text
+            name | hired
+            -----+-----------
+            Ravi | 2023-01-15
+            Om   | 2024-06-01
+            (2 rows)
+            ```
+            Same everywhere.
+      - type: heading
+        text: IN and NOT IN subqueries
+      - type: qa
+        items:
+        - q: '★ Query: Employees in departments located in Pune'
+          a: |
+            IN with a subquery returning a list.
+            ```sql
+            CREATE TABLE departments (id INTEGER PRIMARY KEY, name TEXT, city TEXT);
+            CREATE TABLE employees (id INTEGER PRIMARY KEY, name TEXT, dept_id INTEGER);
+            INSERT INTO departments VALUES (1,'QA','Pune'),(2,'Dev','Delhi'),(3,'Ops','Pune');
+            INSERT INTO employees VALUES (1,'Asha',1),(2,'Ravi',2),(3,'Meera',3),(4,'Om',2);
+            SELECT name FROM employees WHERE dept_id IN (SELECT id FROM departments WHERE city = 'Pune') ORDER BY name;
+            ```
+            Output:
+            ```text
+            name
+            -----
+            Asha
+            Meera
+            (2 rows)
+            ```
+            Same everywhere.
+        - q: '★ Query: Products never ordered (NOT IN with a NULL-safe subquery)'
+          a: |
+            Exclude NULLs in the subquery so NOT IN behaves.
+            ```sql
+            CREATE TABLE products (id INTEGER PRIMARY KEY, title TEXT);
+            CREATE TABLE order_items (order_id INTEGER, product_id INTEGER);
+            INSERT INTO products VALUES (1,'Mouse'),(2,'Desk'),(3,'Lamp'),(4,'Pen');
+            INSERT INTO order_items VALUES (1,1),(1,3),(2,NULL);
+            SELECT title FROM products WHERE id NOT IN (SELECT product_id FROM order_items WHERE product_id IS NOT NULL) ORDER BY id;
+            ```
+            Output:
+            ```text
+            title
+            -----
+            Desk
+            Pen
+            (2 rows)
+            ```
+            Without `IS NOT NULL` the result would be empty. NOT EXISTS avoids the problem altogether.
+        - q: 'Query: IN with a multi-column (row value) subquery'
+          a: |
+            Row values compare several columns at once.
+            ```sql
+            CREATE TABLE stock (warehouse TEXT, sku TEXT, qty INTEGER);
+            CREATE TABLE recalls (warehouse TEXT, sku TEXT);
+            INSERT INTO stock VALUES ('W1','A',5),('W1','B',3),('W2','A',8),('W2','C',1);
+            INSERT INTO recalls VALUES ('W1','B'),('W2','A');
+            SELECT warehouse, sku, qty FROM stock WHERE (warehouse, sku) IN (SELECT warehouse, sku FROM recalls) ORDER BY warehouse;
+            ```
+            Output:
+            ```text
+            warehouse | sku | qty
+            ----------+-----+----
+            W1        | B   | 3
+            W2        | A   | 8
+            (2 rows)
+            ```
+            Row-value IN works in SQLite 3.15+, MySQL and PostgreSQL; not in SQL Server.
+        - q: 'Query: Customers who ordered in both January and February'
+          a: |
+            Two IN subqueries combined with AND.
+            ```sql
+            CREATE TABLE orders (id INTEGER PRIMARY KEY, customer TEXT, order_date TEXT);
+            INSERT INTO orders VALUES (1,'ann','2026-01-05'),(2,'ann','2026-02-07'),(3,'bob','2026-01-11'),(4,'cid','2026-02-20'),(5,'cid','2026-01-30');
+            SELECT DISTINCT customer FROM orders
+            WHERE customer IN (SELECT customer FROM orders WHERE order_date LIKE '2026-01%')
+              AND customer IN (SELECT customer FROM orders WHERE order_date LIKE '2026-02%')
+            ORDER BY customer;
+            ```
+            Output:
+            ```text
+            customer
+            --------
+            ann
+            cid
+            (2 rows)
+            ```
+            INTERSECT of the two lists is an equivalent answer.
+      - type: heading
+        text: Derived tables (subquery in FROM)
+      - type: qa
+        items:
+        - q: '★ Query: Average of department averages'
+          a: |
+            A derived table is a subquery in FROM that acts like a temporary table.
+            ```sql
+            CREATE TABLE employees (id INTEGER PRIMARY KEY, dept TEXT, salary INTEGER);
+            INSERT INTO employees VALUES (1,'QA',60000),(2,'QA',40000),(3,'Dev',90000),(4,'Dev',70000),(5,'Ops',30000);
+            SELECT ROUND(AVG(avg_sal), 2) AS avg_of_dept_avgs FROM (SELECT dept, AVG(salary) AS avg_sal FROM employees GROUP BY dept) AS d;
+            ```
+            Output:
+            ```text
+            avg_of_dept_avgs
+            ----------------
+            53333.33
+            (1 row)
+            ```
+            MySQL and PostgreSQL (before 16) require an alias on every derived table (`AS d`).
+        - q: 'Query: Filter on an aggregate using a derived table'
+          a: |
+            Wrap the grouped query and filter it like a table.
+            ```sql
+            CREATE TABLE orders (id INTEGER PRIMARY KEY, customer TEXT, amount INTEGER);
+            INSERT INTO orders VALUES (1,'ann',100),(2,'ann',300),(3,'bob',50),(4,'cid',600);
+            SELECT customer, total FROM (SELECT customer, SUM(amount) AS total FROM orders GROUP BY customer) AS t WHERE total >= 400 ORDER BY customer;
+            ```
+            Output:
+            ```text
+            customer | total
+            ---------+------
+            ann      | 400
+            cid      | 600
+            (2 rows)
+            ```
+            Equivalent to HAVING; useful when the filter uses a window function, which HAVING cannot.
+        - q: 'Query: Top 2 per group using a derived table with ROW_NUMBER'
+          a: |
+            Window functions cannot be filtered in WHERE directly — wrap them.
+            ```sql
+            CREATE TABLE employees (id INTEGER PRIMARY KEY, name TEXT, dept TEXT, salary INTEGER);
+            INSERT INTO employees VALUES (1,'Asha','QA',60000),(2,'Meera','QA',65000),(3,'Om','QA',50000),(4,'Ravi','Dev',90000),(5,'Lina','Dev',80000),(6,'Raj','Dev',70000);
+            SELECT dept, name, salary FROM (
+              SELECT dept, name, salary, ROW_NUMBER() OVER (PARTITION BY dept ORDER BY salary DESC) AS rn FROM employees
+            ) AS ranked WHERE rn <= 2 ORDER BY dept, rn;
+            ```
+            Output:
+            ```text
+            dept | name  | salary
+            -----+-------+-------
+            Dev  | Ravi  | 90000
+            Dev  | Lina  | 80000
+            QA   | Meera | 65000
+            QA   | Asha  | 60000
+            (4 rows)
+            ```
+            Same in MySQL 8 / PostgreSQL. Some databases (Snowflake, DuckDB, BigQuery) offer QUALIFY instead.
+  intermediate:
+    interview_questions:
+      blocks:
+      - type: heading
+        text: EXISTS
+      - type: qa
+        items:
+        - q: '★ Query: Departments that have at least one employee (EXISTS)'
+          a: |
+            EXISTS stops at the first match and returns true/false.
+            ```sql
+            CREATE TABLE departments (id INTEGER PRIMARY KEY, name TEXT);
+            CREATE TABLE employees (id INTEGER PRIMARY KEY, name TEXT, dept_id INTEGER);
+            INSERT INTO departments VALUES (1,'QA'),(2,'Dev'),(3,'HR');
+            INSERT INTO employees VALUES (1,'Asha',1),(2,'Ravi',1),(3,'Lina',2);
+            SELECT name FROM departments d WHERE EXISTS (SELECT 1 FROM employees e WHERE e.dept_id = d.id) ORDER BY id;
+            ```
+            Output:
+            ```text
+            name
+            ----
+            QA
+            Dev
+            (2 rows)
+            ```
+            `SELECT 1` vs `SELECT *` inside EXISTS makes no difference — only existence is checked.
+        - q: '★ Query: Departments with no employees (NOT EXISTS)'
+          a: |
+            NOT EXISTS is NULL-safe and usually the fastest anti-join.
+            ```sql
+            CREATE TABLE departments (id INTEGER PRIMARY KEY, name TEXT);
+            CREATE TABLE employees (id INTEGER PRIMARY KEY, name TEXT, dept_id INTEGER);
+            INSERT INTO departments VALUES (1,'QA'),(2,'Dev'),(3,'HR'),(4,'Legal');
+            INSERT INTO employees VALUES (1,'Asha',1),(2,'Lina',2),(3,'Tom',NULL);
+            SELECT name FROM departments d WHERE NOT EXISTS (SELECT 1 FROM employees e WHERE e.dept_id = d.id) ORDER BY id;
+            ```
+            Output:
+            ```text
+            name
+            -----
+            HR
+            Legal
+            (2 rows)
+            ```
+            Same everywhere.
+        - q: 'Query: Users who logged in but never purchased'
+          a: |
+            EXISTS and NOT EXISTS together.
+            ```sql
+            CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT);
+            CREATE TABLE logins (user_id INTEGER);
+            CREATE TABLE purchases (user_id INTEGER);
+            INSERT INTO users VALUES (1,'ann'),(2,'bob'),(3,'cid'),(4,'dee');
+            INSERT INTO logins VALUES (1),(2),(2),(3);
+            INSERT INTO purchases VALUES (1);
+            SELECT name FROM users u
+            WHERE EXISTS (SELECT 1 FROM logins l WHERE l.user_id = u.id)
+              AND NOT EXISTS (SELECT 1 FROM purchases p WHERE p.user_id = u.id)
+            ORDER BY u.id;
+            ```
+            Output:
+            ```text
+            name
+            ----
+            bob
+            cid
+            (2 rows)
+            ```
+            A typical funnel question; same everywhere.
+        - q: 'Query: EXISTS with an uncorrelated subquery'
+          a: |
+            If the subquery is not correlated, EXISTS is true or false for every row at once.
+            ```sql
+            CREATE TABLE config (key TEXT, value TEXT);
+            CREATE TABLE users (name TEXT);
+            INSERT INTO config VALUES ('maintenance','off');
+            INSERT INTO users VALUES ('ann'),('bob');
+            SELECT name FROM users WHERE EXISTS (SELECT 1 FROM config WHERE key='maintenance' AND value='on');
+            SELECT COUNT(*) AS visible FROM users WHERE NOT EXISTS (SELECT 1 FROM config WHERE key='maintenance' AND value='on');
+            ```
+            Output:
+            ```text
+            name
+            ----
+            (0 rows)
+
+            visible
+            -------
+            2
+            (1 row)
+            ```
+            Forgetting the correlation (`WHERE e.dept_id = d.id`) is a common bug — it returns all rows or none.
+      - type: heading
+        text: Correlated subqueries
+      - type: qa
+        items:
+        - q: '★ Query: Employees earning more than their department average'
+          a: |
+            The subquery uses the outer row's department.
+            ```sql
+            CREATE TABLE employees (id INTEGER PRIMARY KEY, name TEXT, dept TEXT, salary INTEGER);
+            INSERT INTO employees VALUES (1,'Asha','QA',60000),(2,'Meera','QA',50000),(3,'Om','QA',70000),(4,'Ravi','Dev',90000),(5,'Lina','Dev',70000);
+            SELECT e.name, e.dept, e.salary FROM employees e
+            WHERE e.salary > (SELECT AVG(i.salary) FROM employees i WHERE i.dept = e.dept)
+            ORDER BY e.dept, e.salary DESC;
+            ```
+            Output:
+            ```text
+            name | dept | salary
+            -----+------+-------
+            Ravi | Dev  | 90000
+            Om   | QA   | 70000
+            (2 rows)
+            ```
+            Same everywhere. Window version: compare with `AVG(salary) OVER (PARTITION BY dept)`.
+        - q: '★ Query: Highest-paid employee per department (correlated)'
+          a: |
+            Keep rows whose salary equals their department's maximum.
+            ```sql
+            CREATE TABLE employees (id INTEGER PRIMARY KEY, name TEXT, dept TEXT, salary INTEGER);
+            INSERT INTO employees VALUES (1,'Asha','QA',60000),(2,'Meera','QA',65000),(3,'Ravi','Dev',90000),(4,'Lina','Dev',85000),(5,'Om','Ops',40000);
+            SELECT e.dept, e.name, e.salary FROM employees e
+            WHERE e.salary = (SELECT MAX(salary) FROM employees WHERE dept = e.dept)
+            ORDER BY e.dept;
+            ```
+            Output:
+            ```text
+            dept | name  | salary
+            -----+-------+-------
+            Dev  | Ravi  | 90000
+            Ops  | Om    | 40000
+            QA   | Meera | 65000
+            (3 rows)
+            ```
+            Same everywhere.
+        - q: 'Query: Count of orders per customer in the SELECT list'
+          a: |
+            A correlated scalar subquery per outer row.
+            ```sql
+            CREATE TABLE customers (id INTEGER PRIMARY KEY, name TEXT);
+            CREATE TABLE orders (id INTEGER PRIMARY KEY, customer_id INTEGER);
+            INSERT INTO customers VALUES (1,'Ann'),(2,'Bob'),(3,'Cid');
+            INSERT INTO orders VALUES (1,1),(2,1),(3,3);
+            SELECT name, (SELECT COUNT(*) FROM orders o WHERE o.customer_id = c.id) AS order_count FROM customers c ORDER BY id;
+            ```
+            Output:
+            ```text
+            name | order_count
+            -----+------------
+            Ann  | 2
+            Bob  | 0
+            Cid  | 1
+            (3 rows)
+            ```
+            Customers with no orders get 0 (COUNT of an empty set). LEFT JOIN + GROUP BY is the set-based alternative.
+        - q: 'Query: Rank without window functions (correlated count)'
+          a: |
+            Rank = 1 + number of rows with a higher value.
+            ```sql
+            CREATE TABLE scores (player TEXT, points INTEGER);
+            INSERT INTO scores VALUES ('ann',90),('bob',75),('cid',90),('dee',60);
+            SELECT player, points, 1 + (SELECT COUNT(*) FROM scores s2 WHERE s2.points > s1.points) AS rnk
+            FROM scores s1 ORDER BY rnk, player;
+            ```
+            Output:
+            ```text
+            player | points | rnk
+            -------+--------+----
+            ann    | 90     | 1
+            cid    | 90     | 1
+            bob    | 75     | 3
+            dee    | 60     | 4
+            (4 rows)
+            ```
+            This gives RANK() semantics (ties share a rank, then a gap). Useful on old MySQL 5.7.
+        - q: 'Query: Dense rank without window functions'
+          a: |
+            Count distinct higher values.
+            ```sql
+            CREATE TABLE scores (player TEXT, points INTEGER);
+            INSERT INTO scores VALUES ('ann',90),('bob',75),('cid',90),('dee',60);
+            SELECT player, points, (SELECT COUNT(DISTINCT points) FROM scores s2 WHERE s2.points >= s1.points) AS dense_rnk
+            FROM scores s1 ORDER BY dense_rnk, player;
+            ```
+            Output:
+            ```text
+            player | points | dense_rnk
+            -------+--------+----------
+            ann    | 90     | 1
+            cid    | 90     | 1
+            bob    | 75     | 2
+            dee    | 60     | 3
+            (4 rows)
+            ```
+            Equivalent to DENSE_RANK() OVER (ORDER BY points DESC).
+        - q: 'Query: Latest status per ticket (correlated MAX on a timestamp)'
+          a: |
+            Pick each ticket's row with the newest change time.
+            ```sql
+            CREATE TABLE ticket_history (ticket_id INTEGER, status TEXT, changed_at TEXT);
+            INSERT INTO ticket_history VALUES (1,'OPEN','2026-03-01 09:00'),(1,'IN_PROGRESS','2026-03-02 10:00'),(1,'DONE','2026-03-04 12:00'),(2,'OPEN','2026-03-03 08:00'),(2,'BLOCKED','2026-03-05 16:30');
+            SELECT h.ticket_id, h.status FROM ticket_history h
+            WHERE h.changed_at = (SELECT MAX(changed_at) FROM ticket_history WHERE ticket_id = h.ticket_id)
+            ORDER BY h.ticket_id;
+            ```
+            Output:
+            ```text
+            ticket_id | status
+            ----------+--------
+            1         | DONE
+            2         | BLOCKED
+            (2 rows)
+            ```
+            Same everywhere. An index on (ticket_id, changed_at) makes this fast.
+        - q: 'Query: Running count with a correlated subquery'
+          a: |
+            Count rows up to and including the current one.
+            ```sql
+            CREATE TABLE signups (id INTEGER PRIMARY KEY, day TEXT);
+            INSERT INTO signups VALUES (1,'2026-03-01'),(2,'2026-03-01'),(3,'2026-03-02'),(4,'2026-03-04');
+            SELECT DISTINCT day, (SELECT COUNT(*) FROM signups s2 WHERE s2.day <= s1.day) AS cumulative FROM signups s1 ORDER BY day;
+            ```
+            Output:
+            ```text
+            day        | cumulative
+            -----------+-----------
+            2026-03-01 | 2
+            2026-03-02 | 3
+            2026-03-04 | 4
+            (3 rows)
+            ```
+            Window version: `COUNT(*) OVER (ORDER BY day)` with the default RANGE frame.
+      - type: heading
+        text: ANY and ALL
+      - type: qa
+        items:
+        - q: 'Query: Greater than ALL (emulated with MAX)'
+          a: |
+            `> ALL (subquery)` means greater than the largest value.
+            ```sql
+            CREATE TABLE employees (id INTEGER PRIMARY KEY, name TEXT, dept TEXT, salary INTEGER);
+            INSERT INTO employees VALUES (1,'Asha','QA',60000),(2,'Meera','QA',65000),(3,'Ravi','Dev',90000),(4,'Lina','Dev',62000);
+            SELECT name, salary FROM employees WHERE salary > (SELECT MAX(salary) FROM employees WHERE dept = 'QA');
+            ```
+            Output:
+            ```text
+            name | salary
+            -----+-------
+            Ravi | 90000
+            (1 row)
+            ```
+            MySQL and PostgreSQL support `salary > ALL (SELECT salary FROM employees WHERE dept='QA')` directly; SQLite does not have ANY/ALL. Careful: `> ALL` of an empty set is TRUE, but `> MAX` of an empty set is NULL.
+        - q: 'Query: Greater than ANY (emulated with MIN)'
+          a: |
+            `> ANY (subquery)` means greater than at least one value — i.e. greater than the minimum.
+            ```sql
+            CREATE TABLE employees (id INTEGER PRIMARY KEY, name TEXT, dept TEXT, salary INTEGER);
+            INSERT INTO employees VALUES (1,'Asha','QA',60000),(2,'Meera','QA',65000),(3,'Ravi','Dev',90000),(4,'Lina','Dev',62000),(5,'Om','Dev',55000);
+            SELECT name, salary FROM employees WHERE dept = 'Dev' AND salary > (SELECT MIN(salary) FROM employees WHERE dept = 'QA') ORDER BY salary;
+            ```
+            Output:
+            ```text
+            name | salary
+            -----+-------
+            Lina | 62000
+            Ravi | 90000
+            (2 rows)
+            ```
+            `= ANY (...)` is the same as IN. PostgreSQL also accepts arrays: `salary > ANY(ARRAY[60000, 65000])`.
+  advanced:
+    interview_questions:
+      blocks:
+      - type: heading
+        text: Subqueries in DML and tricky cases
+      - type: qa
+        items:
+        - q: '★ Query: UPDATE using a subquery'
+          a: |
+            Give a raise to everyone in departments located in Pune.
+            ```sql
+            CREATE TABLE departments (id INTEGER PRIMARY KEY, city TEXT);
+            CREATE TABLE employees (id INTEGER PRIMARY KEY, name TEXT, dept_id INTEGER, salary INTEGER);
+            INSERT INTO departments VALUES (1,'Pune'),(2,'Delhi');
+            INSERT INTO employees VALUES (1,'Asha',1,60000),(2,'Ravi',2,70000),(3,'Meera',1,50000);
+            UPDATE employees SET salary = salary * 1.1 WHERE dept_id IN (SELECT id FROM departments WHERE city = 'Pune');
+            SELECT name, salary FROM employees ORDER BY id;
+            ```
+            Output:
+            ```text
+            name  | salary
+            ------+------------------
+            Asha  | 66000
+            Ravi  | 70000
+            Meera | 55000.00000000001
+            (3 rows)
+            ```
+            Floating-point trap: 50000 * 1.1 = 55000.00000000001, so SQLite's INTEGER affinity cannot turn it back into an integer (66000.0 could be). Use integer maths (`salary * 11 / 10`) or DECIMAL/NUMERIC columns for money; MySQL/PostgreSQL INT columns round the value on assignment. MySQL forbids a subquery on the same table you update (error 1093); wrap it in a derived table.
+        - q: 'Query: UPDATE with a correlated subquery'
+          a: |
+            Set each customer's total from the orders table.
+            ```sql
+            CREATE TABLE customers (id INTEGER PRIMARY KEY, name TEXT, total INTEGER DEFAULT 0);
+            CREATE TABLE orders (id INTEGER PRIMARY KEY, customer_id INTEGER, amount INTEGER);
+            INSERT INTO customers (id, name) VALUES (1,'Ann'),(2,'Bob'),(3,'Cid');
+            INSERT INTO orders VALUES (1,1,100),(2,1,50),(3,2,70);
+            UPDATE customers SET total = COALESCE((SELECT SUM(amount) FROM orders o WHERE o.customer_id = customers.id), 0);
+            SELECT * FROM customers ORDER BY id;
+            ```
+            Output:
+            ```text
+            id | name | total
+            ---+------+------
+            1  | Ann  | 150
+            2  | Bob  | 70
+            3  | Cid  | 0
+            (3 rows)
+            ```
+            PostgreSQL also has `UPDATE … FROM`; MySQL has `UPDATE customers c JOIN (…) t ON …`. SQLite 3.33+ supports UPDATE … FROM too.
+        - q: '★ Query: DELETE using NOT EXISTS (remove orphan rows)'
+          a: |
+            Delete child rows whose parent no longer exists.
+            ```sql
+            CREATE TABLE customers (id INTEGER PRIMARY KEY);
+            CREATE TABLE orders (id INTEGER PRIMARY KEY, customer_id INTEGER);
+            INSERT INTO customers VALUES (1),(2);
+            INSERT INTO orders VALUES (10,1),(11,2),(12,3),(13,4);
+            DELETE FROM orders WHERE NOT EXISTS (SELECT 1 FROM customers c WHERE c.id = orders.customer_id);
+            SELECT * FROM orders ORDER BY id;
+            ```
+            Output:
+            ```text
+            id | customer_id
+            ---+------------
+            10 | 1
+            11 | 2
+            (2 rows)
+            ```
+            Same in PostgreSQL; MySQL also allows `DELETE o FROM orders o LEFT JOIN customers c ON … WHERE c.id IS NULL`.
+        - q: 'Query: INSERT … SELECT with a subquery filter'
+          a: |
+            Copy only the rows that are not already in the target.
+            ```sql
+            CREATE TABLE staging (email TEXT);
+            CREATE TABLE users (email TEXT PRIMARY KEY);
+            INSERT INTO staging VALUES ('a@x.com'),('b@x.com'),('c@x.com');
+            INSERT INTO users VALUES ('b@x.com');
+            INSERT INTO users (email) SELECT email FROM staging s WHERE NOT EXISTS (SELECT 1 FROM users u WHERE u.email = s.email);
+            SELECT email FROM users ORDER BY email;
+            ```
+            Output:
+            ```text
+            email
+            -------
+            a@x.com
+            b@x.com
+            c@x.com
+            (3 rows)
+            ```
+            `INSERT … ON CONFLICT DO NOTHING` (SQLite/PostgreSQL) or `INSERT IGNORE` (MySQL) is the shortcut.
+        - q: 'Query: Subquery in HAVING'
+          a: |
+            Departments whose average beats the company average.
+            ```sql
+            CREATE TABLE employees (id INTEGER PRIMARY KEY, dept TEXT, salary INTEGER);
+            INSERT INTO employees VALUES (1,'QA',60000),(2,'QA',50000),(3,'Dev',90000),(4,'Dev',80000),(5,'Ops',40000);
+            SELECT dept, AVG(salary) AS avg_sal FROM employees GROUP BY dept
+            HAVING AVG(salary) > (SELECT AVG(salary) FROM employees) ORDER BY dept;
+            ```
+            Output:
+            ```text
+            dept | avg_sal
+            -----+--------
+            Dev  | 85000.0
+            (1 row)
+            ```
+            Company average = 64000. Same everywhere.
+        - q: 'Query: Nested subqueries (three levels)'
+          a: |
+            Employees in the department that has the highest average salary.
+            ```sql
+            CREATE TABLE employees (id INTEGER PRIMARY KEY, name TEXT, dept TEXT, salary INTEGER);
+            INSERT INTO employees VALUES (1,'Asha','QA',60000),(2,'Meera','QA',50000),(3,'Ravi','Dev',90000),(4,'Lina','Dev',80000),(5,'Om','Ops',40000);
+            SELECT name FROM employees WHERE dept = (
+              SELECT dept FROM employees GROUP BY dept HAVING AVG(salary) = (
+                SELECT MAX(a) FROM (SELECT AVG(salary) AS a FROM employees GROUP BY dept)
+              )
+            ) ORDER BY name;
+            ```
+            Output:
+            ```text
+            name
+            ----
+            Lina
+            Ravi
+            (2 rows)
+            ```
+            Readable alternative: a CTE with RANK(). If two departments tie, `dept = (…)` fails in PostgreSQL/MySQL (more than one row) — use IN.
+        - q: 'Query: Correlated subquery vs JOIN — same result'
+          a: |
+            Interviewers like you to show both forms.
+            ```sql
+            CREATE TABLE customers (id INTEGER PRIMARY KEY, name TEXT, city TEXT);
+            CREATE TABLE orders (id INTEGER PRIMARY KEY, customer_id INTEGER, amount INTEGER);
+            INSERT INTO customers VALUES (1,'Ann','Pune'),(2,'Bob','Delhi');
+            INSERT INTO orders VALUES (1,1,100),(2,2,200),(3,1,50);
+            SELECT o.id, (SELECT c.city FROM customers c WHERE c.id = o.customer_id) AS city FROM orders o ORDER BY o.id;
+            SELECT o.id, c.city FROM orders o JOIN customers c ON c.id = o.customer_id ORDER BY o.id;
+            ```
+            Output:
+            ```text
+            id | city
+            ---+------
+            1  | Pune
+            2  | Delhi
+            3  | Pune
+            (3 rows)
+
+            id | city
+            ---+------
+            1  | Pune
+            2  | Delhi
+            3  | Pune
+            (3 rows)
+            ```
+            Optimizers usually turn the correlated scalar subquery into a join; the JOIN is easier to extend with more columns.
+        - q: 'Query: Second highest salary with a subquery'
+          a: |
+            Max salary that is lower than the overall max.
+            ```sql
+            CREATE TABLE employees (id INTEGER PRIMARY KEY, name TEXT, salary INTEGER);
+            INSERT INTO employees VALUES (1,'Asha',60000),(2,'Ravi',90000),(3,'Meera',75000),(4,'Lina',90000);
+            SELECT MAX(salary) AS second_highest FROM employees WHERE salary < (SELECT MAX(salary) FROM employees);
+            ```
+            Output:
+            ```text
+            second_highest
+            --------------
+            75000
+            (1 row)
+            ```
+            Returns NULL when there is no second value — which most graders expect. See the classic-questions bank for Nth highest.
+        - q: 'Query: Rows whose value appears more than once (IN + GROUP BY subquery)'
+          a: |
+            Return the full duplicate rows, not just the duplicate values.
+            ```sql
+            CREATE TABLE users (id INTEGER PRIMARY KEY, email TEXT, name TEXT);
+            INSERT INTO users VALUES (1,'a@x.com','Ann'),(2,'b@x.com','Bob'),(3,'a@x.com','Ann K'),(4,'c@x.com','Cid');
+            SELECT id, email, name FROM users WHERE email IN (SELECT email FROM users GROUP BY email HAVING COUNT(*) > 1) ORDER BY id;
+            ```
+            Output:
+            ```text
+            id | email   | name
+            ---+---------+------
+            1  | a@x.com | Ann
+            3  | a@x.com | Ann K
+            (2 rows)
+            ```
+            Same everywhere; `COUNT(*) OVER (PARTITION BY email) > 1` is the window version.
+        - q: 'Query: Subquery with LIMIT inside IN'
+          a: |
+            Customers who placed one of the 3 largest orders.
+            ```sql
+            CREATE TABLE orders (id INTEGER PRIMARY KEY, customer TEXT, amount INTEGER);
+            INSERT INTO orders VALUES (1,'ann',500),(2,'bob',900),(3,'cid',300),(4,'ann',800),(5,'dee',100);
+            SELECT DISTINCT customer FROM orders WHERE id IN (SELECT id FROM orders ORDER BY amount DESC LIMIT 3) ORDER BY customer;
+            ```
+            Output:
+            ```text
+            customer
+            --------
+            ann
+            bob
+            (2 rows)
+            ```
+            MySQL does not allow LIMIT inside an IN subquery (error 1235) — wrap it: `IN (SELECT id FROM (SELECT id … LIMIT 3) t)`. PostgreSQL allows it.

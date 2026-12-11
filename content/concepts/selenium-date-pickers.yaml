@@ -1,0 +1,315 @@
+slug: selenium-date-pickers
+title: Selenium Date Pickers — Native Date Inputs, Locale Traps and Calendar Widgets
+summary: 'Set dates reliably: understand why typing into <input type=date> depends on the browser''s locale, set ISO values
+  with events when typing is not the point, and navigate calendar widgets month by month to click the right day.'
+baseDifficulty: intermediate
+estMinutes: 30
+technologies:
+- selenium
+- java
+- python
+techVersionNote: Selenium 4.54.0 (Java and Python), JUnit 6.1.3, Surefire 3.6.1, Java 21 (release 17), pytest 9.2.0, Chrome
+  158 headless.
+provenance:
+  authorKind: ai
+  model: claude-opus-5-5
+  promptVersion: deep-selenium-1
+prerequisites:
+- slug: selenium-javascript-executor
+  strength: recommended
+- slug: selenium-practice-widgets-site
+  strength: recommended
+objectives:
+  beginner:
+  - Pick a date in a calendar widget.
+  intermediate:
+  - Avoid locale traps with native date inputs.
+references:
+- url: https://developer.mozilla.org/en-US/docs/Web/HTML/Element/input/date
+  title: input type=date
+  publisher: MDN
+  isOfficial: false
+- url: https://www.selenium.dev/documentation/webdriver/
+  title: WebDriver documentation
+  publisher: Selenium
+  isOfficial: true
+levels:
+  beginner:
+    what_is:
+      blocks:
+      - type: paragraph
+        text: 'There are two kinds of date picker. The native `<input type="date">` shows the date in the browser''s locale
+          but always stores `yyyy-mm-dd`. A calendar widget is custom HTML: an input that opens a month view with previous/next
+          buttons and day buttons.'
+    why_exists:
+      blocks:
+      - type: paragraph
+        text: 'Booking, reporting and HR applications are full of dates, and date tests are classic sources of flaky failures:
+          a test typed in US order works on one machine and enters a different date on another; a calendar test that clicks
+          "15" picks the wrong month next month.'
+    simple_explanation:
+      blocks:
+      - type: table
+        headers:
+        - Widget
+        - Reliable approach
+        rows:
+        - - Native date input, testing typing
+          - Type in the locale's order — and fix the locale in the browser options
+        - - Native date input, date is only set-up
+          - Set the ISO value with JavaScript and dispatch input/change events
+        - - Calendar widget
+          - Open it, read the month header, click next/prev until it matches, click the day by a data attribute
+        - - Read-only text input of a widget
+          - Never type; use the widget
+      - type: callout
+        tone: warning
+        text: We typed `03152027` meaning 15 March 2027. The browser in our run used day/month order and stored 2027-12-03
+          — a wrong date, no error. On an en-US browser the same keys give 2027-03-15.
+    practical_implementation:
+      blocks:
+      - type: callout
+        tone: note
+        text: 'Run the practice widgets site first (`node practice-widgets.mjs`, lesson selenium-practice-widgets-site). The
+          tests read its address from the `WIDGETS_URL` environment variable and default to http://localhost:3335. Java: `mvn
+          test -Dtest=ClassName`. Python: `pip install selenium pytest`, then `pytest tests/` from the project folder.'
+      - type: code
+        language: xml
+        caption: pom.xml
+        code: |
+          <?xml version="1.0" encoding="UTF-8"?>
+          <project xmlns="http://maven.apache.org/POM/4.0.0">
+            <modelVersion>4.0.0</modelVersion>
+            <groupId>com.example</groupId>
+            <artifactId>widget-tests</artifactId>
+            <version>1.0-SNAPSHOT</version>
+
+            <properties>
+              <maven.compiler.release>17</maven.compiler.release>
+              <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
+            </properties>
+
+            <dependencies>
+              <dependency>
+                <groupId>org.seleniumhq.selenium</groupId>
+                <artifactId>selenium-java</artifactId>
+                <version>4.54.0</version>
+                <scope>test</scope>
+              </dependency>
+              <dependency>
+                <groupId>org.junit.jupiter</groupId>
+                <artifactId>junit-jupiter</artifactId>
+                <version>6.1.3</version>
+                <scope>test</scope>
+              </dependency>
+            </dependencies>
+
+            <build>
+              <plugins>
+                <plugin>
+                  <groupId>org.apache.maven.plugins</groupId>
+                  <artifactId>maven-surefire-plugin</artifactId>
+                  <version>3.6.1</version>
+                </plugin>
+              </plugins>
+            </build>
+          </project>
+      - type: code
+        language: java
+        caption: src/test/java/com/example/widgets/WidgetsBase.java
+        code: |
+          package com.example.widgets;
+
+          import java.time.Duration;
+          import org.junit.jupiter.api.AfterEach;
+          import org.junit.jupiter.api.BeforeEach;
+          import org.openqa.selenium.WebDriver;
+          import org.openqa.selenium.chrome.ChromeDriver;
+          import org.openqa.selenium.chrome.ChromeOptions;
+          import org.openqa.selenium.support.ui.WebDriverWait;
+
+          /** Starts a headless Chrome for each test and points it at the practice widgets site. */
+          abstract class WidgetsBase {
+
+              static final String BASE_URL = System.getenv().getOrDefault("WIDGETS_URL", "http://localhost:3335");
+              WebDriver driver;
+              WebDriverWait wait;
+
+              ChromeOptions options() {
+                  return new ChromeOptions().addArguments("--headless=new", "--window-size=1280,900");
+              }
+
+              @BeforeEach
+              void startBrowser() {
+                  driver = new ChromeDriver(options());
+                  wait = new WebDriverWait(driver, Duration.ofSeconds(5));
+              }
+
+              @AfterEach
+              void quitBrowser() {
+                  if (driver != null) {
+                      driver.quit();
+                  }
+              }
+
+              void open(String path) {
+                  driver.get(BASE_URL + path);
+              }
+          }
+      - type: code
+        language: python
+        caption: tests/conftest.py
+        code: |
+          import os
+
+          import pytest
+          from selenium import webdriver
+          from selenium.webdriver.support.ui import WebDriverWait
+
+          BASE_URL = os.environ.get("WIDGETS_URL", "http://localhost:3335")
+
+
+          @pytest.fixture
+          def driver():
+              options = webdriver.ChromeOptions()
+              options.add_argument("--headless=new")
+              options.add_argument("--window-size=1280,900")
+              driver = webdriver.Chrome(options=options)
+              yield driver
+              driver.quit()
+
+
+          @pytest.fixture
+          def wait(driver):
+              return WebDriverWait(driver, 5)
+
+
+          @pytest.fixture
+          def open_page(driver):
+              return lambda path: driver.get(BASE_URL + path)
+      - type: code
+        language: java
+        caption: src/test/java/com/example/widgets/DatePickerTest.java
+        code: |
+          package com.example.widgets;
+
+          import static org.junit.jupiter.api.Assertions.assertEquals;
+
+          import java.time.LocalDate;
+          import java.time.YearMonth;
+          import java.time.format.DateTimeFormatter;
+          import java.util.Locale;
+          import org.junit.jupiter.api.Test;
+          import org.openqa.selenium.By;
+          import org.openqa.selenium.JavascriptExecutor;
+          import org.openqa.selenium.WebElement;
+
+          class DatePickerTest extends WidgetsBase {
+
+              @Test
+              void nativeDateInputDependsOnTheBrowserLocale() {
+                  open("/datepicker");
+                  WebElement date = driver.findElement(By.id("native-date"));
+                  date.sendKeys("03152027");                    // meant as mm dd yyyy
+                  // en-US gives 2027-03-15; a dd/mm/yyyy locale (our run) gives 2027-12-03: day 03, month 15 clamped to 12.
+                  System.out.println("Typed date became " + date.getDomProperty("value"));
+
+                  // Locale-proof: set the ISO value and fire the events the page listens for.
+                  ((JavascriptExecutor) driver).executeScript("""
+                      arguments[0].value = arguments[1];
+                      arguments[0].dispatchEvent(new Event('input', {bubbles: true}));
+                      arguments[0].dispatchEvent(new Event('change', {bubbles: true}));
+                      """, date, "2027-03-15");
+                  assertEquals("2027-03-15", driver.findElement(By.id("native-value")).getText());
+              }
+
+              @Test
+              void pickADateInACalendarWidget() {
+                  LocalDate target = LocalDate.now().plusMonths(3).withDayOfMonth(15);
+                  open("/datepicker");
+                  driver.findElement(By.id("dp-input")).click();
+
+                  DateTimeFormatter header = DateTimeFormatter.ofPattern("MMMM yyyy", Locale.ENGLISH);
+                  for (int i = 0; i < 24; i++) {                                         // a safety limit, not an endless loop
+                      YearMonth shown = YearMonth.parse(driver.findElement(By.id("dp-month")).getText(), header);
+                      if (shown.equals(YearMonth.from(target))) {
+                          break;
+                      }
+                      driver.findElement(By.id(shown.isBefore(YearMonth.from(target)) ? "dp-next" : "dp-prev")).click();
+                  }
+                  driver.findElement(By.cssSelector("button.dp-day[data-date='" + target + "']")).click();
+
+                  assertEquals(target.toString(), driver.findElement(By.id("dp-value")).getText());
+                  assertEquals(target.format(DateTimeFormatter.ofPattern("dd/MM/yyyy")),
+                      driver.findElement(By.id("dp-input")).getDomProperty("value"));
+              }
+          }
+      - type: code
+        language: python
+        caption: tests/test_date_pickers.py
+        code: |
+          from datetime import date, datetime
+
+          from selenium.webdriver.common.by import By
+
+
+          def test_pick_a_date_in_the_calendar(driver, open_page):
+              target = date(2027, 2, 14)
+              open_page("/datepicker?start=2026-12")  # the widget opens on December 2026
+              driver.find_element(By.ID, "dp-input").click()
+              for _ in range(24):
+                  shown = datetime.strptime(driver.find_element(By.ID, "dp-month").text, "%B %Y").date()
+                  if (shown.year, shown.month) == (target.year, target.month):
+                      break
+                  later = (shown.year, shown.month) < (target.year, target.month)
+                  driver.find_element(By.ID, "dp-next" if later else "dp-prev").click()
+              driver.find_element(By.CSS_SELECTOR, f"button.dp-day[data-date='{target.isoformat()}']").click()
+
+              assert driver.find_element(By.ID, "dp-value").text == "2027-02-14"
+              assert driver.find_element(By.ID, "dp-input").get_property("value") == "14/02/2027"
+      - type: callout
+        tone: tip
+        text: 'When a tester uses this: Compute dates relative to today (plus 3 months, next Monday) so tests do not expire,
+          but open the widget on a fixed month when you need repeatable screenshots (the practice widget accepts ?start=YYYY-MM).
+          Always assert the stored value, not just the text in the box.'
+    common_mistakes:
+      blocks:
+      - type: list
+        items:
+        - '**Typing a fixed format** that only matches your own machine''s locale.'
+        - '**Clicking a day by its number** — `//button[text()=''15'']` may match the previous or next month''s overflow days.'
+        - '**Hard-coding a date in the past** — the test breaks when the app forbids past dates.'
+        - '**Setting value with JavaScript without events** — the app never sees the change.'
+        - '**An endless month loop** — always cap the number of clicks.'
+    exercises_beginner:
+      blocks:
+      - type: exercise
+        prompt: Why does the calendar test use `data-date` instead of the day number?
+        solution: data-date contains the full ISO date, so it is unique and unambiguous across months.
+    topic_assessment:
+      blocks:
+      - type: qa
+        items:
+        - q: What value format does input type=date always use?
+          a: yyyy-mm-dd, whatever the display format.
+  intermediate:
+    internals:
+      blocks:
+      - type: paragraph
+        text: Chrome renders the native date input with segments (day, month, year) ordered by the browser locale, which on
+          many systems follows the operating system's regional settings. Each typed digit goes into the focused segment and
+          invalid values are clamped (month 15 became 12 in our run). The `value` property is always ISO, which is why reading
+          it is reliable even when typing is not.
+    scenarios:
+      blocks:
+      - type: paragraph
+        text: 'A leave-request suite passed in Bangalore and failed in the US office: testers typed dd/mm. Setting `--lang=en-GB`
+          for the date-typing test and using ISO values everywhere else made it pass everywhere, and a separate test kept
+          checking the typing path in one known locale.'
+    exercises_intermediate:
+      blocks:
+      - type: exercise
+        prompt: Write `void pickDate(LocalDate d)` for the calendar widget that also works going backwards in time.
+        solution: 'Read YearMonth from the header with `DateTimeFormatter.ofPattern("MMMM yyyy", Locale.ENGLISH)`; click #dp-prev
+          when the shown month is after the target, #dp-next when before; stop at most after 120 clicks; then click `button.dp-day[data-date=''"
+          + d + "'']`.'

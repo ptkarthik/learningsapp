@@ -1,0 +1,164 @@
+slug: git-cherry-pick
+title: 'Git: Cherry-pick — Copying a Fix to Another Branch'
+summary: Copy single commits between branches with git cherry-pick, record the source with -x, pick ranges, handle conflicts
+  and know when a merge is better.
+baseDifficulty: intermediate
+estMinutes: 25
+technologies:
+- git
+techVersionNote: Git 2.45.2. Every command was run in a scratch repository on 2026-12-07; commit hashes will differ on your
+  machine.
+provenance:
+  authorKind: ai
+  model: claude-opus-5-5
+  promptVersion: deep-devops-1
+prerequisites:
+- slug: git-basics
+  strength: recommended
+objectives:
+  beginner:
+  - Copy one commit to a release branch.
+  - Record where it came from with -x.
+  intermediate:
+  - Pick ranges and resolve cherry-pick conflicts.
+  - Avoid duplicate commits when branches are later merged.
+references:
+- url: https://git-scm.com/docs/git-cherry-pick
+  title: git-cherry-pick
+  publisher: git-scm.com
+  isOfficial: true
+- url: https://git-scm.com/docs/git-log
+  title: git-log
+  publisher: git-scm.com
+  isOfficial: true
+levels:
+  beginner:
+    what_is:
+      blocks:
+      - type: paragraph
+        text: '`git cherry-pick <commit>` applies the change introduced by one commit onto your current branch as a new commit.'
+    why_exists:
+      blocks:
+      - type: paragraph
+        text: Release branches should only receive specific fixes, not everything on main. A test fix or a new regression
+          test often needs to go to `release/1.0` too.
+      - type: callout
+        tone: tip
+        text: Back-porting a test that covers a hotfix; copying a CI fix to every maintained release branch; rescuing one
+          good commit from an abandoned branch.
+        title: When a tester uses this
+    analogy:
+      blocks:
+      - type: paragraph
+        text: Photocopying one page from a colleague's notebook into yours, with a note saying where it came from.
+    simple_explanation:
+      blocks:
+      - type: table
+        headers:
+        - Command
+        - Use
+        rows:
+        - - '`git cherry-pick abc123`'
+          - Copy one commit
+        - - '`git cherry-pick -x abc123`'
+          - Add "(cherry picked from commit …)" to the message
+        - - '`git cherry-pick A^..B`'
+          - Copy a range A through B
+        - - '`git cherry-pick -n abc123`'
+          - Apply without committing
+        - - '`git cherry-pick --continue / --abort / --skip`'
+          - After a conflict
+        - - '`git log --cherry-pick --oneline main...release`'
+          - Hide commits already copied
+    practical_implementation:
+      blocks:
+      - type: heading
+        text: Worked example — copy a smoke test to release/1.0
+      - type: code
+        language: bash
+        caption: Commit on main, pick onto the release branch
+        code: |
+          git branch release/1.0 HEAD~4
+          printf 'def test_smoke():\n    assert True\n' > test_smoke.py
+          git add test_smoke.py && git commit -qm "Add smoke test"
+          git switch -q release/1.0 && git cherry-pick -x main > /dev/null && git log -1 --format='%s%n%b'
+      - type: code
+        language: text
+        caption: Output
+        code: |
+          Add smoke test
+          (cherry picked from commit 34a87e6c31fd8e87b84957d160957a62c63141bc)
+      - type: paragraph
+        text: The `-x` line lets anyone reading the release branch find the original commit — and tools such as `git log --grep`
+          can check that every hotfix landed on main too.
+    common_mistakes:
+      blocks:
+      - type: list
+        items:
+        - Cherry-picking a commit that depends on earlier commits that are not on the target branch.
+        - Forgetting `-x`, so nobody can tell the release commit and main commit are the same change.
+        - Cherry-picking big features instead of merging a branch.
+    exercises_beginner:
+      blocks:
+      - type: exercise
+        prompt: Copy commits `a1`, `b2`, `c3` (in that order) to `release/2.1`.
+        solution: '`git switch release/2.1 && git cherry-pick -x a1 b2 c3` (or `a1^..c3` if they are consecutive).'
+      - type: exercise
+        prompt: A cherry-pick stopped with a conflict and you decide it is not worth it.
+        solution: '`git cherry-pick --abort`.'
+    interview_questions:
+      blocks:
+      - type: qa
+        items:
+        - q: When would you cherry-pick instead of merge?
+          a: When only one or a few specific commits should move — typically fixes to a release branch.
+    topic_assessment:
+      blocks:
+      - type: qa
+        items:
+        - q: What does `-x` add?
+          a: A line naming the original commit hash.
+        - q: Does cherry-pick keep the original hash?
+          a: No, it creates a new commit with a new hash.
+  intermediate:
+    internals:
+      blocks:
+      - type: paragraph
+        text: 'Cherry-pick computes the diff between the commit and its parent and applies it with a three-way merge against
+          your branch. For a merge commit you must choose which parent is the mainline: `-m 1`. Because the copy has a different
+          hash, Git later recognises it by patch id: `git cherry` and `log --cherry-pick` compare patch ids to tell you which
+          commits are already present.'
+    practical_implementation:
+      blocks:
+      - type: steps
+        items:
+        - title: Fix on main first
+          text: Merge the fix to main through a PR.
+        - title: Pick with -x
+          text: Onto each release branch; open small PRs so CI runs there.
+        - title: Check coverage
+          text: '`git log --oneline --cherry-pick --right-only release/1.0...main` lists main commits not yet on the release
+            branch.'
+    scenarios:
+      blocks:
+      - type: qa
+        items:
+        - q: A hotfix was committed directly on release/1.0 and never reached main.
+          a: Cherry-pick it forward to main with `-x`; add a pipeline check that release-only commits are flagged.
+    common_mistakes:
+      blocks:
+      - type: list
+        items:
+        - Picking a merge commit without `-m`.
+        - Resolving a cherry-pick conflict by taking the whole release file and losing release-specific settings.
+    exercises_intermediate:
+      blocks:
+      - type: exercise
+        prompt: List commits on main that are not yet on release/1.0, ignoring ones already cherry-picked.
+        solution: '`git log --oneline --cherry-pick --right-only release/1.0...main`.'
+    interview_questions:
+      blocks:
+      - type: qa
+        items:
+        - q: How does Git know a cherry-picked commit is already on a branch?
+          a: By patch id — a hash of the diff, not of the commit.

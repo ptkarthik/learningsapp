@@ -1,0 +1,332 @@
+slug: playwright-popups-and-new-tabs
+title: Popups, New Tabs and Multiple Users in Playwright
+summary: 'Work with pages that open other pages: target=_blank links, window.open popups, several tabs at once, switching
+  back to the opener, and two users at once with separate browser contexts.'
+baseDifficulty: intermediate
+estMinutes: 30
+technologies:
+- playwright
+- typescript
+techVersionNote: '@playwright/test 1.65.2 with bundled Chromium, Node.js 24, Windows 11; practice web (port 3450) and practice
+  widgets (port 3453) started by webServer. Examples run.'
+provenance:
+  authorKind: ai
+  model: claude-opus-5-5
+  promptVersion: deep-playwright-2
+prerequisites:
+- slug: playwright-role-locators
+  strength: recommended
+objectives:
+  beginner:
+  - Wait for and use a popup page.
+  - Close it and continue on the original page.
+  intermediate:
+  - Collect several new tabs from the context.
+  - Run two users at once in separate contexts.
+references:
+- url: https://playwright.dev/docs/pages
+  title: Pages
+  publisher: Playwright
+  isOfficial: true
+- url: https://playwright.dev/docs/browser-contexts
+  title: Isolation and browser contexts
+  publisher: Playwright
+  isOfficial: true
+- url: https://playwright.dev/docs/api/class-page#page-event-popup
+  title: page popup event
+  publisher: Playwright
+  isOfficial: true
+levels:
+  beginner:
+    what_is:
+      blocks:
+      - type: paragraph
+        text: A **popup** is a new page opened by the current one — a `target="_blank"` link or `window.open`. Playwright
+          reports it as a `popup` event on the opener and as a `page` event on the context. Each new page is an ordinary `Page`.
+          A **browser context** is an isolated profile; two contexts are two users who share nothing.
+    why_exists:
+      blocks:
+      - type: paragraph
+        text: Reports open in new tabs, help pages pop up, payment and login providers use popups, and chat or approval features
+          need two users at once. All of these are lost if the test keeps looking at the first tab.
+    analogy:
+      blocks:
+      - type: paragraph
+        text: A receptionist hands you a second folder (popup); you read it, close it and go back to the first. Two users
+          are two people at two desks with their own keys.
+    simple_explanation:
+      blocks:
+      - type: table
+        headers:
+        - Need
+        - API
+        rows:
+        - - Popup from this page
+          - '`page.waitForEvent(''popup'')`'
+        - - Any new page in the context (incl. Ctrl-click tabs)
+          - '`context.waitForEvent(''page'')`, `context.pages()`'
+        - - Who opened it
+          - '`popup.opener()`'
+        - - Switch focus back
+          - '`page.bringToFront()`'
+        - - Second user
+          - '`browser.newContext()` (+ `storageState`)'
+    practical_implementation:
+      blocks:
+      - type: paragraph
+        text: 'Setup for every example in this lesson: one npm project with `@playwright/test`, the practice web shop (`practice-web.mjs`,
+          from the Selenium introduction lesson) and the practice widgets site (`practice-widgets.mjs`, published with the
+          Selenium deep-dive lessons) next to this config. `webServer` starts both. Install with `npm install` and `npx playwright
+          install chromium`, run with `npx playwright test`.'
+      - type: code
+        language: json
+        caption: package.json
+        code: |
+          {
+            "name": "playwright-deep-practice",
+            "private": true,
+            "scripts": {
+              "test": "playwright test"
+            },
+            "devDependencies": {
+              "@playwright/test": "1.65.2",
+              "@types/node": "26.6.11"
+            }
+          }
+      - type: code
+        language: typescript
+        caption: playwright.config.ts
+        code: |
+          import { defineConfig, devices } from '@playwright/test';
+
+          export default defineConfig({
+            testDir: './tests',
+            fullyParallel: true,
+            reporter: 'list',
+            use: { baseURL: 'http://localhost:3450', trace: 'retain-on-failure' },
+            webServer: [
+              { command: 'node practice-web.mjs', url: 'http://localhost:3450', env: { PORT: '3450' }, reuseExistingServer: !process.env.CI },
+              { command: 'node practice-widgets.mjs', url: 'http://localhost:3453', env: { PORT: '3453' }, reuseExistingServer: !process.env.CI },
+            ],
+            projects: [{ name: 'chromium', use: { ...devices['Desktop Chrome'] } }],
+          });
+      - type: paragraph
+        text: 'A `target="_blank"` link: wait for the popup, assert its title and content, close it.'
+      - type: code
+        language: typescript
+        caption: Worked example 1 — a target=_blank link opens a popup page
+        code: |
+          test('a target=_blank link opens a popup page', async ({ page }) => {
+            await page.goto(`${W}/windows`);
+            const popupPromise = page.waitForEvent('popup');
+            await page.getByRole('link', { name: 'Open reports in a new tab' }).click();
+            const popup = await popupPromise;
+            await expect(popup).toHaveTitle('Child Reports - Practice Widgets');
+            await expect(popup.locator('#child-name')).toHaveText('Reports');
+            await popup.close();
+          });
+      - type: paragraph
+        text: 'A button that calls `window.open`: same event; `waitForLoadState()` before reading the URL, and `opener()`
+          proves which page opened it.'
+      - type: code
+        language: typescript
+        caption: Worked example 2 — window.open from a button
+        code: |
+          test('window.open from a button', async ({ page }) => {
+            await page.goto(`${W}/windows`);
+            const popupPromise = page.waitForEvent('popup');
+            await page.getByRole('button', { name: 'Open help popup' }).click();
+            const help = await popupPromise;
+            await help.waitForLoadState();
+            expect(help.url()).toContain('name=Help');
+            expect(await help.opener()).toBe(page);
+          });
+      - type: paragraph
+        text: 'Three tabs at once: poll the context until it has four pages, then read the titles (sorted, because opening
+          order is not guaranteed).'
+      - type: code
+        language: typescript
+        caption: 'Worked example 3 — three tabs at once: collect them from the context'
+        code: |
+          test('three tabs at once: collect them from the context', async ({ page, context }) => {
+            await page.goto(`${W}/windows`);
+            await page.getByRole('button', { name: 'Open three tabs' }).click();
+            await expect.poll(() => context.pages().length).toBe(4);
+            const titles = await Promise.all(context.pages().slice(1).map(async (p) => { await p.waitForLoadState(); return p.title(); }));
+            expect(titles.sort()).toEqual(['Child One - Practice Widgets', 'Child Three - Practice Widgets', 'Child Two - Practice Widgets']);
+          });
+      - type: paragraph
+        text: Back to the original page with `bringToFront()` — locators on `page` were always valid; bringing it to the front
+          matters for focus-dependent behaviour.
+      - type: code
+        language: typescript
+        caption: Worked example 4 — bring the original tab back to the front
+        code: |
+          test('bring the original tab back to the front', async ({ page }) => {
+            await page.goto('/windows');
+            const popupPromise = page.waitForEvent('popup');
+            await page.getByRole('link', { name: 'Open a new window' }).click();
+            const popup = await popupPromise;
+            await expect(popup.locator('#new-window-text')).toHaveText('This is a new window');
+            await page.bringToFront();
+            await expect(page.getByRole('link', { name: 'Open a new window' })).toBeVisible();
+          });
+      - type: paragraph
+        text: 'Two users: each context has its own cookies. Alice logs in; Bob, in another context, is still sent to the login
+          page.'
+      - type: code
+        language: typescript
+        caption: 'Worked example 5 — two users at once: one browser context each'
+        code: |
+          test('two users at once: one browser context each', async ({ browser }) => {
+            const aliceContext = await browser.newContext();
+            const bobContext = await browser.newContext();
+            const alice = await aliceContext.newPage();
+            const bob = await bobContext.newPage();
+            await alice.goto('/login');
+            await alice.getByLabel('Username').fill('alice');
+            await alice.getByLabel('Password').fill('alice-pass');
+            await alice.getByRole('button', { name: 'Log in' }).click();
+            await expect(alice.getByRole('status')).toHaveText('Welcome, alice!');
+            await bob.goto('/secure');
+            await expect(bob).toHaveURL(/\/login$/); // bob has no session: the contexts share nothing
+            await aliceContext.close();
+            await bobContext.close();
+          });
+      - type: paragraph
+        text: 'The complete file, ready to run:'
+      - type: code
+        language: typescript
+        caption: tests/popups-and-new-tabs.spec.ts
+        code: |
+          import { test, expect } from '@playwright/test';
+
+          const W = 'http://localhost:3453';
+
+          test('a target=_blank link opens a popup page', async ({ page }) => {
+            await page.goto(`${W}/windows`);
+            const popupPromise = page.waitForEvent('popup');
+            await page.getByRole('link', { name: 'Open reports in a new tab' }).click();
+            const popup = await popupPromise;
+            await expect(popup).toHaveTitle('Child Reports - Practice Widgets');
+            await expect(popup.locator('#child-name')).toHaveText('Reports');
+            await popup.close();
+          });
+
+          test('window.open from a button', async ({ page }) => {
+            await page.goto(`${W}/windows`);
+            const popupPromise = page.waitForEvent('popup');
+            await page.getByRole('button', { name: 'Open help popup' }).click();
+            const help = await popupPromise;
+            await help.waitForLoadState();
+            expect(help.url()).toContain('name=Help');
+            expect(await help.opener()).toBe(page);
+          });
+
+          test('three tabs at once: collect them from the context', async ({ page, context }) => {
+            await page.goto(`${W}/windows`);
+            await page.getByRole('button', { name: 'Open three tabs' }).click();
+            await expect.poll(() => context.pages().length).toBe(4);
+            const titles = await Promise.all(context.pages().slice(1).map(async (p) => { await p.waitForLoadState(); return p.title(); }));
+            expect(titles.sort()).toEqual(['Child One - Practice Widgets', 'Child Three - Practice Widgets', 'Child Two - Practice Widgets']);
+          });
+
+          test('bring the original tab back to the front', async ({ page }) => {
+            await page.goto('/windows');
+            const popupPromise = page.waitForEvent('popup');
+            await page.getByRole('link', { name: 'Open a new window' }).click();
+            const popup = await popupPromise;
+            await expect(popup.locator('#new-window-text')).toHaveText('This is a new window');
+            await page.bringToFront();
+            await expect(page.getByRole('link', { name: 'Open a new window' })).toBeVisible();
+          });
+
+          test('two users at once: one browser context each', async ({ browser }) => {
+            const aliceContext = await browser.newContext();
+            const bobContext = await browser.newContext();
+            const alice = await aliceContext.newPage();
+            const bob = await bobContext.newPage();
+            await alice.goto('/login');
+            await alice.getByLabel('Username').fill('alice');
+            await alice.getByLabel('Password').fill('alice-pass');
+            await alice.getByRole('button', { name: 'Log in' }).click();
+            await expect(alice.getByRole('status')).toHaveText('Welcome, alice!');
+            await bob.goto('/secure');
+            await expect(bob).toHaveURL(/\/login$/); // bob has no session: the contexts share nothing
+            await aliceContext.close();
+            await bobContext.close();
+          });
+      - type: table
+        caption: When a tester uses these
+        headers:
+        - Technique
+        - When a tester uses it
+        - Typical failure
+        rows:
+        - - popup event
+          - New-tab links, help windows, OAuth
+          - Asserting on `page` instead of the popup
+        - - context page event
+          - Ctrl-click, `window.open` from other pages
+          - Waiting for `popup` when the browser opened a background tab
+        - - context.pages()
+          - Several tabs
+          - Relying on tab order
+        - - two contexts
+          - Chat, approvals, admin + customer
+          - Two tabs in one context share the session
+    common_mistakes:
+      blocks:
+      - type: list
+        items:
+        - Leaving popups open so later steps act on the wrong page.
+        - Not closing extra contexts created from `browser`.
+        - Logging both users in through the UI every test — use saved storage state.
+    exercises_beginner:
+      blocks:
+      - type: exercise
+        prompt: Open the Help popup and assert its child-name text.
+        solution: Wait for `popup`, click Open help popup, `await expect(help.locator('#child-name')).toHaveText('Help');`
+    topic_assessment:
+      blocks:
+      - type: qa
+        items:
+        - q: Which event does a target=_blank click fire on the page?
+          a: '`popup`.'
+        - q: Do two pages in one context share cookies?
+          a: Yes. Use two contexts for two users.
+        - q: How do you get every open page?
+          a: '`context.pages()`.'
+  intermediate:
+    internals:
+      blocks:
+      - type: paragraph
+        text: Each popup is created in the opener's context, so it shares cookies, routes (`context.route`) and options. `page.route`
+          handlers do not apply to the popup — register on the context if the popup's traffic must be mocked. Contexts are
+          cheap (milliseconds) because they share one browser process.
+    practical_implementation:
+      blocks:
+      - type: steps
+        items:
+        - title: Fixture for two users
+          text: A fixture yielding `{ admin, customer }` pages built from two storage-state files, closing both contexts in
+            teardown.
+        - title: Close what you open
+          text: Popups and extra contexts in `finally` or fixture teardown.
+    scenarios:
+      blocks:
+      - type: qa
+        items:
+        - q: 'An approval flow: the customer submits, the manager approves, the customer sees "Approved".'
+          a: Two contexts, two pages; act as one, assert as the other with web-first assertions (they wait for the update).
+    common_mistakes:
+      blocks:
+      - type: list
+        items:
+        - Expecting `page.route` mocks to cover popups.
+    exercises_intermediate:
+      blocks:
+      - type: exercise
+        prompt: Open three tabs and close only "Two".
+        solution: Find the page whose title contains "Two" in `context.pages()`, call `close()`, then expect `context.pages()`
+          length 3.

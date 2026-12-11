@@ -1,0 +1,309 @@
+slug: wiremock-stubbing-and-request-matching
+title: 'WireMock: Stubbing and Request Matching'
+summary: Why testers mock external APIs, how to run WireMock inside JUnit, and how to write stubs that match on method, URL, query, headers and JSON body — with priorities and the fallback for unmatched requests.
+baseDifficulty: intermediate
+estMinutes: 30
+technologies:
+- api-testing
+- java
+techVersionNote: WireMock 3.13.2 (wiremock-standalone), JUnit 6.1.3, Jackson 2.23.0, Java 17+. Not yet run (audit pending).
+provenance:
+  authorKind: ai
+  model: claude-opus-5-5
+  promptVersion: deep-api-2
+prerequisites:
+- slug: api-testing-fundamentals
+  strength: required
+objectives:
+  beginner:
+  - Start WireMock in a JUnit test.
+  - Write stubs matching URL, query, headers and body.
+  - Use priorities and understand unmatched requests.
+references:
+- url: https://wiremock.org/docs/
+  title: WireMock documentation
+  publisher: WireMock
+  isOfficial: true
+- url: https://wiremock.org/docs/junit-jupiter/
+  title: WireMock — JUnit Jupiter extension
+  publisher: WireMock
+  isOfficial: true
+- url: https://wiremock.org/docs/request-matching/
+  title: WireMock — Request matching
+  publisher: WireMock
+  isOfficial: true
+levels:
+  beginner:
+    what_is:
+      blocks:
+      - type: paragraph
+        text: '**WireMock** is an HTTP server you program from tests: "when a POST to `/v1/charges` arrives with this body, answer 201 with this JSON". It stands in for APIs you cannot or should not call in tests — payment providers, partner systems, services owned by other teams — and lets you produce responses that are hard to get from the real thing: declines, errors, timeouts. The code under test is pointed at WireMock''s URL instead of the real API.'
+    why_exists:
+      blocks:
+      - type: heading
+        text: When a tester uses this
+      - type: list
+        items:
+        - Testing your service's integration code without the real third party.
+        - 'Producing rare responses: declines, 5xx, malformed bodies, slow answers.'
+        - Front-end and mobile development before the back-end exists.
+        - Stable CI runs when the partner sandbox is unreliable.
+    simple_explanation:
+      blocks:
+      - type: table
+        caption: Matching options
+        headers:
+        - Part
+        - Matchers
+        rows:
+        - - URL
+          - '`urlEqualTo` (path+query), `urlPathEqualTo` (path only), `urlPathMatching` (regex), `urlPathTemplate("/v1/charges/{id}")`'
+        - - Query
+          - '`withQueryParam("page", equalTo("2"))`'
+        - - Headers
+          - '`withHeader("Authorization", matching("Bearer .+"))`, `absent()`'
+        - - Body
+          - '`equalToJson(json, ignoreArrayOrder, ignoreExtraElements)`, `matchingJsonPath("$.amount", equalTo("1250"))`, `containing`'
+        - - Priority
+          - '`atPriority(1)` — lower number wins when several stubs match'
+      - type: callout
+        tone: note
+        text: When nothing matches, WireMock answers 404 and prints a **near-miss report** showing the closest stub and which part differed — the fastest way to debug a stub.
+    practical_implementation:
+      blocks:
+      - type: paragraph
+        text: Create a Maven project with this `pom.xml` and the class under test. `PaymentClient` posts charges to a payment provider and retries 503 responses.
+      - type: code
+        language: xml
+        caption: pom.xml
+        code: |+
+          <?xml version="1.0" encoding="UTF-8"?>
+          <project xmlns="http://maven.apache.org/POM/4.0.0">
+            <modelVersion>4.0.0</modelVersion>
+            <groupId>com.example</groupId>
+            <artifactId>payments-client</artifactId>
+            <version>1.0-SNAPSHOT</version>
+            <properties>
+              <maven.compiler.release>17</maven.compiler.release>
+              <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
+            </properties>
+            <dependencies>
+              <dependency>
+                <groupId>com.fasterxml.jackson.core</groupId>
+                <artifactId>jackson-databind</artifactId>
+                <version>2.23.0</version>
+              </dependency>
+              <dependency>
+                <groupId>org.wiremock</groupId>
+                <artifactId>wiremock-standalone</artifactId>
+                <version>3.13.2</version>
+                <scope>test</scope>
+              </dependency>
+              <dependency>
+                <groupId>org.junit.jupiter</groupId>
+                <artifactId>junit-jupiter</artifactId>
+                <version>6.1.3</version>
+                <scope>test</scope>
+              </dependency>
+            </dependencies>
+            <build>
+              <plugins>
+                <plugin>
+                  <groupId>org.apache.maven.plugins</groupId>
+                  <artifactId>maven-surefire-plugin</artifactId>
+                  <version>3.6.1</version>
+                </plugin>
+              </plugins>
+            </build>
+          </project>
+
+      - type: code
+        language: java
+        caption: src/main/java/com/example/payments/PaymentClient.java
+        code: |
+          package com.example.payments;
+
+          import com.fasterxml.jackson.databind.JsonNode;
+          import com.fasterxml.jackson.databind.ObjectMapper;
+          import java.io.IOException;
+          import java.net.URI;
+          import java.net.http.HttpClient;
+          import java.net.http.HttpRequest;
+          import java.net.http.HttpResponse;
+          import java.net.http.HttpTimeoutException;
+          import java.time.Duration;
+          import java.util.Map;
+
+          /**
+           * Calls an external payment provider. This is the code under test: we cannot call the real
+           * provider from tests, so WireMock pretends to be it.
+           */
+          public class PaymentClient {
+
+              public record ChargeResult(String id, String status, String reason) {}
+
+              public static class PaymentException extends RuntimeException {
+                  public PaymentException(String message, Throwable cause) { super(message, cause); }
+              }
+
+              private static final int MAX_ATTEMPTS = 3;
+              private final HttpClient http = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(1)).build();
+              private final ObjectMapper json = new ObjectMapper();
+              private final String baseUrl;
+              private final String apiKey;
+              private final Duration timeout;
+
+              public PaymentClient(String baseUrl, String apiKey, Duration timeout) {
+                  this.baseUrl = baseUrl;
+                  this.apiKey = apiKey;
+                  this.timeout = timeout;
+              }
+
+              public ChargeResult charge(String orderId, long amountCents, String currency) {
+                  String body;
+                  try {
+                      body = json.writeValueAsString(Map.of("orderId", orderId, "amount", amountCents, "currency", currency));
+                  } catch (IOException e) {
+                      throw new IllegalStateException(e);
+                  }
+                  HttpRequest request = HttpRequest.newBuilder(URI.create(baseUrl + "/v1/charges"))
+                      .timeout(timeout)
+                      .header("Authorization", "Bearer " + apiKey)
+                      .header("Content-Type", "application/json")
+                      .header("Idempotency-Key", orderId) // makes retries safe on the provider side
+                      .POST(HttpRequest.BodyPublishers.ofString(body))
+                      .build();
+
+                  Exception last = null;
+                  for (int attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
+                      try {
+                          HttpResponse<String> response = http.send(request, HttpResponse.BodyHandlers.ofString());
+                          int status = response.statusCode();
+                          if (status == 503) {                 // provider busy: try again
+                              last = new IOException("503 from provider");
+                              continue;
+                          }
+                          JsonNode node = json.readTree(response.body());
+                          if (status == 201) return new ChargeResult(node.path("id").asText(), node.path("status").asText(), null);
+                          if (status == 402) return new ChargeResult(null, "declined", node.path("reason").asText());
+                          throw new PaymentException("Unexpected status " + status + ": " + response.body(), null);
+                      } catch (HttpTimeoutException e) {
+                          throw new PaymentException("Payment provider timed out", e); // do not retry: the charge may have happened
+                      } catch (IOException e) {
+                          last = e;                            // connection problems: try again
+                      } catch (InterruptedException e) {
+                          Thread.currentThread().interrupt();
+                          throw new PaymentException("Interrupted", e);
+                      }
+                  }
+                  throw new PaymentException("Payment provider unavailable after " + MAX_ATTEMPTS + " attempts", last);
+              }
+          }
+      - type: code
+        language: java
+        caption: src/test/java/com/example/payments/StubbingTest.java
+        code: |
+          package com.example.payments;
+
+          import static com.github.tomakehurst.wiremock.client.WireMock.*;
+          import static org.junit.jupiter.api.Assertions.*;
+
+          import com.github.tomakehurst.wiremock.junit5.WireMockExtension;
+          import org.junit.jupiter.api.extension.RegisterExtension;
+          import java.time.Duration;
+          import org.junit.jupiter.api.Test;
+
+          class StubbingTest {
+
+              @RegisterExtension
+              static WireMockExtension wm = WireMockExtension.newInstance()
+                  .options(com.github.tomakehurst.wiremock.core.WireMockConfiguration.wireMockConfig().dynamicPort())
+                  .build();
+
+              PaymentClient client() {
+                  return new PaymentClient(wm.baseUrl(), "test-key", Duration.ofSeconds(2));
+              }
+
+              @Test // Example 1: the simplest stub
+              void successfulCharge() {
+                  wm.stubFor(post("/v1/charges").willReturn(
+                      created().withHeader("Content-Type", "application/json").withBody("{\"id\":\"ch_1\",\"status\":\"succeeded\"}")));
+                  assertEquals("succeeded", client().charge("order-1", 1250, "EUR").status());
+              }
+
+              @Test // Example 2: match headers and a JSON body
+              void matchHeadersAndBody() {
+                  wm.stubFor(post(urlPathEqualTo("/v1/charges"))
+                      .withHeader("Authorization", equalTo("Bearer test-key"))
+                      .withHeader("Idempotency-Key", equalTo("order-2"))
+                      .withRequestBody(equalToJson("{\"orderId\":\"order-2\",\"amount\":999,\"currency\":\"EUR\"}"))
+                      .willReturn(okJson("{\"id\":\"ch_2\",\"status\":\"succeeded\"}").withStatus(201)));
+                  assertEquals("ch_2", client().charge("order-2", 999, "EUR").id());
+              }
+
+              @Test // Example 3: JSONPath matching — only the fields that matter
+              void jsonPathMatching() {
+                  wm.stubFor(post("/v1/charges")
+                      .withRequestBody(matchingJsonPath("$.amount", equalTo("50000")))
+                      .willReturn(aResponse().withStatus(402).withBody("{\"reason\":\"insufficient_funds\"}")));
+                  var result = client().charge("order-3", 50000, "EUR");
+                  assertEquals("declined", result.status());
+                  assertEquals("insufficient_funds", result.reason());
+              }
+
+              @Test // Example 4: priorities — a specific stub beats a general one
+              void priorities() {
+                  wm.stubFor(post("/v1/charges").atPriority(10)
+                      .willReturn(created().withBody("{\"id\":\"ch_any\",\"status\":\"succeeded\"}")));
+                  wm.stubFor(post("/v1/charges").atPriority(1)
+                      .withRequestBody(matchingJsonPath("$.currency", equalTo("XXX")))
+                      .willReturn(aResponse().withStatus(402).withBody("{\"reason\":\"unsupported_currency\"}")));
+                  assertEquals("succeeded", client().charge("o-4", 100, "EUR").status());
+                  assertEquals("unsupported_currency", client().charge("o-5", 100, "XXX").reason());
+              }
+
+              @Test // Example 5: no stub matches → 404 → the client reports it
+              void unmatched() {
+                  var e = assertThrows(PaymentClient.PaymentException.class, () -> client().charge("o-6", 100, "EUR"));
+                  assertTrue(e.getMessage().contains("404"));
+              }
+          }
+    common_mistakes:
+      blocks:
+      - type: list
+        items:
+        - '**Over-specific stubs** (exact full body) that break on harmless changes; match what matters.'
+        - '**Under-specific stubs** that hide bugs — if the API key header is wrong, the stub should not match.'
+        - '**Forgetting the content type** in stubbed responses; clients may refuse to parse.'
+        - '**Stubs that do not reflect the real API.** Base them on the provider''s documentation or recorded traffic, and back them with contract tests.'
+    exercises_beginner:
+      blocks:
+      - type: exercise
+        prompt: Stub a GET `/v1/charges/ch_9` using `urlPathTemplate` that returns the charge, and only when the Accept header is JSON.
+        solution: |
+          ```java
+          wm.stubFor(get(urlPathTemplate("/v1/charges/{id}"))
+              .withPathParam("id", equalTo("ch_9"))
+              .withHeader("Accept", containing("application/json"))
+              .willReturn(okJson("{\"id\":\"ch_9\",\"status\":\"succeeded\"}")));
+          ```
+    interview_questions:
+      blocks:
+      - type: qa
+        items:
+        - q: Why mock an external API instead of calling its sandbox?
+          a: Speed, stability, control over rare responses (errors, timeouts), no cost or rate limits, and tests that run offline.
+        - q: urlEqualTo versus urlPathEqualTo?
+          a: urlEqualTo matches path and query exactly; urlPathEqualTo matches only the path, so queries are matched separately.
+        - q: What is a near-miss report?
+          a: WireMock's output for an unmatched request showing the closest stubs and which parts differed.
+    topic_assessment:
+      blocks:
+      - type: qa
+        items:
+        - q: What does WireMock return when no stub matches?
+          a: 404 (with a near-miss report).
+        - q: Which stub wins when two match?
+          a: The one with the lower priority number (or the most recently added if equal).
+        - q: Matcher for one field of a JSON body?
+          a: '`matchingJsonPath`.'

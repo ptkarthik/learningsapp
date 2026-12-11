@@ -1,0 +1,167 @@
+slug: wiremock-stateful-scenarios
+title: 'WireMock: Stateful Scenarios (Fail Then Succeed, Workflows)'
+summary: How WireMock scenarios give a mock state, so the same request gets different answers over time — fail-then-succeed retries, order workflows, and resetting scenario state.
+baseDifficulty: intermediate
+estMinutes: 30
+technologies:
+- api-testing
+- java
+techVersionNote: WireMock 3.13.2 (wiremock-standalone), JUnit 6.1.3, Jackson 2.23.0, Java 17+. Not yet run (audit pending).
+provenance:
+  authorKind: ai
+  model: claude-opus-5-5
+  promptVersion: deep-api-2
+prerequisites:
+- slug: wiremock-stubbing-and-request-matching
+  strength: required
+- slug: api-testing-fundamentals
+  strength: required
+objectives:
+  beginner:
+  - Create a scenario with several states.
+  - Test fail-then-succeed retry logic.
+  - Model a simple workflow and reset it.
+references:
+- url: https://wiremock.org/docs/stateful-behaviour/
+  title: WireMock — Stateful behaviour
+  publisher: WireMock
+  isOfficial: true
+- url: https://wiremock.org/docs/junit-jupiter/
+  title: WireMock — JUnit Jupiter extension
+  publisher: WireMock
+  isOfficial: true
+levels:
+  beginner:
+    what_is:
+      blocks:
+      - type: paragraph
+        text: 'Normally a stub always gives the same answer. A **scenario** adds state: each stub belongs to a scenario, applies only in a given state (`whenScenarioStateIs`) and can move the scenario to a new state (`willSetStateTo`). Every scenario starts in the state `Scenario.STARTED`. This lets you model "503 twice, then 201" or "order is pending, then paid".'
+    why_exists:
+      blocks:
+      - type: heading
+        text: When a tester uses this
+      - type: list
+        items:
+        - Retry logic that should eventually succeed.
+        - Polling an asynchronous job (pending → running → done).
+        - Multi-step workflows where later reads depend on earlier writes.
+    simple_explanation:
+      blocks:
+      - type: steps
+        items:
+        - title: Started
+          text: POST /v1/charges → 503, move to 'second'
+        - title: second
+          text: POST /v1/charges → 503, move to 'third'
+        - title: third
+          text: POST /v1/charges → 201 succeeded
+    practical_implementation:
+      blocks:
+      - type: paragraph
+        text: 'The examples use the `payments-client` project from WireMock: Stubbing and Request Matching (its `pom.xml` and `PaymentClient`). Each test class starts its own WireMock server on a free port.'
+      - type: code
+        language: java
+        caption: src/test/java/com/example/payments/ScenarioTest.java
+        code: |
+          package com.example.payments;
+
+          import static com.github.tomakehurst.wiremock.client.WireMock.*;
+          import static org.junit.jupiter.api.Assertions.*;
+
+          import com.github.tomakehurst.wiremock.junit5.WireMockExtension;
+          import org.junit.jupiter.api.extension.RegisterExtension;
+          import com.github.tomakehurst.wiremock.stubbing.Scenario;
+          import java.time.Duration;
+          import org.junit.jupiter.api.Test;
+
+          class ScenarioTest {
+
+              @RegisterExtension
+              static WireMockExtension wm = WireMockExtension.newInstance()
+                  .options(com.github.tomakehurst.wiremock.core.WireMockConfiguration.wireMockConfig().dynamicPort())
+                  .build();
+
+              PaymentClient client() { return new PaymentClient(wm.baseUrl(), "test-key", Duration.ofSeconds(2)); }
+
+              @Test // Example 1: fail twice, then succeed — the client's third attempt wins
+              void failTwiceThenSucceed() {
+                  wm.stubFor(post("/v1/charges").inScenario("flaky").whenScenarioStateIs(Scenario.STARTED)
+                      .willReturn(serviceUnavailable()).willSetStateTo("second"));
+                  wm.stubFor(post("/v1/charges").inScenario("flaky").whenScenarioStateIs("second")
+                      .willReturn(serviceUnavailable()).willSetStateTo("third"));
+                  wm.stubFor(post("/v1/charges").inScenario("flaky").whenScenarioStateIs("third")
+                      .willReturn(created().withBody("{\"id\":\"ch_ok\",\"status\":\"succeeded\"}")));
+
+                  assertEquals("ch_ok", client().charge("order-1", 100, "EUR").id());
+                  wm.verify(exactly(3), postRequestedFor(urlEqualTo("/v1/charges")));
+              }
+
+              @Test // Example 2: polling a job until it is done (any HTTP client; here the JDK one)
+              void pollingWorkflow() throws Exception {
+                  wm.stubFor(get("/v1/reports/7").inScenario("report").whenScenarioStateIs(Scenario.STARTED)
+                      .willReturn(okJson("{\"state\":\"pending\"}")).willSetStateTo("running"));
+                  wm.stubFor(get("/v1/reports/7").inScenario("report").whenScenarioStateIs("running")
+                      .willReturn(okJson("{\"state\":\"running\"}")).willSetStateTo("done"));
+                  wm.stubFor(get("/v1/reports/7").inScenario("report").whenScenarioStateIs("done")
+                      .willReturn(okJson("{\"state\":\"done\",\"url\":\"/files/7.pdf\"}")));
+
+                  var http = java.net.http.HttpClient.newHttpClient();
+                  var req = java.net.http.HttpRequest.newBuilder(java.net.URI.create(wm.baseUrl() + "/v1/reports/7")).build();
+                  String body = "";
+                  for (int i = 0; i < 5 && !body.contains("done"); i++)
+                      body = http.send(req, java.net.http.HttpResponse.BodyHandlers.ofString()).body();
+                  assertTrue(body.contains("/files/7.pdf"));
+              }
+
+              @Test // Example 3: inspect and reset scenario state
+              void resetScenario() {
+                  wm.stubFor(post("/v1/charges").inScenario("flaky").whenScenarioStateIs(Scenario.STARTED)
+                      .willReturn(serviceUnavailable()).willSetStateTo("broken-once"));
+                  wm.stubFor(post("/v1/charges").inScenario("flaky").whenScenarioStateIs("broken-once")
+                      .willReturn(created().withBody("{\"id\":\"x\",\"status\":\"succeeded\"}")));
+                  client().charge("o", 1, "EUR");
+                  assertEquals("broken-once", wm.getAllScenarios().getScenarios().get(0).getState());
+                  wm.resetScenarios();
+                  assertEquals(Scenario.STARTED, wm.getAllScenarios().getScenarios().get(0).getState());
+              }
+          }
+    common_mistakes:
+      blocks:
+      - type: list
+        items:
+        - '**Forgetting the starting state is `Scenario.STARTED`.**'
+        - '**Typos in state names** — the stub silently never matches; check the near-miss report.'
+        - '**Sharing scenarios between parallel tests** on one server.'
+        - '**Building big state machines in mocks.** If the mock needs much logic, you may need a fake service or contract tests instead.'
+    exercises_beginner:
+      blocks:
+      - type: exercise
+        prompt: Model 'fail once with a connection reset, then succeed'. Which fault do you use?
+        solution: |
+          ```java
+          wm.stubFor(post("/v1/charges").inScenario("reset").whenScenarioStateIs(Scenario.STARTED)
+              .willReturn(aResponse().withFault(Fault.CONNECTION_RESET_BY_PEER)).willSetStateTo("ok"));
+          wm.stubFor(post("/v1/charges").inScenario("reset").whenScenarioStateIs("ok")
+              .willReturn(created().withBody("{\"id\":\"ch\",\"status\":\"succeeded\"}")));
+          ```
+          The client treats the reset as an IOException and retries, so the second attempt succeeds.
+    interview_questions:
+      blocks:
+      - type: qa
+        items:
+        - q: What is a WireMock scenario?
+          a: 'A named state machine: stubs apply in a given state and can move the scenario to another state, so repeated requests get different responses.'
+        - q: How do you test fail-then-succeed retries?
+          a: Use a scenario whose first states return errors and whose later state returns success, then verify the attempt count.
+        - q: What is the initial state of every scenario?
+          a: '`Scenario.STARTED` ("Started").'
+    topic_assessment:
+      blocks:
+      - type: qa
+        items:
+        - q: Method that sets the next state?
+          a: '`willSetStateTo`.'
+        - q: Method that restricts a stub to a state?
+          a: '`whenScenarioStateIs`.'
+        - q: Method that resets all scenarios?
+          a: '`resetScenarios()`.'

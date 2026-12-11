@@ -1,0 +1,918 @@
+slug: python-coding-exception-and-context-manager-programs
+title: 'Python Coding Programs: Exceptions and Context Managers'
+summary: Complete, runnable Python programs on try/except/else/finally, catching multiple exceptions, raising and re-raising, custom exception hierarchies, exception chaining with from, finally vs return, assert, warnings, ExceptionGroup, logging tracebacks, context managers with classes and contextlib, suppress, ExitStack, temporary state changes and timers — each with full code, real output and explanation.
+baseDifficulty: intermediate
+estMinutes: 28
+technologies:
+- python
+techVersionNote: Python 3.11+. Written content-first; answers not yet audited.
+provenance:
+  authorKind: ai
+  model: claude-opus-5-5
+  promptVersion: iq-1
+prerequisites:
+- slug: python-interview-oop-exceptions-and-modules
+  strength: recommended
+objectives:
+  beginner:
+  - Answer the fresher-level questions on this topic clearly, with a small example.
+  intermediate:
+  - Answer 2–5-year-experience questions, including output and coding questions.
+  advanced:
+  - 'Handle senior and scenario questions: trade-offs, internals and design.'
+references:
+- url: https://docs.python.org/3/tutorial/index.html
+  title: The Python Tutorial
+  publisher: Python Software Foundation
+  isOfficial: true
+- url: https://docs.python.org/3/reference/index.html
+  title: The Python Language Reference
+  publisher: Python Software Foundation
+  isOfficial: true
+- url: https://docs.python.org/3/library/index.html
+  title: The Python Standard Library
+  publisher: Python Software Foundation
+  isOfficial: true
+levels:
+  beginner:
+    simple_explanation:
+      blocks:
+      - type: heading
+        text: How to use this bank
+      - type: list
+        items:
+        - ★ marks the most-asked programs.
+        - Catch the narrowest exception you can handle; a bare except also swallows KeyboardInterrupt and SystemExit.
+        - else runs only when no exception occurred; finally always runs.
+        - A context manager guarantees cleanup — prefer with over manual try/finally for files, locks, drivers and connections.
+    interview_questions:
+      blocks:
+      - type: heading
+        text: try / except basics
+      - type: qa
+        items:
+        - q: '★ Program: try, except, else and finally — execution order'
+          a: |
+            Show which blocks run with and without an error.
+            ```python
+            def divide(a, b):
+                try:
+                    result = a / b
+                except ZeroDivisionError as e:
+                    print("  except:", e)
+                    return None
+                else:
+                    print("  else: no error")
+                    return result
+                finally:
+                    print("  finally: always runs")
+
+
+            if __name__ == "__main__":
+                print("result:", divide(10, 2))
+                print("result:", divide(1, 0))
+            ```
+            Output:
+            ```text
+              else: no error
+              finally: always runs
+            result: 5.0
+              except: division by zero
+              finally: always runs
+            result: None
+            ```
+            finally runs even when the try or except block returns.
+        - q: '★ Program: Catch multiple exception types'
+          a: |
+            Use a tuple, or separate except clauses for different handling.
+            ```python
+            def parse(value):
+                try:
+                    return 100 / int(value)
+                except (ValueError, TypeError) as e:
+                    return f"bad input: {type(e).__name__}"
+                except ZeroDivisionError:
+                    return "cannot divide by zero"
+
+
+            if __name__ == "__main__":
+                for v in ["4", "abc", None, "0"]:
+                    print(repr(v), "->", parse(v))
+            ```
+            Output:
+            ```text
+            '4' -> 25.0
+            'abc' -> bad input: ValueError
+            None -> bad input: TypeError
+            '0' -> cannot divide by zero
+            ```
+            Order matters: put subclasses before their base classes.
+        - q: '★ Program: Raise and re-raise exceptions'
+          a: |
+            raise with no argument re-raises the current exception, keeping its traceback.
+            ```python
+            def withdraw(balance, amount):
+                if amount <= 0:
+                    raise ValueError(f"amount must be positive, got {amount}")
+                if amount > balance:
+                    raise ValueError("insufficient funds")
+                return balance - amount
+
+
+            def process(amount):
+                try:
+                    return withdraw(100, amount)
+                except ValueError:
+                    print("logging the failure, then re-raising")
+                    raise
+
+
+            if __name__ == "__main__":
+                print(process(30))
+                try:
+                    process(500)
+                except ValueError as e:
+                    print("caller got:", e)
+            ```
+            Output:
+            ```text
+            70
+            logging the failure, then re-raising
+            caller got: insufficient funds
+            ```
+            Log-and-re-raise keeps the original error for the caller.
+        - q: '★ Program: Custom exception hierarchy'
+          a: |
+            Inherit from Exception; group related errors under one base.
+            ```python
+            class FrameworkError(Exception):
+                """Base class for all framework errors."""
+
+
+            class ElementNotFound(FrameworkError):
+                def __init__(self, locator, timeout):
+                    super().__init__(f"{locator!r} not found after {timeout}s")
+                    self.locator, self.timeout = locator, timeout
+
+
+            class ApiError(FrameworkError):
+                def __init__(self, status, body=""):
+                    super().__init__(f"HTTP {status}: {body}")
+                    self.status = status
+
+
+            if __name__ == "__main__":
+                for err in [ElementNotFound("#login", 10), ApiError(503, "unavailable")]:
+                    try:
+                        raise err
+                    except FrameworkError as e:
+                        print(type(e).__name__, "|", e, "|", isinstance(e, Exception))
+                try:
+                    raise ApiError(404)
+                except ApiError as e:
+                    print("status:", e.status)
+            ```
+            Output:
+            ```text
+            ElementNotFound | '#login' not found after 10s | True
+            ApiError | HTTP 503: unavailable | True
+            status: 404
+            ```
+            Callers can catch the base class or a specific subclass; extra attributes carry details.
+        - q: 'Program: Exception object attributes (args, str, repr, type)'
+          a: |
+            Inspect what an exception carries.
+            ```python
+            if __name__ == "__main__":
+                try:
+                    {"a": 1}["b"]
+                except KeyError as e:
+                    print(e.args, str(e), repr(e), type(e).__name__)
+                try:
+                    int("x")
+                except ValueError as e:
+                    print(e.args[0])
+                print(KeyError.__mro__)
+            ```
+            Output:
+            ```text
+            ('b',) 'b' KeyError('b') KeyError
+            invalid literal for int() with base 10: 'x'
+            (<class 'KeyError'>, <class 'LookupError'>, <class 'Exception'>, <class 'BaseException'>, <class 'object'>)
+            ```
+            KeyError's str shows the key in quotes; LookupError is the shared base of KeyError and IndexError.
+        - q: '★ Program: finally overrides return (and swallows exceptions)'
+          a: |
+            A return in finally wins over everything before it.
+            ```python
+            def f():
+                try:
+                    return "try"
+                finally:
+                    return "finally"
+
+
+            def g():
+                try:
+                    raise ValueError("lost")
+                finally:
+                    return "finally swallowed the error"
+
+
+            def h():
+                x = 1
+                try:
+                    return x
+                finally:
+                    x = 99
+
+
+            if __name__ == "__main__":
+                print(f())
+                print(g())
+                print(h())
+            ```
+            Output:
+            ```text
+            finally
+            finally swallowed the error
+            1
+            ```
+            h() returns 1: the return value is computed before finally runs. Never return from finally.
+        - q: 'Program: assert statements and AssertionError messages'
+          a: |
+            assert is for internal checks and tests; it is removed with python -O.
+            ```python
+            def apply_discount(price, pct):
+                assert 0 <= pct <= 100, f"pct out of range: {pct}"
+                return price * (100 - pct) / 100
+
+
+            if __name__ == "__main__":
+                print(apply_discount(200, 15))
+                try:
+                    apply_discount(200, 150)
+                except AssertionError as e:
+                    print("AssertionError:", e)
+            ```
+            Output:
+            ```text
+            170.0
+            AssertionError: pct out of range: 150
+            ```
+            Don't use assert to validate user input in production code — use a real exception.
+        - q: 'Program: EAFP vs LBYL'
+          a: |
+            "Easier to ask forgiveness" (try) vs "look before you leap" (if).
+            ```python
+            def get_port_lbyl(cfg):
+                if "port" in cfg and str(cfg["port"]).isdigit():
+                    return int(cfg["port"])
+                return 8080
+
+
+            def get_port_eafp(cfg):
+                try:
+                    return int(cfg["port"])
+                except (KeyError, ValueError):
+                    return 8080
+
+
+            if __name__ == "__main__":
+                for cfg in [{"port": "3460"}, {}, {"port": "abc"}]:
+                    print(get_port_lbyl(cfg), get_port_eafp(cfg))
+            ```
+            Output:
+            ```text
+            3460 3460
+            8080 8080
+            8080 8080
+            ```
+            EAFP is idiomatic Python and avoids race conditions (e.g., a file deleted between check and open).
+  intermediate:
+    interview_questions:
+      blocks:
+      - type: heading
+        text: Advanced exception handling
+      - type: qa
+        items:
+        - q: '★ Program: Exception chaining with raise ... from'
+          a: |
+            Keep the original cause when translating an exception.
+            ```python
+            import json
+
+
+            class ConfigError(Exception):
+                pass
+
+
+            def load(text):
+                try:
+                    return json.loads(text)
+                except json.JSONDecodeError as e:
+                    raise ConfigError("config is not valid JSON") from e
+
+
+            if __name__ == "__main__":
+                try:
+                    load("{bad json}")
+                except ConfigError as e:
+                    print(e, "| caused by:", type(e.__cause__).__name__)
+                try:
+                    try:
+                        1 / 0
+                    except ZeroDivisionError:
+                        raise ValueError("during handling") from None
+                except ValueError as e:
+                    print(e, "| cause:", e.__cause__, "| suppress context:", e.__suppress_context__)
+            ```
+            Output:
+            ```text
+            config is not valid JSON | caused by: JSONDecodeError
+            during handling | cause: None | suppress context: True
+            ```
+            `from None` hides the original exception when it is just noise.
+        - q: '★ Program: Print and log a traceback without crashing'
+          a: |
+            traceback and logging.exception capture the stack.
+            ```python
+            import io
+            import logging
+            import traceback
+
+
+            def fail():
+                return [1, 2][5]
+
+
+            if __name__ == "__main__":
+                try:
+                    fail()
+                except IndexError:
+                    tb = traceback.format_exc()
+                    print(tb.strip().splitlines()[-1])
+                stream = io.StringIO()
+                logging.basicConfig(stream=stream, format="%(levelname)s %(message)s")
+                try:
+                    fail()
+                except IndexError:
+                    logging.exception("step failed")
+                lines = stream.getvalue().splitlines()
+                print(lines[0], "...", lines[-1])
+            ```
+            Output:
+            ```text
+            IndexError: list index out of range
+            ERROR step failed ... IndexError: list index out of range
+            ```
+            `logging.exception` logs at ERROR level and appends the traceback automatically.
+        - q: 'Program: Retry with exponential backoff on specific exceptions'
+          a: |
+            Retry only transient errors, waiting longer each time.
+            ```python
+            import time
+
+
+            class TransientError(Exception):
+                pass
+
+
+            def with_backoff(fn, attempts=4, base=0.01):
+                for i in range(attempts):
+                    try:
+                        return fn()
+                    except TransientError as e:
+                        if i == attempts - 1:
+                            raise
+                        delay = base * 2 ** i
+                        print(f"attempt {i + 1} failed ({e}); sleeping {delay:.2f}s")
+                        time.sleep(delay)
+
+
+            calls = iter([TransientError("503"), TransientError("timeout"), "OK"])
+
+
+            def flaky():
+                v = next(calls)
+                if isinstance(v, Exception):
+                    raise v
+                return v
+
+
+            if __name__ == "__main__":
+                print(with_backoff(flaky))
+            ```
+            Output:
+            ```text
+            attempt 1 failed (503); sleeping 0.01s
+            attempt 2 failed (timeout); sleeping 0.02s
+            OK
+            ```
+            Add jitter in real systems so many clients don't retry at the same moment.
+        - q: 'Program: Warnings instead of exceptions'
+          a: |
+            warnings report deprecated or suspicious usage without stopping execution.
+            ```python
+            import warnings
+
+
+            def old_login(user):
+                warnings.warn("old_login is deprecated; use login()", DeprecationWarning, stacklevel=2)
+                return f"logged in {user}"
+
+
+            if __name__ == "__main__":
+                with warnings.catch_warnings(record=True) as caught:
+                    warnings.simplefilter("always")
+                    print(old_login("ann"))
+                print(caught[0].category.__name__, "-", caught[0].message)
+                with warnings.catch_warnings():
+                    warnings.simplefilter("error")
+                    try:
+                        old_login("bob")
+                    except DeprecationWarning as e:
+                        print("raised as error:", e)
+            ```
+            Output:
+            ```text
+            logged in ann
+            DeprecationWarning - old_login is deprecated; use login()
+            raised as error: old_login is deprecated; use login()
+            ```
+            pytest's `-W error` turns warnings into failures the same way.
+        - q: 'Program: ExceptionGroup and except* (Python 3.11+)'
+          a: |
+            Raise several errors together and handle each type separately.
+            ```python
+            def run_checks():
+                errors = []
+                for name, ok in [("title", False), ("price", True), ("stock", False)]:
+                    if not ok:
+                        errors.append(AssertionError(f"{name} check failed"))
+                errors.append(TimeoutError("image load timed out"))
+                raise ExceptionGroup("page checks failed", errors)
+
+
+            if __name__ == "__main__":
+                try:
+                    run_checks()
+                except* AssertionError as eg:
+                    print("assertions:", [str(e) for e in eg.exceptions])
+                except* TimeoutError as eg:
+                    print("timeouts:", [str(e) for e in eg.exceptions])
+            ```
+            Output:
+            ```text
+            assertions: ['title check failed', 'stock check failed']
+            timeouts: ['image load timed out']
+            ```
+            Each `except*` clause receives a sub-group with only matching exceptions.
+        - q: 'Program: Exceptions in loops — collect errors and continue'
+          a: |
+            Process every item and report failures at the end.
+            ```python
+            def to_int(values):
+                good, bad = [], []
+                for v in values:
+                    try:
+                        good.append(int(v))
+                    except (ValueError, TypeError) as e:
+                        bad.append((v, type(e).__name__))
+                return good, bad
+
+
+            if __name__ == "__main__":
+                good, bad = to_int(["1", "2", "x", None, "40", "3.5"])
+                print(good)
+                print(bad)
+            ```
+            Output:
+            ```text
+            [1, 2, 40]
+            [('x', 'ValueError'), (None, 'TypeError'), ('3.5', 'ValueError')]
+            ```
+            This is the idea behind soft assertions: keep going, fail at the end.
+        - q: 'Program: Built-in exception hierarchy checks'
+          a: |
+            Know what catches what.
+            ```python
+            if __name__ == "__main__":
+                for exc in (KeyError, IndexError, FileNotFoundError, ZeroDivisionError, TimeoutError, KeyboardInterrupt):
+                    bases = [b.__name__ for b in exc.__mro__[1:-1]]
+                    print(f"{exc.__name__:18} -> {' > '.join(bases)}")
+            ```
+            Output:
+            ```text
+            KeyError           -> LookupError > Exception > BaseException
+            IndexError         -> LookupError > Exception > BaseException
+            FileNotFoundError  -> OSError > Exception > BaseException
+            ZeroDivisionError  -> ArithmeticError > Exception > BaseException
+            TimeoutError       -> OSError > Exception > BaseException
+            KeyboardInterrupt  -> BaseException
+            ```
+            KeyboardInterrupt derives from BaseException, so `except Exception` does not catch it.
+      - type: heading
+        text: Context managers
+      - type: qa
+        items:
+        - q: '★ Program: with statement closes files even on errors'
+          a: |
+            The file is closed when the block exits, error or not.
+            ```python
+            import os
+            import tempfile
+
+            if __name__ == "__main__":
+                path = os.path.join(tempfile.mkdtemp(), "data.txt")
+                try:
+                    with open(path, "w") as f:
+                        f.write("partial")
+                        raise RuntimeError("boom")
+                except RuntimeError:
+                    pass
+                print("closed:", f.closed)
+                with open(path) as f:
+                    print(f.read())
+            ```
+            Output:
+            ```text
+            closed: True
+            partial
+            ```
+            Equivalent to try/finally with `f.close()` in the finally block.
+        - q: '★ Program: Context manager with contextlib.contextmanager'
+          a: |
+            Code before yield is setup; code after yield is teardown.
+            ```python
+            from contextlib import contextmanager
+
+
+            @contextmanager
+            def browser(name):
+                print(f"launch {name}")
+                try:
+                    yield {"name": name, "pages": 0}
+                finally:
+                    print(f"quit {name}")
+
+
+            if __name__ == "__main__":
+                with browser("chrome") as b:
+                    b["pages"] += 1
+                    print("using", b)
+                try:
+                    with browser("firefox"):
+                        raise ValueError("assertion failed")
+                except ValueError as e:
+                    print("error after cleanup:", e)
+            ```
+            Output:
+            ```text
+            launch chrome
+            using {'name': 'chrome', 'pages': 1}
+            quit chrome
+            launch firefox
+            quit firefox
+            error after cleanup: assertion failed
+            ```
+            Without try/finally around the yield, teardown would be skipped on errors.
+        - q: '★ Program: Timer context manager'
+          a: |
+            Measure the duration of any block.
+            ```python
+            import time
+
+
+            class Timer:
+                def __enter__(self):
+                    self.start = time.perf_counter()
+                    return self
+
+                def __exit__(self, *exc):
+                    self.elapsed = time.perf_counter() - self.start
+                    return False
+
+
+            if __name__ == "__main__":
+                with Timer() as t:
+                    time.sleep(0.05)
+                print("took >= 0.05s:", t.elapsed >= 0.05)
+            ```
+            Output:
+            ```text
+            took >= 0.05s: True
+            ```
+            The object stays usable after the with block, so you can read `elapsed`.
+        - q: 'Program: Suppress specific exceptions with contextlib.suppress'
+          a: |
+            A clean replacement for try/except/pass.
+            ```python
+            import os
+            import tempfile
+            from contextlib import suppress
+
+            if __name__ == "__main__":
+                path = os.path.join(tempfile.mkdtemp(), "missing.txt")
+                with suppress(FileNotFoundError):
+                    os.remove(path)
+                print("no error raised")
+                with suppress(KeyError, IndexError):
+                    [][3]
+                print("still running")
+            ```
+            Output:
+            ```text
+            no error raised
+            still running
+            ```
+            Only suppress errors you truly expect and don't care about.
+        - q: 'Program: Temporarily change state and restore it'
+          a: |
+            Change a working directory or env var and always restore it.
+            ```python
+            import os
+            import tempfile
+            from contextlib import contextmanager
+
+
+            @contextmanager
+            def env_var(name, value):
+                old = os.environ.get(name)
+                os.environ[name] = value
+                try:
+                    yield
+                finally:
+                    if old is None:
+                        del os.environ[name]
+                    else:
+                        os.environ[name] = old
+
+
+            @contextmanager
+            def cwd(path):
+                old = os.getcwd()
+                os.chdir(path)
+                try:
+                    yield
+                finally:
+                    os.chdir(old)
+
+
+            if __name__ == "__main__":
+                with env_var("TEST_ENV", "staging"):
+                    print("inside:", os.environ["TEST_ENV"])
+                print("after:", os.environ.get("TEST_ENV"))
+                start = os.getcwd()
+                with cwd(tempfile.gettempdir()):
+                    print("moved:", os.getcwd() != start)
+                print("restored:", os.getcwd() == start)
+            ```
+            Output:
+            ```text
+            inside: staging
+            after: None
+            moved: True
+            restored: True
+            ```
+            pytest's `monkeypatch.setenv` and `monkeypatch.chdir` do exactly this.
+        - q: 'Program: Several resources in one with statement'
+          a: |
+            Managers enter left to right and exit right to left.
+            ```python
+            from contextlib import contextmanager
+
+
+            @contextmanager
+            def res(name):
+                print("open", name)
+                yield name
+                print("close", name)
+
+
+            if __name__ == "__main__":
+                with res("db") as db, res("driver") as drv:
+                    print("using", db, drv)
+            ```
+            Output:
+            ```text
+            open db
+            open driver
+            using db driver
+            close driver
+            close db
+            ```
+            Reverse-order cleanup ensures later resources that depend on earlier ones close first.
+  advanced:
+    interview_questions:
+      blocks:
+      - type: heading
+        text: Advanced context managers
+      - type: qa
+        items:
+        - q: '★ Program: ExitStack for a dynamic number of resources'
+          a: |
+            Enter any number of context managers; all are cleaned up.
+            ```python
+            import os
+            import tempfile
+            from contextlib import ExitStack
+
+            if __name__ == "__main__":
+                d = tempfile.mkdtemp()
+                names = ["a.txt", "b.txt", "c.txt"]
+                with ExitStack() as stack:
+                    files = [stack.enter_context(open(os.path.join(d, n), "w")) for n in names]
+                    for i, f in enumerate(files):
+                        f.write(f"file {i}")
+                    stack.callback(print, "all files will close now")
+                print([f.closed for f in files])
+            ```
+            Output:
+            ```text
+            all files will close now
+            [True, True, True]
+            ```
+            `callback` registers any cleanup function, run in LIFO order.
+        - q: 'Program: __exit__ that swallows a specific exception'
+          a: |
+            Returning True from __exit__ suppresses the exception.
+            ```python
+            class IgnoreTimeouts:
+                def __enter__(self):
+                    return self
+
+                def __exit__(self, exc_type, exc, tb):
+                    if exc_type is TimeoutError:
+                        print("ignored:", exc)
+                        return True
+                    return False
+
+
+            if __name__ == "__main__":
+                with IgnoreTimeouts():
+                    raise TimeoutError("slow image")
+                print("continued")
+                try:
+                    with IgnoreTimeouts():
+                        raise ValueError("real bug")
+                except ValueError as e:
+                    print("propagated:", e)
+            ```
+            Output:
+            ```text
+            ignored: slow image
+            continued
+            propagated: real bug
+            ```
+            This is how `contextlib.suppress` is implemented.
+        - q: 'Program: Reusable vs single-use context managers'
+          a: |
+            Generator-based managers can be entered only once per instance.
+            ```python
+            from contextlib import contextmanager
+
+
+            @contextmanager
+            def step(name):
+                print("start", name)
+                yield
+                print("end", name)
+
+
+            if __name__ == "__main__":
+                cm = step("login")
+                with cm:
+                    pass
+                try:
+                    with cm:
+                        pass
+                except (RuntimeError, AttributeError) as e:
+                    print("second use failed:", type(e).__name__)
+                with step("login"):
+                    pass
+            ```
+            Output:
+            ```text
+            start login
+            end login
+            second use failed: AttributeError
+            start login
+            end login
+            ```
+            The exact error type varies by Python version (RuntimeError or AttributeError). Call the function again for a fresh manager each time.
+        - q: 'Program: Lock as a context manager in threads'
+          a: |
+            with lock guarantees release even if the block raises.
+            ```python
+            import threading
+
+            counter = 0
+            lock = threading.Lock()
+
+
+            def work(n):
+                global counter
+                for _ in range(n):
+                    with lock:
+                        counter += 1
+
+
+            if __name__ == "__main__":
+                threads = [threading.Thread(target=work, args=(10000,)) for _ in range(4)]
+                for t in threads:
+                    t.start()
+                for t in threads:
+                    t.join()
+                print(counter)
+            ```
+            Output:
+            ```text
+            40000
+            ```
+            Without the lock, `counter += 1` is a read-modify-write race and can lose updates.
+        - q: 'Program: Async context manager (async with)'
+          a: |
+            __aenter__ and __aexit__ allow awaiting during setup and teardown.
+            ```python
+            import asyncio
+            from contextlib import asynccontextmanager
+
+
+            @asynccontextmanager
+            async def api_session(base):
+                print("open session", base)
+                await asyncio.sleep(0)
+                try:
+                    yield {"base": base}
+                finally:
+                    await asyncio.sleep(0)
+                    print("close session")
+
+
+            async def main():
+                async with api_session("https://api.test") as s:
+                    print("calling", s["base"] + "/users")
+
+
+            if __name__ == "__main__":
+                asyncio.run(main())
+            ```
+            Output:
+            ```text
+            open session https://api.test
+            calling https://api.test/users
+            close session
+            ```
+            Playwright's async API and aiohttp sessions use `async with` the same way.
+        - q: 'Program: Custom exception with extra context and __str__'
+          a: |
+            Carry structured data for reports.
+            ```python
+            class AssertionFailed(AssertionError):
+                def __init__(self, field, expected, actual):
+                    self.field, self.expected, self.actual = field, expected, actual
+                    super().__init__(field)
+
+                def __str__(self):
+                    return f"{self.field}: expected {self.expected!r}, actual {self.actual!r}"
+
+
+            if __name__ == "__main__":
+                try:
+                    raise AssertionFailed("status", 200, 503)
+                except AssertionError as e:
+                    print(e)
+                    print(e.field, e.actual)
+            ```
+            Output:
+            ```text
+            status: expected 200, actual 503
+            status 503
+            ```
+            Subclassing AssertionError means test runners still report it as a failure, not an error.
+        - q: 'Program: Exception notes with add_note (Python 3.11+)'
+          a: |
+            Attach extra context to an exception without wrapping it.
+            ```python
+            def step(name, fn):
+                try:
+                    return fn()
+                except Exception as e:
+                    e.add_note(f"while running step: {name}")
+                    raise
+
+
+            if __name__ == "__main__":
+                try:
+                    step("parse price", lambda: float("12,50"))
+                except ValueError as e:
+                    print(e)
+                    print(e.__notes__)
+            ```
+            Output:
+            ```text
+            could not convert string to float: '12,50'
+            ['while running step: parse price']
+            ```
+            Notes are printed under the traceback, so CI logs show which step failed.

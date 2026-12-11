@@ -1,0 +1,296 @@
+slug: selenium-with-testng
+title: Selenium with TestNG — Base Class, ThreadLocal Driver, DataProviders, Groups, Listeners, Retries and Parallel Suites
+summary: 'Build a Selenium suite on TestNG: a base class with a ThreadLocal driver, @Parameters for the browser, DataProviders,
+  groups, soft assertions, a screenshot listener, a retry analyzer and a parallel testng.xml.'
+baseDifficulty: intermediate
+estMinutes: 40
+technologies:
+- selenium
+- java
+- testng
+techVersionNote: Examples not yet run. Written for Selenium 4.54.0, Java 17+, Chrome 158.
+provenance:
+  authorKind: ai
+  model: claude-opus-5-5
+  promptVersion: deep-selenium-1
+prerequisites:
+- slug: testng-in-depth
+  strength: recommended
+- slug: selenium-with-pytest-and-testng
+  strength: recommended
+- slug: selenium-practice-widgets-site
+  strength: recommended
+objectives:
+  beginner:
+  - Write Selenium tests with TestNG annotations, data providers and groups.
+  intermediate:
+  - Run them in parallel safely with ThreadLocal drivers and listeners.
+references:
+- url: https://testng.org/
+  title: TestNG documentation
+  publisher: TestNG
+  isOfficial: true
+- url: https://www.selenium.dev/documentation/test_practices/
+  title: Selenium test practices
+  publisher: Selenium
+  isOfficial: true
+levels:
+  beginner:
+    what_is:
+      blocks:
+      - type: paragraph
+        text: TestNG is a Java test framework often used with Selenium. Selenium drives the browser; TestNG decides which
+          tests run, in what order, with which data, in how many threads, and reports the results.
+    why_exists:
+      blocks:
+      - type: paragraph
+        text: Many Selenium teams use TestNG because suites, groups, parameters, data providers, dependencies and parallel
+          runs are all configured in one testng.xml file without extra libraries.
+    simple_explanation:
+      blocks:
+      - type: table
+        headers:
+        - Need
+        - TestNG feature
+        rows:
+        - - Open/close a browser per test
+          - '@BeforeMethod / @AfterMethod (alwaysRun = true)'
+        - - Run on different browsers
+          - '@Parameters("browser") + <parameter> in testng.xml'
+        - - Same test, many data rows
+          - '@DataProvider (parallel = true for concurrent rows)'
+        - - Smoke vs regression
+          - groups + <include> in testng.xml
+        - - Many failures in one test
+          - SoftAssert + assertAll()
+        - - Screenshot on failure
+          - ITestListener.onTestFailure
+        - - Retry flaky tests
+          - IRetryAnalyzer (with care)
+        - - Parallel
+          - parallel="methods|classes|tests" thread-count + ThreadLocal<WebDriver>
+    practical_implementation:
+      blocks:
+      - type: callout
+        tone: note
+        text: These examples use the practice widgets site (selenium-practice-widgets-site) at `WIDGETS_URL`, default http://localhost:3335,
+          and the same pom.xml as the other Selenium lessons plus the extra dependencies shown.
+      - type: code
+        language: xml
+        caption: pom.xml (TestNG dependency)
+        code: |
+          <dependency>
+            <groupId>org.testng</groupId>
+            <artifactId>testng</artifactId>
+            <version>7.11.0</version>
+            <scope>test</scope>
+          </dependency>
+          <!-- remove junit-jupiter, or Surefire may pick the wrong provider -->
+      - type: code
+        language: java
+        caption: src/test/java/com/example/testng/BaseTest.java
+        code: |
+          package com.example.testng;
+
+          import java.time.Duration;
+          import org.openqa.selenium.WebDriver;
+          import org.openqa.selenium.chrome.ChromeDriver;
+          import org.openqa.selenium.chrome.ChromeOptions;
+          import org.openqa.selenium.support.ui.WebDriverWait;
+          import org.testng.ITestResult;
+          import org.testng.annotations.AfterMethod;
+          import org.testng.annotations.BeforeMethod;
+          import org.testng.annotations.Optional;
+          import org.testng.annotations.Parameters;
+
+          public abstract class BaseTest {
+              protected static final String BASE_URL = System.getenv().getOrDefault("WIDGETS_URL", "http://localhost:3335");
+              private static final ThreadLocal<WebDriver> DRIVER = new ThreadLocal<>();   // one driver per parallel thread
+
+              protected WebDriver driver() { return DRIVER.get(); }
+              protected WebDriverWait waitFor() { return new WebDriverWait(driver(), Duration.ofSeconds(5)); }
+
+              @Parameters("browser")
+              @BeforeMethod(alwaysRun = true)
+              public void startBrowser(@Optional("chrome") String browser) {
+                  ChromeOptions options = new ChromeOptions();
+                  options.addArguments("--headless=new", "--window-size=1280,900");
+                  DRIVER.set(new ChromeDriver(options));        // swap in a factory for firefox/edge/remote
+              }
+
+              @AfterMethod(alwaysRun = true)
+              public void stopBrowser(ITestResult result) {
+                  if (!result.isSuccess()) System.out.println("FAILED: " + result.getName() + " at " + driver().getCurrentUrl());
+                  driver().quit();
+                  DRIVER.remove();
+              }
+          }
+      - type: code
+        language: java
+        caption: src/test/java/com/example/testng/LoginTest.java
+        code: |
+          package com.example.testng;
+
+          import static org.testng.Assert.assertEquals;
+          import static org.testng.Assert.assertTrue;
+
+          import org.openqa.selenium.By;
+          import org.openqa.selenium.support.ui.ExpectedConditions;
+          import org.testng.annotations.DataProvider;
+          import org.testng.annotations.Test;
+          import org.testng.asserts.SoftAssert;
+
+          public class LoginTest extends BaseTest {
+
+              @Test(groups = "smoke", description = "valid user reaches the account page")
+              public void validLogin() {
+                  driver().get(BASE_URL + "/account");
+                  driver().findElement(By.id("username")).sendKeys("tester");
+                  driver().findElement(By.id("password")).sendKeys("tester-pass");
+                  driver().findElement(By.cssSelector("button[type=submit]")).click();
+                  waitFor().until(ExpectedConditions.visibilityOfElementLocated(By.id("welcome")));
+              }
+
+              @DataProvider(name = "badLogins", parallel = true)
+              public Object[][] badLogins() {
+                  return new Object[][] {{"tester", "wrong"}, {"nobody", "tester-pass"}, {"", ""}};
+              }
+
+              @Test(dataProvider = "badLogins", groups = "regression")
+              public void invalidLoginShowsAnError(String user, String pass) {
+                  driver().get(BASE_URL + "/account");
+                  driver().findElement(By.id("username")).sendKeys(user);
+                  driver().findElement(By.id("password")).sendKeys(pass);
+                  driver().findElement(By.cssSelector("button[type=submit]")).click();
+                  assertTrue(waitFor().until(ExpectedConditions.visibilityOfElementLocated(By.id("message"))).isDisplayed());
+              }
+
+              @Test(groups = "regression", dependsOnMethods = "validLogin")
+              public void formHasExpectedFields() {
+                  driver().get(BASE_URL + "/forms");
+                  SoftAssert soft = new SoftAssert();                   // collect all failures, report at the end
+                  soft.assertTrue(driver().findElement(By.id("username")).isDisplayed(), "username");
+                  soft.assertTrue(driver().findElement(By.id("email")).isDisplayed(), "email");
+                  soft.assertEquals(driver().findElements(By.name("plan")).size(), 3, "plan radios");
+                  soft.assertAll();
+              }
+
+              @Test(retryAnalyzer = RetryOnce.class, groups = "smoke")
+              public void titleIsCorrect() {
+                  driver().get(BASE_URL + "/forms");
+                  assertEquals(driver().getTitle(), "Forms - Practice Widgets");
+              }
+          }
+      - type: code
+        language: java
+        caption: src/test/java/com/example/testng/RetryOnce.java
+        code: |
+          package com.example.testng;
+
+          import org.testng.IRetryAnalyzer;
+          import org.testng.ITestResult;
+
+          /** Retries a failed test once. Use sparingly and report retries — they hide flakiness. */
+          public class RetryOnce implements IRetryAnalyzer {
+              private int count;
+              @Override public boolean retry(ITestResult result) { return count++ < 1; }
+          }
+      - type: code
+        language: java
+        caption: src/test/java/com/example/testng/ScreenshotListener.java
+        code: |
+          package com.example.testng;
+
+          import java.nio.file.Files;
+          import java.nio.file.Path;
+          import org.openqa.selenium.OutputType;
+          import org.openqa.selenium.TakesScreenshot;
+          import org.testng.ITestListener;
+          import org.testng.ITestResult;
+
+          /** Saves a screenshot for every failed test. Register in testng.xml or with @Listeners. */
+          public class ScreenshotListener implements ITestListener {
+              @Override
+              public void onTestFailure(ITestResult result) {
+                  Object instance = result.getInstance();
+                  if (!(instance instanceof BaseTest test) || test.driver() == null) return;
+                  try {
+                      Path dir = Files.createDirectories(Path.of("target", "screenshots"));
+                      byte[] png = ((TakesScreenshot) test.driver()).getScreenshotAs(OutputType.BYTES);
+                      Files.write(dir.resolve(result.getName() + ".png"), png);
+                  } catch (Exception e) {
+                      System.out.println("screenshot failed: " + e);
+                  }
+              }
+          }
+      - type: code
+        language: xml
+        caption: testng.xml
+        code: |
+          <!DOCTYPE suite SYSTEM "https://testng.org/testng-1.0.dtd">
+          <suite name="Widgets" parallel="methods" thread-count="4" data-provider-thread-count="3">
+            <listeners>
+              <listener class-name="com.example.testng.ScreenshotListener"/>
+            </listeners>
+            <test name="Chrome smoke">
+              <parameter name="browser" value="chrome"/>
+              <groups><run><include name="smoke"/></run></groups>
+              <classes><class name="com.example.testng.LoginTest"/></classes>
+            </test>
+            <test name="Chrome regression">
+              <parameter name="browser" value="chrome"/>
+              <groups><run><include name="regression"/></run></groups>
+              <classes><class name="com.example.testng.LoginTest"/></classes>
+            </test>
+          </suite>
+      - type: code
+        language: bash
+        caption: Run
+        code: |
+          mvn test -Dsurefire.suiteXmlFiles=testng.xml
+          mvn test -Dgroups=smoke
+      - type: callout
+        tone: tip
+        text: 'When a tester uses this: Keep the driver in a ThreadLocal in the base class, never in a static field, as soon
+          as anything runs in parallel. Put browser choice and groups in testng.xml so the same code runs as smoke on every
+          commit and regression nightly.'
+    common_mistakes:
+      blocks:
+      - type: list
+        items:
+        - '**Static WebDriver with parallel="methods"** — tests close each other''s browsers.'
+        - '**@AfterMethod without alwaysRun = true** — browsers stay open when a group filter skips setup methods.'
+        - '**Forgetting assertAll()** — SoftAssert failures are never reported.'
+        - '**Retrying everything** — real bugs become "passed on retry"; report retries separately.'
+        - '**dependsOnMethods across the suite** — one failure skips many tests; keep tests independent.'
+    exercises_beginner:
+      blocks:
+      - type: exercise
+        prompt: Add a DataProvider with two valid users and run validLogin for both.
+        solution: Create `@DataProvider(name="users") Object[][] users()` returning both rows and change the test to `@Test(dataProvider="users")
+          void validLogin(String user, String pass)`.
+    topic_assessment:
+      blocks:
+      - type: qa
+        items:
+        - q: Why ThreadLocal<WebDriver>?
+          a: Each parallel thread gets its own driver; tests in other threads cannot see or quit it.
+  intermediate:
+    internals:
+      blocks:
+      - type: paragraph
+        text: Surefire finds TestNG on the classpath and starts its provider. TestNG builds the run from testng.xml, creates
+          one instance per test class (per <test> tag), runs configuration methods around each test and uses a thread pool
+          for parallel modes. With parallel="methods", methods of the same instance run in different threads — which is why
+          instance fields are not enough and ThreadLocal is needed.
+    scenarios:
+      blocks:
+      - type: paragraph
+        text: A suite moved from 1 to 4 threads and started failing randomly with NoSuchSessionException. The driver was a
+          static field. After the ThreadLocal change and DRIVER.remove() in @AfterMethod, the 4-thread run was stable and
+          3.5× faster.
+    exercises_intermediate:
+      blocks:
+      - type: exercise
+        prompt: Make the browser parameter create Firefox, Edge or a RemoteWebDriver.
+        solution: Call a DriverFactory (see selenium-remote-webdriver) from startBrowser with the parameter, e.g. `DRIVER.set(DriverFactory.create(browser))`.

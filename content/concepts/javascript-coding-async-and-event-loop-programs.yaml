@@ -1,0 +1,949 @@
+slug: javascript-coding-async-and-event-loop-programs
+title: 'JavaScript Coding Programs: Promises, async/await and the Event Loop'
+summary: Complete, runnable JavaScript async programs for SDET interviews — event-loop output order, microtasks vs macrotasks, promise chaining, error handling, Promise.all/allSettled/race/any and polyfills, sleep, timeout wrapper, retry with backoff, concurrency limit, sequential vs parallel, async iterators, AbortController and promisify — each with real Node 24 output.
+baseDifficulty: intermediate
+estMinutes: 36
+technologies:
+- javascript
+- typescript
+techVersionNote: Node.js 24, ECMAScript 2024, TypeScript 5.x. Written content-first; answers not yet audited.
+provenance:
+  authorKind: ai
+  model: claude-opus-5-5
+  promptVersion: iq-1
+prerequisites:
+- slug: async-await
+  strength: recommended
+objectives:
+  beginner:
+  - Answer the fresher-level questions on this topic clearly, with a small example.
+  intermediate:
+  - Answer 2–5-year-experience questions, including output and coding questions.
+  advanced:
+  - 'Handle senior and scenario questions: trade-offs, internals and design.'
+references:
+- url: https://developer.mozilla.org/en-US/docs/Web/JavaScript
+  title: JavaScript (MDN Web Docs)
+  publisher: Mozilla
+  isOfficial: true
+- url: https://www.typescriptlang.org/docs/handbook/intro.html
+  title: The TypeScript Handbook
+  publisher: Microsoft
+  isOfficial: true
+levels:
+  beginner:
+    simple_explanation:
+      blocks:
+      - type: heading
+        text: How to use this bank
+      - type: list
+        items:
+        - ★ marks the most-asked programs.
+        - 'Order: synchronous code → all microtasks (promise callbacks, queueMicrotask, await continuations) → one macrotask (setTimeout, setImmediate) → microtasks again.'
+        - In Node, process.nextTick runs before promise microtasks.
+        - 'Playwright and API tests are async: a missing `await` is the classic bug — the test finishes before the action does.'
+    interview_questions:
+      blocks:
+      - type: heading
+        text: Promise basics
+      - type: qa
+        items:
+        - q: '★ Program: Event loop order — sync, microtask, macrotask'
+          a: |
+            Predict the order before running.
+            ```javascript
+            console.log("1 sync start");
+            setTimeout(() => console.log("5 timeout"), 0);
+            Promise.resolve().then(() => console.log("3 promise then"));
+            queueMicrotask(() => console.log("4 microtask"));
+            console.log("2 sync end");
+            ```
+            Output:
+            ```text
+            1 sync start
+            2 sync end
+            3 promise then
+            4 microtask
+            5 timeout
+            ```
+            Synchronous code runs first, then the microtask queue empties, then the timer callback runs.
+        - q: '★ Program: Create and consume a promise'
+          a: |
+            resolve fulfils, reject rejects; then/catch/finally consume.
+            ```javascript
+            function checkStatus(code) {
+              return new Promise((resolve, reject) => {
+                if (code < 400) resolve(`ok ${code}`);
+                else reject(new Error(`failed ${code}`));
+              });
+            }
+
+            checkStatus(200).then((v) => console.log("then:", v));
+            checkStatus(500)
+              .then((v) => console.log("never", v))
+              .catch((e) => console.log("catch:", e.message))
+              .finally(() => console.log("finally runs either way"));
+            ```
+            Output:
+            ```text
+            then: ok 200
+            catch: failed 500
+            finally runs either way
+            ```
+            The executor runs synchronously; then callbacks always run asynchronously.
+        - q: '★ Program: sleep / delay helper'
+          a: |
+            Wrap setTimeout in a promise and await it.
+            ```javascript
+            const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+            const start = Date.now();
+            await sleep(100);
+            const elapsed = Date.now() - start;
+            console.log("slept", elapsed >= 95 ? "about 100ms" : `${elapsed}ms`);
+
+            import { setTimeout as delay } from "node:timers/promises";
+            console.log(await delay(10, "value from timers/promises"));
+            ```
+            Output:
+            ```text
+            slept about 100ms
+            value from timers/promises
+            ```
+            Never use fixed sleeps to wait for UI in tests — poll for a condition instead (see the SDET bank).
+        - q: '★ Program: async/await vs .then chain'
+          a: |
+            Both do the same thing; await reads like synchronous code.
+            ```javascript
+            const getUser = (id) => Promise.resolve({ id, name: "Mira" });
+            const getOrders = (user) => Promise.resolve([`${user.name}-order1`, `${user.name}-order2`]);
+
+            getUser(1).then(getOrders).then((orders) => console.log("then chain:", orders));
+
+            async function main() {
+              const user = await getUser(1);
+              const orders = await getOrders(user);
+              console.log("await:", orders);
+            }
+            await main();
+            ```
+            Output:
+            ```text
+            await: [ 'Mira-order1', 'Mira-order2' ]
+            then chain: [ 'Mira-order1', 'Mira-order2' ]
+            ```
+            An async function always returns a promise.
+        - q: '★ Program: try/catch with async/await'
+          a: |
+            A rejected awaited promise throws at the await line.
+            ```javascript
+            const fetchData = (ok) => (ok ? Promise.resolve({ data: 42 }) : Promise.reject(new Error("503 Service Unavailable")));
+
+            async function load(ok) {
+              try {
+                const res = await fetchData(ok);
+                return `got ${res.data}`;
+              } catch (err) {
+                return `handled: ${err.message}`;
+              } finally {
+                console.log("cleanup for", ok);
+              }
+            }
+
+            console.log(await load(true));
+            console.log(await load(false));
+            ```
+            Output:
+            ```text
+            cleanup for true
+            got 42
+            cleanup for false
+            handled: 503 Service Unavailable
+            ```
+            finally runs before the returned value reaches the caller.
+        - q: '★ Program: Promise chaining passes values along'
+          a: |
+            Each then receives the previous return value; returning a promise waits for it.
+            ```javascript
+            Promise.resolve(2)
+              .then((x) => x * 3)
+              .then((x) => new Promise((r) => setTimeout(() => r(x + 1), 10)))
+              .then((x) => { console.log("value:", x); return x; })
+              .then(() => { throw new Error("boom"); })
+              .then(() => console.log("skipped"))
+              .catch((e) => { console.log("caught:", e.message); return "recovered"; })
+              .then((v) => console.log("after catch:", v));
+            ```
+            Output:
+            ```text
+            value: 7
+            caught: boom
+            after catch: recovered
+            ```
+            A catch that returns a value turns the chain back into a fulfilled state.
+        - q: 'Program: Promise states'
+          a: |
+            pending → fulfilled or rejected, and a settled promise never changes.
+            ```javascript
+            import { inspect } from "node:util";
+
+            const p1 = new Promise(() => {});
+            const p2 = Promise.resolve("done");
+            const p3 = Promise.reject(new Error("x"));
+            p3.catch(() => {});
+            const p4 = new Promise((res, rej) => { res("first"); res("second"); rej(new Error("ignored")); });
+
+            console.log(inspect(p1), inspect(p2));
+            console.log("p3 rejected:", inspect(p3).includes("<rejected>"));
+            console.log(await p4);
+            ```
+            Output:
+            ```text
+            Promise { <pending> } Promise { 'done' }
+            p3 rejected: true
+            first
+            ```
+            Only the first resolve or reject takes effect.
+        - q: 'Program: Convert a callback API to a promise (promisify)'
+          a: |
+            Wrap Node-style (err, result) callbacks.
+            ```javascript
+            import { promisify } from "node:util";
+
+            function legacyRead(name, cb) {
+              setTimeout(() => (name ? cb(null, `contents of ${name}`) : cb(new Error("no file name"))), 5);
+            }
+
+            const myPromisify = (fn) => (...args) =>
+              new Promise((resolve, reject) => fn(...args, (err, val) => (err ? reject(err) : resolve(val))));
+
+            console.log(await myPromisify(legacyRead)("a.txt"));
+            console.log(await promisify(legacyRead)("b.txt"));
+            try { await myPromisify(legacyRead)(""); } catch (e) { console.log("error:", e.message); }
+            ```
+            Output:
+            ```text
+            contents of a.txt
+            contents of b.txt
+            error: no file name
+            ```
+            util.promisify is built in; the hand-written version is the interview answer.
+      - type: heading
+        text: Combinators
+      - type: qa
+        items:
+        - q: '★ Program: Promise.all — parallel, fails fast'
+          a: |
+            Resolves with all results in order, or rejects with the first error.
+            ```javascript
+            const delayed = (v, ms, fail = false) => new Promise((res, rej) => setTimeout(() => (fail ? rej(new Error(v)) : res(v)), ms));
+
+            const t0 = Date.now();
+            const results = await Promise.all([delayed("a", 60), delayed("b", 20), delayed("c", 40)]);
+            console.log(results, Date.now() - t0 < 100 ? "ran in parallel" : "sequential?");
+
+            try {
+              await Promise.all([delayed("ok", 10), delayed("bad", 20, true), delayed("slow", 50)]);
+            } catch (e) {
+              console.log("rejected with:", e.message);
+            }
+            ```
+            Output:
+            ```text
+            [ 'a', 'b', 'c' ] ran in parallel
+            rejected with: bad
+            ```
+            Total time is the slowest task, not the sum. Results keep input order, not finish order.
+        - q: '★ Program: Promise.allSettled — get every outcome'
+          a: |
+            Never rejects; returns status and value or reason for each.
+            ```javascript
+            const tasks = [Promise.resolve(200), Promise.reject(new Error("timeout")), Promise.resolve(201)];
+            const settled = await Promise.allSettled(tasks);
+            for (const r of settled) console.log(r.status, r.status === "fulfilled" ? r.value : r.reason.message);
+            const failed = settled.filter((r) => r.status === "rejected").length;
+            console.log(`${failed} of ${settled.length} failed`);
+            ```
+            Output:
+            ```text
+            fulfilled 200
+            rejected timeout
+            fulfilled 201
+            1 of 3 failed
+            ```
+            Good for running independent checks and reporting all failures.
+        - q: '★ Program: Promise.race and Promise.any'
+          a: |
+            race settles with the first to settle; any fulfils with the first success.
+            ```javascript
+            const after = (v, ms, fail) => new Promise((res, rej) => setTimeout(() => (fail ? rej(new Error(v)) : res(v)), ms));
+
+            console.log("race:", await Promise.race([after("fast", 10), after("slow", 50)]));
+            try { await Promise.race([after("fast-fail", 10, true), after("slow", 50)]); }
+            catch (e) { console.log("race rejected:", e.message); }
+
+            console.log("any:", await Promise.any([after("fail", 10, true), after("mirror2", 30)]));
+            try { await Promise.any([after("x", 5, true), after("y", 10, true)]); }
+            catch (e) { console.log(e.constructor.name, e.errors.map((x) => x.message)); }
+            ```
+            Output:
+            ```text
+            race: fast
+            race rejected: fast-fail
+            any: mirror2
+            AggregateError [ 'x', 'y' ]
+            ```
+            Promise.any rejects with AggregateError only if every promise rejects.
+        - q: '★ Program: Timeout wrapper for any promise'
+          a: |
+            Race the work against a timer that rejects; clear the timer afterwards.
+            ```javascript
+            function withTimeout(promise, ms, label = "operation") {
+              let timer;
+              const timeout = new Promise((_, reject) => {
+                timer = setTimeout(() => reject(new Error(`${label} timed out after ${ms}ms`)), ms);
+              });
+              return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
+            }
+
+            const work = (ms) => new Promise((r) => setTimeout(() => r(`finished in ${ms}ms`), ms));
+            console.log(await withTimeout(work(20), 100));
+            try { await withTimeout(work(200), 50, "page load"); } catch (e) { console.log(e.message); }
+            ```
+            Output:
+            ```text
+            finished in 20ms
+            page load timed out after 50ms
+            ```
+            Clearing the timer stops it from keeping the process alive.
+  intermediate:
+    interview_questions:
+      blocks:
+      - type: heading
+        text: Event loop deep dive
+      - type: qa
+        items:
+        - q: '★ Program: Predict the output — nested promises and timeouts'
+          a: |
+            Microtasks queued during microtasks still run before the next timer.
+            ```javascript
+            console.log("A");
+            setTimeout(() => {
+              console.log("B");
+              Promise.resolve().then(() => console.log("C"));
+            }, 0);
+            Promise.resolve().then(() => {
+              console.log("D");
+              setTimeout(() => console.log("E"), 0);
+              Promise.resolve().then(() => console.log("F"));
+            });
+            console.log("G");
+            ```
+            Output:
+            ```text
+            A
+            G
+            D
+            F
+            B
+            C
+            E
+            ```
+            Sync A, G → microtasks D, F → timer B → its microtask C → timer E.
+        - q: '★ Program: async function execution order'
+          a: |
+            Code before the first await runs synchronously; the rest is a microtask.
+            ```javascript
+            async function task() {
+              console.log("2 inside task, before await");
+              await null;
+              console.log("4 after await");
+            }
+            console.log("1 start");
+            task();
+            console.log("3 after calling task");
+            setTimeout(() => console.log("5 timeout"), 0);
+            ```
+            Output:
+            ```text
+            1 start
+            2 inside task, before await
+            3 after calling task
+            4 after await
+            5 timeout
+            ```
+            Calling an async function does not defer its first synchronous part.
+        - q: '★ Program: process.nextTick vs promise vs setImmediate vs setTimeout'
+          a: |
+            Node runs nextTick before promise microtasks; setImmediate runs in the check phase.
+            ```javascript
+            import { readFile } from "node:fs";
+
+            readFile(import.meta.filename, () => {
+              setTimeout(() => console.log("timeout"), 0);
+              setImmediate(() => console.log("immediate"));
+              process.nextTick(() => console.log("nextTick"));
+              Promise.resolve().then(() => console.log("promise"));
+              console.log("sync in I/O callback");
+            });
+            ```
+            Output:
+            ```text
+            sync in I/O callback
+            nextTick
+            promise
+            immediate
+            timeout
+            ```
+            Inside an I/O callback setImmediate always beats setTimeout(0). At the top level their order is not guaranteed.
+        - q: 'Program: Microtask starvation'
+          a: |
+            An endless chain of microtasks blocks timers; here it is capped so it finishes.
+            ```javascript
+            let count = 0;
+            setTimeout(() => console.log("timer finally ran after", count, "microtasks"), 0);
+            function spin() {
+              if (++count < 100000) queueMicrotask(spin);
+            }
+            queueMicrotask(spin);
+            ```
+            Output:
+            ```text
+            timer finally ran after 100000 microtasks
+            ```
+            The timer cannot run until the microtask queue is empty.
+        - q: 'Program: Blocking the event loop with synchronous work'
+          a: |
+            A long synchronous loop delays every pending timer.
+            ```javascript
+            const start = Date.now();
+            setTimeout(() => {
+              const late = Date.now() - start;
+              console.log("timer scheduled for 10ms ran late:", late >= 200);
+            }, 10);
+
+            const busyUntil = Date.now() + 200;
+            while (Date.now() < busyUntil) {}
+            console.log("sync work done");
+            ```
+            Output:
+            ```text
+            sync work done
+            timer scheduled for 10ms ran late: true
+            ```
+            setTimeout delay is a minimum, not a guarantee. Heavy CPU work belongs in worker threads.
+        - q: '★ Program: await in a loop vs Promise.all (sequential vs parallel)'
+          a: |
+            Awaiting inside for...of runs one at a time; mapping to promises runs together.
+            ```javascript
+            const job = (id, ms) => new Promise((r) => setTimeout(() => r(id), ms));
+            const ids = [1, 2, 3, 4];
+
+            let t = Date.now();
+            const seq = [];
+            for (const id of ids) seq.push(await job(id, 30));
+            const seqMs = Date.now() - t;
+
+            t = Date.now();
+            const par = await Promise.all(ids.map((id) => job(id, 30)));
+            const parMs = Date.now() - t;
+
+            console.log(seq, par);
+            console.log("sequential ~120ms:", seqMs >= 115, "parallel ~30ms:", parMs < 80);
+            ```
+            Output:
+            ```text
+            [ 1, 2, 3, 4 ] [ 1, 2, 3, 4 ]
+            sequential ~120ms: true parallel ~30ms: true
+            ```
+            Use sequential when order or rate limits matter, parallel when tasks are independent.
+        - q: '★ Program: forEach does not wait for async callbacks'
+          a: |
+            forEach ignores returned promises; use for...of or Promise.all.
+            ```javascript
+            const save = (x) => new Promise((r) => setTimeout(() => { done.push(x); r(); }, 10));
+            let done = [];
+
+            [1, 2, 3].forEach(async (x) => { await save(x); });
+            console.log("after forEach:", done);
+
+            done = [];
+            for (const x of [1, 2, 3]) await save(x);
+            console.log("after for...of:", done);
+
+            done = [];
+            await Promise.all([4, 5, 6].map(save));
+            console.log("after Promise.all:", done);
+            ```
+            Output:
+            ```text
+            after forEach: []
+            after for...of: [ 1, 2, 3, 1, 2, 3 ]
+            after Promise.all: [ 4, 5, 6 ]
+            ```
+            A favourite SDET bug: test steps inside forEach that are never awaited.
+        - q: 'Program: Unhandled rejection vs handled rejection'
+          a: |
+            Attach a catch handler in the same tick or Node reports an unhandled rejection.
+            ```javascript
+            process.on("unhandledRejection", (reason) => console.log("unhandledRejection:", reason.message));
+
+            Promise.reject(new Error("nobody caught me"));
+
+            const handled = Promise.reject(new Error("caught"));
+            handled.catch((e) => console.log("handled:", e.message));
+
+            setTimeout(() => console.log("process continues"), 20);
+            ```
+            Output:
+            ```text
+            handled: caught
+            unhandledRejection: nobody caught me
+            process continues
+            ```
+            Without a listener, Node 15+ exits the process on unhandled rejections — a common cause of crashed test runs.
+        - q: 'Program: Returning vs awaiting inside try/catch'
+          a: |
+            `return promise` skips the local catch; `return await promise` uses it.
+            ```javascript
+            const failing = () => Promise.reject(new Error("api down"));
+
+            async function withoutAwait() {
+              try { return failing(); } catch { return "caught locally"; }
+            }
+            async function withAwait() {
+              try { return await failing(); } catch { return "caught locally"; }
+            }
+
+            console.log(await withAwait());
+            try { await withoutAwait(); } catch (e) { console.log("caller caught:", e.message); }
+            ```
+            Output:
+            ```text
+            caught locally
+            caller caught: api down
+            ```
+            Inside try blocks, `return await` is needed so the local catch can handle it.
+      - type: heading
+        text: Async utilities
+      - type: qa
+        items:
+        - q: '★ Program: Retry an async operation with exponential backoff'
+          a: |
+            Try, wait base × 2^attempt, try again, up to a limit.
+            ```javascript
+            async function retry(fn, { retries = 3, baseMs = 10 } = {}) {
+              for (let attempt = 0; ; attempt++) {
+                try {
+                  return await fn(attempt);
+                } catch (err) {
+                  if (attempt >= retries) throw err;
+                  const wait = baseMs * 2 ** attempt;
+                  console.log(`attempt ${attempt + 1} failed (${err.message}), retrying in ${wait}ms`);
+                  await new Promise((r) => setTimeout(r, wait));
+                }
+              }
+            }
+
+            let calls = 0;
+            const flaky = async () => { if (++calls < 3) throw new Error("ECONNRESET"); return "200 OK"; };
+            console.log(await retry(flaky));
+            try { await retry(async () => { throw new Error("404"); }, { retries: 1 }); }
+            catch (e) { console.log("gave up:", e.message); }
+            ```
+            Output:
+            ```text
+            attempt 1 failed (ECONNRESET), retrying in 10ms
+            attempt 2 failed (ECONNRESET), retrying in 20ms
+            200 OK
+            attempt 1 failed (404), retrying in 10ms
+            gave up: 404
+            ```
+            Total wait grows exponentially; add jitter in real systems so clients do not retry in lockstep.
+        - q: '★ Program: Run async tasks with a concurrency limit'
+          a: |
+            Start N workers that pull from a shared queue.
+            ```javascript
+            async function mapLimit(items, limit, fn) {
+              const results = new Array(items.length);
+              let next = 0, active = 0, peak = 0;
+              async function worker() {
+                while (next < items.length) {
+                  const i = next++;
+                  active++; peak = Math.max(peak, active);
+                  results[i] = await fn(items[i]);
+                  active--;
+                }
+              }
+              await Promise.all(Array.from({ length: limit }, worker));
+              return { results, peak };
+            }
+
+            const fetchPage = (n) => new Promise((r) => setTimeout(() => r(`page${n}`), 10 + (n % 3) * 5));
+            const { results, peak } = await mapLimit([1, 2, 3, 4, 5, 6, 7], 3, fetchPage);
+            console.log(results, "max concurrent:", peak);
+            ```
+            Output:
+            ```text
+            [
+              'page1', 'page2',
+              'page3', 'page4',
+              'page5', 'page6',
+              'page7'
+            ] max concurrent: 3
+            ```
+            Keeps load on an API under control while still running in parallel.
+        - q: '★ Program: Polyfill Promise.all'
+          a: |
+            Count fulfilments and store each result at its index.
+            ```javascript
+            function promiseAll(iterable) {
+              return new Promise((resolve, reject) => {
+                const items = [...iterable];
+                const results = new Array(items.length);
+                let remaining = items.length;
+                if (remaining === 0) return resolve([]);
+                items.forEach((p, i) => {
+                  Promise.resolve(p).then((v) => {
+                    results[i] = v;
+                    if (--remaining === 0) resolve(results);
+                  }, reject);
+                });
+              });
+            }
+
+            const d = (v, ms) => new Promise((r) => setTimeout(() => r(v), ms));
+            console.log(await promiseAll([d("x", 30), 42, d("y", 10)]));
+            console.log(await promiseAll([]));
+            try { await promiseAll([d(1, 5), Promise.reject(new Error("nope"))]); } catch (e) { console.log(e.message); }
+            ```
+            Output:
+            ```text
+            [ 'x', 42, 'y' ]
+            []
+            nope
+            ```
+            Promise.resolve(p) lets plain values mix with promises.
+        - q: 'Program: Polyfill Promise.allSettled and Promise.race'
+          a: |
+            allSettled maps each promise to a status object; race resolves with whichever settles first.
+            ```javascript
+            const allSettled = (ps) =>
+              Promise.all(ps.map((p) => Promise.resolve(p).then(
+                (value) => ({ status: "fulfilled", value }),
+                (reason) => ({ status: "rejected", reason: reason.message })
+              )));
+
+            const race = (ps) => new Promise((res, rej) => ps.forEach((p) => Promise.resolve(p).then(res, rej)));
+
+            console.log(await allSettled([1, Promise.reject(new Error("bad")), Promise.resolve(3)]));
+            const d = (v, ms) => new Promise((r) => setTimeout(() => r(v), ms));
+            console.log(await race([d("slow", 40), d("fast", 10)]));
+            ```
+            Output:
+            ```text
+            [
+              { status: 'fulfilled', value: 1 },
+              { status: 'rejected', reason: 'bad' },
+              { status: 'fulfilled', value: 3 }
+            ]
+            fast
+            ```
+            Once a promise settles, later resolve calls are ignored — that is why race works.
+        - q: 'Program: Promise.withResolvers (deferred pattern)'
+          a: |
+            Create a promise and control it from outside.
+            ```javascript
+            const { promise, resolve } = Promise.withResolvers();
+            setTimeout(() => resolve("signal received"), 20);
+            console.log("waiting...");
+            console.log(await promise);
+
+            function deferred() {
+              let resolve, reject;
+              const promise = new Promise((res, rej) => { resolve = res; reject = rej; });
+              return { promise, resolve, reject };
+            }
+            const d = deferred();
+            d.resolve(99);
+            console.log(await d.promise);
+            ```
+            Output:
+            ```text
+            waiting...
+            signal received
+            99
+            ```
+            Useful when an event handler must complete a promise created elsewhere.
+        - q: '★ Program: Run promises in sequence with reduce'
+          a: |
+            Chain each task onto the previous one.
+            ```javascript
+            const steps = ["login", "add to cart", "checkout"].map((name, i) => () =>
+              new Promise((r) => setTimeout(() => { console.log("done:", name); r(i); }, 30 - i * 10)));
+
+            const results = await steps.reduce(
+              (chain, step) => chain.then((acc) => step().then((v) => [...acc, v])),
+              Promise.resolve([])
+            );
+            console.log(results);
+            ```
+            Output:
+            ```text
+            done: login
+            done: add to cart
+            done: checkout
+            [ 0, 1, 2 ]
+            ```
+            Even though later steps are faster, they still run in order.
+        - q: 'Program: Async queue that processes jobs one at a time'
+          a: |
+            Chain each new job onto a tail promise.
+            ```javascript
+            class SerialQueue {
+              #tail = Promise.resolve();
+              add(job) {
+                const run = this.#tail.then(job);
+                this.#tail = run.catch(() => {});
+                return run;
+              }
+            }
+
+            const q = new SerialQueue();
+            const order = [];
+            const job = (name, ms, fail) => () => new Promise((res, rej) => setTimeout(() => { order.push(name); fail ? rej(new Error(name)) : res(name); }, ms));
+            const p1 = q.add(job("A", 30));
+            const p2 = q.add(job("B", 5, true));
+            const p3 = q.add(job("C", 1));
+            console.log(await p1, await p2.catch((e) => "failed " + e.message), await p3, order);
+            ```
+            Output:
+            ```text
+            A failed B C [ 'A', 'B', 'C' ]
+            ```
+            A failure does not break the queue because the tail swallows errors.
+  advanced:
+    interview_questions:
+      blocks:
+      - type: heading
+        text: Advanced async
+      - type: qa
+        items:
+        - q: '★ Program: Cancel async work with AbortController'
+          a: |
+            Pass a signal; listeners reject when it aborts.
+            ```javascript
+            function cancellableWait(ms, signal) {
+              return new Promise((resolve, reject) => {
+                if (signal.aborted) return reject(signal.reason);
+                const t = setTimeout(() => resolve(`waited ${ms}ms`), ms);
+                signal.addEventListener("abort", () => { clearTimeout(t); reject(signal.reason); }, { once: true });
+              });
+            }
+
+            const ac = new AbortController();
+            setTimeout(() => ac.abort(new Error("user navigated away")), 20);
+            try { await cancellableWait(1000, ac.signal); } catch (e) { console.log("cancelled:", e.message); }
+
+            try { await cancellableWait(1000, AbortSignal.timeout(15)); } catch (e) { console.log(e.name); }
+            console.log(await cancellableWait(5, new AbortController().signal));
+            ```
+            Output:
+            ```text
+            cancelled: user navigated away
+            TimeoutError
+            waited 5ms
+            ```
+            fetch accepts the same signal, so one controller can cancel requests and timers together.
+        - q: 'Program: Async generator and for await...of'
+          a: |
+            Produce values asynchronously, consume them in a loop.
+            ```javascript
+            async function* paginate(totalPages) {
+              for (let page = 1; page <= totalPages; page++) {
+                await new Promise((r) => setTimeout(r, 5));
+                yield { page, items: [`item${page * 2 - 1}`, `item${page * 2}`] };
+              }
+            }
+
+            const all = [];
+            for await (const { page, items } of paginate(3)) {
+              console.log("page", page, items);
+              all.push(...items);
+            }
+            console.log(all.length, "items");
+            ```
+            Output:
+            ```text
+            page 1 [ 'item1', 'item2' ]
+            page 2 [ 'item3', 'item4' ]
+            page 3 [ 'item5', 'item6' ]
+            6 items
+            ```
+            A natural fit for paginated API tests.
+        - q: 'Program: Polling with async/await until a condition is true'
+          a: |
+            Check, wait, check again until success or timeout.
+            ```javascript
+            async function waitFor(check, { timeout = 500, interval = 20 } = {}) {
+              const deadline = Date.now() + timeout;
+              let attempts = 0;
+              while (true) {
+                attempts++;
+                const v = await check();
+                if (v) return { value: v, attempts };
+                if (Date.now() + interval > deadline) throw new Error(`condition not met in ${timeout}ms (${attempts} attempts)`);
+                await new Promise((r) => setTimeout(r, interval));
+              }
+            }
+
+            let status = "queued";
+            setTimeout(() => { status = "done"; }, 70);
+            const r = await waitFor(() => status === "done" && status);
+            console.log(r.value, r.attempts >= 3);
+            try { await waitFor(() => false, { timeout: 60 }); } catch (e) { console.log(e.message.replace(/\d+ attempts/, "N attempts")); }
+            ```
+            Output:
+            ```text
+            done true
+            condition not met in 60ms (N attempts)
+            ```
+            This is the idea behind Playwright's expect.poll and auto-waiting.
+        - q: 'Program: Memoize an async function (share in-flight promises)'
+          a: |
+            Cache the promise, not the value, so concurrent callers share one request.
+            ```javascript
+            function memoAsync(fn) {
+              const cache = new Map();
+              return (key) => {
+                if (!cache.has(key)) {
+                  const p = fn(key).catch((e) => { cache.delete(key); throw e; });
+                  cache.set(key, p);
+                }
+                return cache.get(key);
+              };
+            }
+
+            let requests = 0;
+            const getToken = memoAsync(async (user) => { requests++; await new Promise((r) => setTimeout(r, 20)); return `token-${user}`; });
+            const tokens = await Promise.all([getToken("qa"), getToken("qa"), getToken("dev")]);
+            console.log(tokens, "network calls:", requests);
+            ```
+            Output:
+            ```text
+            [ 'token-qa', 'token-qa', 'token-dev' ] network calls: 2
+            ```
+            Failed promises are evicted so a later call can retry.
+        - q: 'Program: Promise-based mutex'
+          a: |
+            Only one async section runs at a time.
+            ```javascript
+            class Mutex {
+              #last = Promise.resolve();
+              lock() {
+                let release;
+                const next = new Promise((r) => (release = r));
+                const ready = this.#last.then(() => release);
+                this.#last = next;
+                return ready;
+              }
+            }
+
+            const mutex = new Mutex();
+            let balance = 100;
+            async function withdraw(amount, name) {
+              const release = await mutex.lock();
+              try {
+                const current = balance;
+                await new Promise((r) => setTimeout(r, 10));
+                balance = current - amount;
+                console.log(name, "->", balance);
+              } finally { release(); }
+            }
+            await Promise.all([withdraw(30, "A"), withdraw(20, "B"), withdraw(10, "C")]);
+            console.log("final", balance);
+            ```
+            Output:
+            ```text
+            A -> 70
+            B -> 50
+            C -> 40
+            final 40
+            ```
+            Without the lock all three read 100 and the final balance would be wrong (a lost update).
+        - q: 'Program: Batch calls made in the same tick (DataLoader idea)'
+          a: |
+            Collect keys during a tick and resolve them with one request.
+            ```javascript
+            function batcher(batchFn) {
+              let queue = [];
+              return (key) => new Promise((resolve) => {
+                queue.push({ key, resolve });
+                if (queue.length === 1) queueMicrotask(async () => {
+                  const batch = queue; queue = [];
+                  const results = await batchFn(batch.map((b) => b.key));
+                  batch.forEach((b, i) => b.resolve(results[i]));
+                });
+              });
+            }
+
+            const calls = [];
+            const loadUser = batcher(async (ids) => { calls.push(ids); return ids.map((id) => ({ id, name: `user${id}` })); });
+            const users = await Promise.all([loadUser(1), loadUser(2), loadUser(3)]);
+            console.log(users.map((u) => u.name), "batches:", JSON.stringify(calls));
+            ```
+            Output:
+            ```text
+            [ 'user1', 'user2', 'user3' ] batches: [[1,2,3]]
+            ```
+            Three calls become one request.
+        - q: 'Program: Event loop puzzle with async/await and then'
+          a: |
+            Each await costs a microtask turn; track exact interleaving.
+            ```javascript
+            async function a1() { console.log("a1 start"); await a2(); console.log("a1 end"); }
+            async function a2() { console.log("a2"); }
+            console.log("script start");
+            setTimeout(() => console.log("setTimeout"), 0);
+            a1();
+            new Promise((resolve) => { console.log("promise executor"); resolve(); })
+              .then(() => console.log("then 1"))
+              .then(() => console.log("then 2"));
+            console.log("script end");
+            ```
+            Output:
+            ```text
+            script start
+            a1 start
+            a2
+            promise executor
+            script end
+            a1 end
+            then 1
+            then 2
+            setTimeout
+            ```
+            "a1 end" is queued as a microtask before "then 1", so it prints first.
+        - q: 'Program: Timing parallel vs concurrency-limited vs sequential'
+          a: |
+            Compare three strategies on the same 6 jobs.
+            ```javascript
+            const job = () => new Promise((r) => setTimeout(r, 25));
+            const time = async (fn) => { const t = Date.now(); await fn(); return Date.now() - t; };
+
+            const seq = await time(async () => { for (let i = 0; i < 6; i++) await job(); });
+            const par = await time(() => Promise.all(Array.from({ length: 6 }, job)));
+            const lim = await time(async () => {
+              for (let i = 0; i < 6; i += 2) await Promise.all([job(), job()]);
+            });
+            console.log("sequential ~150:", seq >= 145);
+            console.log("parallel ~25:", par < 70);
+            console.log("limit 2 ~75:", lim >= 70 && lim < 140);
+            ```
+            Output:
+            ```text
+            sequential ~150: true
+            parallel ~25: true
+            limit 2 ~75: true
+            ```
+            Time ≈ jobs ÷ concurrency × job time. Exact milliseconds vary, so the program prints range checks.

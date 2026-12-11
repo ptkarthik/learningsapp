@@ -1,0 +1,177 @@
+slug: postman-pre-request-scripts
+title: 'Postman: Pre-request Scripts'
+summary: What pre-request scripts are for — generating data, timestamps, signatures and tokens before a request — the order of collection, folder and request scripts, and how to fetch a token automatically with pm.sendRequest.
+baseDifficulty: intermediate
+estMinutes: 30
+technologies:
+- api-testing
+- javascript
+techVersionNote: Postman v11 app, Newman 6.2.3 on Node.js 18+, collection format v2.1, practice books API. Not yet run (audit pending).
+provenance:
+  authorKind: ai
+  model: claude-opus-5-5
+  promptVersion: deep-api-2
+prerequisites:
+- slug: api-practice-labs-setup
+  strength: required
+- slug: postman-and-newman
+  strength: recommended
+objectives:
+  beginner:
+  - Write pre-request scripts at collection, folder and request level.
+  - Generate test data and signatures.
+  - Fetch and cache a token before requests run.
+references:
+- url: https://learning.postman.com/docs/tests-and-scripts/write-scripts/intro-to-scripts/
+  title: Postman — Write scripts
+  publisher: Postman
+  isOfficial: true
+- url: https://learning.postman.com/docs/tests-and-scripts/write-scripts/postman-sandbox-reference/overview/
+  title: Postman — Sandbox (pm) API reference
+  publisher: Postman
+  isOfficial: true
+levels:
+  beginner:
+    what_is:
+      blocks:
+      - type: paragraph
+        text: 'A **pre-request script** is JavaScript that runs just before a request is sent. It prepares what the request needs: unique test data, timestamps, a computed signature, or a valid token. Scripts can sit on the **collection** (runs before every request in it), a **folder** (every request in that folder) and the **request** itself, and run in that order.'
+    why_exists:
+      blocks:
+      - type: heading
+        text: When a tester uses this
+      - type: list
+        items:
+        - 'Automatic login: get a token once and reuse it until it expires.'
+        - Unique data for create requests (titles, emails) so runs do not clash.
+        - Signed APIs (HMAC signatures over the body and a timestamp).
+        - 'Changing the request itself: headers, URL or body built from data.'
+    simple_explanation:
+      blocks:
+      - type: steps
+        items:
+        - title: Collection pre-request
+          text: Runs first for every request — e.g. ensure a token
+        - title: Folder pre-request
+          text: Runs for requests in that folder — e.g. set a role
+        - title: Request pre-request
+          text: Runs last — e.g. unique data for this request
+        - title: Request is sent
+          text: Variables in URL, headers and body are resolved now
+        - title: Tests scripts
+          text: Collection, folder, then request Tests run after the response
+      - type: table
+        caption: Useful objects
+        headers:
+        - Object
+        - Use
+        rows:
+        - - '`pm.request`'
+          - Read or change headers, URL, body
+        - - '`pm.sendRequest`'
+          - Call another endpoint (e.g. login)
+        - - '`pm.variables` / `pm.environment` ...'
+          - Variables
+        - - '`CryptoJS`, `require(''crypto-js'')`'
+          - Hashes and HMAC
+        - - '`pm.info`'
+          - Current request name, iteration
+    practical_implementation:
+      blocks:
+      - type: paragraph
+        text: Start the practice books API first (`node practice-api.mjs`, port 3333) — see API Testing Fundamentals. In Postman, create an environment `local` with `baseUrl` = `http://localhost:3333`, and use `{{baseUrl}}` in every request URL. Create collection variables `username` = alice, `password` = alice-pass.
+      - type: code
+        language: javascript
+        caption: 'Collection pre-request: get a token once and reuse it (Example 1)'
+        code: |+
+          const token = pm.collectionVariables.get("token");
+          const expiresAt = Number(pm.collectionVariables.get("tokenExpiresAt") || 0);
+
+          if (!token || Date.now() > expiresAt - 60_000) {
+            pm.sendRequest({
+              url: pm.variables.replaceIn("{{baseUrl}}/auth/login"),
+              method: "POST",
+              header: { "Content-Type": "application/json" },
+              body: { mode: "raw", raw: JSON.stringify({
+                username: pm.variables.get("username"), password: pm.variables.get("password") }) }
+            }, (err, res) => {
+              if (err || res.code !== 200) throw new Error("login failed: " + (err || res.code));
+              const body = res.json();
+              pm.collectionVariables.set("token", body.token);
+              pm.collectionVariables.set("tokenExpiresAt", Date.now() + body.expiresIn * 1000);
+            });
+          }
+
+      - type: code
+        language: javascript
+        caption: 'Request pre-request: unique test data (Example 2)'
+        code: |+
+          pm.variables.set("title", `Book ${Date.now()}-${Math.floor(Math.random() * 1000)}`);
+          pm.variables.set("year", 1990 + Math.floor(Math.random() * 30));
+          // Body of the request:  {"title": "{{title}}", "author": "Test Author", "year": {{year}}}
+
+      - type: code
+        language: javascript
+        caption: 'Request pre-request: add a header and a correlation id (Example 3)'
+        code: |+
+          pm.request.headers.upsert({ key: "X-Correlation-Id", value: pm.variables.replaceIn("{{$guid}}") });
+          pm.request.headers.upsert({ key: "Authorization", value: "Bearer " + pm.collectionVariables.get("token") });
+
+      - type: code
+        language: javascript
+        caption: 'Request pre-request: HMAC signature over body and timestamp (Example 4)'
+        code: |+
+          const CryptoJS = require("crypto-js");
+          const timestamp = Math.floor(Date.now() / 1000).toString();
+          const body = pm.request.body ? pm.variables.replaceIn(pm.request.body.raw || "") : "";
+          const signature = CryptoJS.HmacSHA256(`${timestamp}.${body}`, pm.environment.get("signingSecret")).toString(CryptoJS.enc.Hex);
+          pm.request.headers.upsert({ key: "X-Timestamp", value: timestamp });
+          pm.request.headers.upsert({ key: "X-Signature", value: signature });
+
+      - type: code
+        language: javascript
+        caption: 'Folder pre-request: run the folder as a different user (Example 5)'
+        code: |+
+          // Folder "Admin actions": switch credentials and force a new token for this folder
+          pm.variables.set("username", "admin");
+          pm.variables.set("password", "admin-pass");
+          pm.collectionVariables.unset("token");
+
+    common_mistakes:
+      blocks:
+      - type: list
+        items:
+        - '**Logging in before every request.** Cache the token with its expiry.'
+        - '**Assertions in pre-request scripts.** Put checks in Tests; pre-request failures are reported less clearly.'
+        - '**Signing the unresolved body** (with `{{vars}}` still in it). Resolve with `pm.variables.replaceIn` first.'
+        - '**Forgetting `pm.sendRequest` is asynchronous** — values it sets are available to the request because Postman waits for pending callbacks, but code after the call runs first.'
+    exercises_beginner:
+      blocks:
+      - type: exercise
+        prompt: Write a pre-request script that skips the request (in a collection run) when the environment is `production`.
+        solution: |
+          ```javascript
+          if (pm.environment.name === "production") {
+            pm.execution.skipRequest();
+          }
+          ```
+    interview_questions:
+      blocks:
+      - type: qa
+        items:
+        - q: In which order do pre-request scripts run?
+          a: Collection, then folder, then request.
+        - q: How do you call another endpoint from a script?
+          a: With `pm.sendRequest(request, callback)`.
+        - q: Give three uses of pre-request scripts.
+          a: Fetch or refresh tokens, generate unique test data, compute signatures or timestamps.
+    topic_assessment:
+      blocks:
+      - type: qa
+        items:
+        - q: Method to add or replace a header from a script?
+          a: '`pm.request.headers.upsert({key, value})`.'
+        - q: Library available for HMAC?
+          a: crypto-js.
+        - q: Where does a script that must run before every request belong?
+          a: The collection pre-request script.

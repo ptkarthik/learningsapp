@@ -1,0 +1,203 @@
+slug: github-branch-protection
+title: 'GitHub: Branch Protection and Rulesets as Quality Gates'
+summary: 'Protect main with rulesets or branch protection: required status checks, required reviews, code-owner review, up-to-date
+  branches, linear history, merge queues and blocking force pushes — the settings that turn tests into a real gate.'
+baseDifficulty: intermediate
+estMinutes: 25
+technologies:
+- git
+- ci-cd
+techVersionNote: Examples not yet run. Written for GitHub.com (December 2026) and GitHub CLI 2.x.
+provenance:
+  authorKind: ai
+  model: claude-opus-5-5
+  promptVersion: deep-devops-1
+prerequisites:
+- slug: github-pull-requests
+  strength: recommended
+objectives:
+  beginner:
+  - Require passing CI checks and reviews before merge.
+  - Explain each common protection rule.
+  intermediate:
+  - Pick check names that stay stable across matrix jobs.
+  - Use merge queues for busy repositories.
+references:
+- url: https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-rulesets/about-rulesets
+  title: About rulesets
+  publisher: GitHub Docs
+  isOfficial: true
+- url: https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-protected-branches/about-protected-branches
+  title: About protected branches
+  publisher: GitHub Docs
+  isOfficial: true
+- url: https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/configuring-pull-request-merges/managing-a-merge-queue
+  title: Managing a merge queue
+  publisher: GitHub Docs
+  isOfficial: true
+levels:
+  beginner:
+    what_is:
+      blocks:
+      - type: paragraph
+        text: 'Branch protection (and its newer form, **rulesets**) are repository rules on branches such as `main`: no direct
+          pushes, merges only through PRs, and only when listed CI checks pass and enough reviewers approved.'
+    why_exists:
+      blocks:
+      - type: paragraph
+        text: A test suite that can be ignored is not a gate. Protection makes "all required checks green" a hard requirement
+          instead of a convention.
+      - type: callout
+        tone: tip
+        text: Testers ask for the API, UI-smoke and contract jobs to be required checks, and for code-owner review on test
+          framework folders.
+        title: When a tester uses this
+    analogy:
+      blocks:
+      - type: paragraph
+        text: A turnstile that only opens when the ticket is valid — not a sign asking people to have a ticket.
+    simple_explanation:
+      blocks:
+      - type: table
+        headers:
+        - Rule
+        - Effect
+        rows:
+        - - Require a pull request
+          - No direct pushes; optional minimum approvals
+        - - Dismiss stale approvals
+          - New commits reset approvals
+        - - Require review from Code Owners
+          - Owners of touched paths must approve
+        - - Require status checks
+          - Named checks must pass
+        - - Require branches to be up to date
+          - PR must include latest main before merge
+        - - Require conversation resolution
+          - All review threads resolved
+        - - Require linear history
+          - No merge commits (squash/rebase only)
+        - - Require merge queue
+          - Merges are tested in order on a temporary branch
+        - - Block force pushes / deletions
+          - History of main cannot be rewritten
+    practical_implementation:
+      blocks:
+      - type: heading
+        text: Worked example — stable required check names
+      - type: paragraph
+        text: Required checks are matched by job name. A matrix job creates names like `api-tests (3.12)`; if the matrix changes,
+          the required check never reports and merges block. Add a summary job and require only that.
+      - type: code
+        language: yaml
+        caption: .github/workflows/ci.yml
+        code: |
+          name: ci
+          on: [pull_request, merge_group]      # merge_group: run when the merge queue tests a PR
+          jobs:
+            api-tests:
+              runs-on: ubuntu-latest
+              strategy:
+                matrix:
+                  python: ['3.12', '3.13']
+              steps:
+                - uses: actions/checkout@v7
+                - uses: actions/setup-python@v7
+                  with:
+                    python-version: ${{ matrix.python }}
+                - run: pip install -r requirements.txt && pytest -q
+
+            ci-passed:                          # require THIS check in the ruleset
+              if: always()
+              needs: [api-tests]
+              runs-on: ubuntu-latest
+              steps:
+                - run: |
+                    if [ "${{ needs.api-tests.result }}" != "success" ]; then
+                      echo "api-tests: ${{ needs.api-tests.result }}"; exit 1
+                    fi
+      - type: heading
+        text: Creating a ruleset
+      - type: steps
+        items:
+        - title: Open settings
+          text: Repository → Settings → Rules → Rulesets → New branch ruleset.
+        - title: Target
+          text: Include default branch (and `release/*` if you maintain releases).
+        - title: Rules
+          text: 'Restrict deletions, block force pushes, require a pull request (1 approval, code owners), require status
+            checks: `ci-passed`.'
+        - title: Bypass list
+          text: Keep it empty or limited to a release bot; every bypass is a hole in the gate.
+        - title: Enforcement
+          text: Start as Evaluate to see what would be blocked, then Active.
+    common_mistakes:
+      blocks:
+      - type: list
+        items:
+        - Requiring a matrix job name that later changes — PRs wait forever for a check that never comes.
+        - Adding admins to the bypass list "for emergencies" and then using it weekly.
+        - Required checks that are skipped by path filters; a skipped required job counts as passing only in some setups —
+          test your filter behaviour.
+    exercises_beginner:
+      blocks:
+      - type: exercise
+        prompt: Which rules stop someone merging a PR whose UI smoke tests failed?
+        solution: Require a pull request + require status checks with the smoke job (or a summary job) listed.
+      - type: exercise
+        prompt: Why enable "Dismiss stale approvals"?
+        solution: Otherwise code can change after approval and merge unreviewed.
+    interview_questions:
+      blocks:
+      - type: qa
+        items:
+        - q: How do you make tests a real quality gate?
+          a: Required status checks on protected branches, no bypass, flaky tests fixed or quarantined rather than ignored.
+    topic_assessment:
+      blocks:
+      - type: qa
+        items:
+        - q: What does a merge queue add?
+          a: Each PR is tested together with the PRs ahead of it before merging, so main stays green under heavy traffic.
+        - q: Which event must workflows listen to for merge queues?
+          a: '`merge_group`.'
+  intermediate:
+    internals:
+      blocks:
+      - type: paragraph
+        text: Status checks are reported per commit SHA by check runs (Actions jobs, external CI via the Checks API). Required
+          checks are matched by name and, optionally, by the app that must report them. With "require up to date" the PR head
+          must contain the base tip, otherwise the checks prove nothing about the merge result; merge queues solve the waiting
+          this causes by testing merge groups.
+    practical_implementation:
+      blocks:
+      - type: code
+        language: bash
+        caption: Inspect rules with the API (read-only)
+        code: |
+          gh api repos/OWNER/REPO/rulesets --jq '.[].name'
+          gh api repos/OWNER/REPO/rules/branches/main --jq '.[].type'
+    scenarios:
+      blocks:
+      - type: qa
+        items:
+        - q: A flaky UI test blocks every merge and people ask to remove it from required checks.
+          a: Quarantine that one test (tag + separate non-required job) with a ticket and owner, keep the rest required; fix
+            and return it.
+    common_mistakes:
+      blocks:
+      - type: list
+        items:
+        - Long required suites on every PR — split fast required checks from slower nightly suites.
+    exercises_intermediate:
+      blocks:
+      - type: exercise
+        prompt: Design rules for `release/*` branches.
+        solution: 'PR required, 2 approvals incl. QA code owner, required checks: full regression summary job, block force
+          pushes and deletions, no bypass.'
+    interview_questions:
+      blocks:
+      - type: qa
+        items:
+        - q: Why use a summary job as the required check?
+          a: Its name is stable regardless of matrix changes, and it fails if any upstream job failed or was cancelled.

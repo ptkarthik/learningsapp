@@ -1,0 +1,410 @@
+slug: selenium-element-properties
+title: Selenium Element Properties — getText, Attribute vs Property, CSS, Size, State and Accessibility
+summary: 'Read everything about an element: visible text, HTML attributes versus live DOM properties, CSS values, size and
+  position, enabled/selected/displayed state, tag name, accessible name and ARIA role, and an element screenshot.'
+baseDifficulty: intermediate
+estMinutes: 40
+technologies:
+- selenium
+- java
+- python
+techVersionNote: Selenium 4.54.0 (Java and Python), JUnit 6.1.3, Surefire 3.6.1, Java 21 (release 17), pytest 9.2.0, Chrome
+  158 headless.
+provenance:
+  authorKind: ai
+  model: claude-opus-5-5
+  promptVersion: deep-selenium-1
+prerequisites:
+- slug: selenium-introduction
+  strength: required
+- slug: selenium-practice-widgets-site
+  strength: recommended
+objectives:
+  beginner:
+  - Read text, attributes, properties, CSS and state from an element.
+  intermediate:
+  - Choose between attribute and property and use accessible name and role in assertions.
+references:
+- url: https://www.selenium.dev/documentation/webdriver/elements/information/
+  title: Information about web elements
+  publisher: Selenium
+  isOfficial: true
+levels:
+  beginner:
+    what_is:
+      blocks:
+      - type: paragraph
+        text: 'A WebElement can tell you a lot about itself without any clicking. These read-only methods are the raw material
+          of assertions: what the user sees, what the field holds, how it looks and whether it is usable.'
+    why_exists:
+      blocks:
+      - type: paragraph
+        text: 'Many defects are not about clicking at all: a disabled button that should be enabled, a price shown in the
+          wrong colour, a field that keeps an old value, an icon button with no accessible name for screen readers. Choosing
+          the right method — especially attribute versus property — decides whether your assertion checks the real state or
+          the original HTML.'
+    simple_explanation:
+      blocks:
+      - type: table
+        headers:
+        - Java
+        - Python
+        - Returns
+        - Use it for
+        rows:
+        - - '`getText()`'
+          - '`.text`'
+          - Rendered, visible text ("" when hidden)
+          - What the user reads
+        - - '`getDomAttribute("value")`'
+          - '`get_dom_attribute("value")`'
+          - The HTML attribute as written
+          - Original markup, data-* attributes, aria-*
+        - - '`getDomProperty("value")`'
+          - '`get_property("value")`'
+          - The live JavaScript property
+          - Current field value, checked, resolved href
+        - - '`getAttribute("value")`'
+          - '`get_attribute("value")`'
+          - Property if it exists, else attribute
+          - Legacy code; prefer the two above
+        - - '`getCssValue("color")`'
+          - '`value_of_css_property("color")`'
+          - Computed CSS (colours as rgba)
+          - Styling checks
+        - - '`getRect()`, `getSize()`, `getLocation()`'
+          - '`.rect`, `.size`, `.location`'
+          - Position and size in CSS pixels
+          - Layout checks, overlap
+        - - '`isDisplayed()`'
+          - '`is_displayed()`'
+          - Visible to the user?
+          - Hidden/visible assertions
+        - - '`isEnabled()`'
+          - '`is_enabled()`'
+          - Not disabled?
+          - Disabled buttons and fields
+        - - '`isSelected()`'
+          - '`is_selected()`'
+          - Checked or selected?
+          - Checkboxes, radios, options
+        - - '`getTagName()`'
+          - '`.tag_name`'
+          - Lower-case tag
+          - Generic helpers
+        - - '`getAccessibleName()`'
+          - '`.accessible_name`'
+          - Name a screen reader announces
+          - Accessibility checks
+        - - '`getAriaRole()`'
+          - '`.aria_role`'
+          - Computed role
+          - Accessibility checks
+        - - '`getScreenshotAs(OutputType.BYTES)`'
+          - '`.screenshot_as_png`'
+          - PNG of only this element
+          - Evidence, visual diffs
+    practical_implementation:
+      blocks:
+      - type: callout
+        tone: note
+        text: 'Run the practice widgets site first (`node practice-widgets.mjs`, lesson selenium-practice-widgets-site). The
+          tests read its address from the `WIDGETS_URL` environment variable and default to http://localhost:3335. Java: `mvn
+          test -Dtest=ClassName`. Python: `pip install selenium pytest`, then `pytest tests/` from the project folder.'
+      - type: code
+        language: xml
+        caption: pom.xml
+        code: |
+          <?xml version="1.0" encoding="UTF-8"?>
+          <project xmlns="http://maven.apache.org/POM/4.0.0">
+            <modelVersion>4.0.0</modelVersion>
+            <groupId>com.example</groupId>
+            <artifactId>widget-tests</artifactId>
+            <version>1.0-SNAPSHOT</version>
+
+            <properties>
+              <maven.compiler.release>17</maven.compiler.release>
+              <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
+            </properties>
+
+            <dependencies>
+              <dependency>
+                <groupId>org.seleniumhq.selenium</groupId>
+                <artifactId>selenium-java</artifactId>
+                <version>4.54.0</version>
+                <scope>test</scope>
+              </dependency>
+              <dependency>
+                <groupId>org.junit.jupiter</groupId>
+                <artifactId>junit-jupiter</artifactId>
+                <version>6.1.3</version>
+                <scope>test</scope>
+              </dependency>
+            </dependencies>
+
+            <build>
+              <plugins>
+                <plugin>
+                  <groupId>org.apache.maven.plugins</groupId>
+                  <artifactId>maven-surefire-plugin</artifactId>
+                  <version>3.6.1</version>
+                </plugin>
+              </plugins>
+            </build>
+          </project>
+      - type: code
+        language: java
+        caption: src/test/java/com/example/widgets/WidgetsBase.java
+        code: |
+          package com.example.widgets;
+
+          import java.time.Duration;
+          import org.junit.jupiter.api.AfterEach;
+          import org.junit.jupiter.api.BeforeEach;
+          import org.openqa.selenium.WebDriver;
+          import org.openqa.selenium.chrome.ChromeDriver;
+          import org.openqa.selenium.chrome.ChromeOptions;
+          import org.openqa.selenium.support.ui.WebDriverWait;
+
+          /** Starts a headless Chrome for each test and points it at the practice widgets site. */
+          abstract class WidgetsBase {
+
+              static final String BASE_URL = System.getenv().getOrDefault("WIDGETS_URL", "http://localhost:3335");
+              WebDriver driver;
+              WebDriverWait wait;
+
+              ChromeOptions options() {
+                  return new ChromeOptions().addArguments("--headless=new", "--window-size=1280,900");
+              }
+
+              @BeforeEach
+              void startBrowser() {
+                  driver = new ChromeDriver(options());
+                  wait = new WebDriverWait(driver, Duration.ofSeconds(5));
+              }
+
+              @AfterEach
+              void quitBrowser() {
+                  if (driver != null) {
+                      driver.quit();
+                  }
+              }
+
+              void open(String path) {
+                  driver.get(BASE_URL + path);
+              }
+          }
+      - type: code
+        language: python
+        caption: tests/conftest.py
+        code: |
+          import os
+
+          import pytest
+          from selenium import webdriver
+          from selenium.webdriver.support.ui import WebDriverWait
+
+          BASE_URL = os.environ.get("WIDGETS_URL", "http://localhost:3335")
+
+
+          @pytest.fixture
+          def driver():
+              options = webdriver.ChromeOptions()
+              options.add_argument("--headless=new")
+              options.add_argument("--window-size=1280,900")
+              driver = webdriver.Chrome(options=options)
+              yield driver
+              driver.quit()
+
+
+          @pytest.fixture
+          def wait(driver):
+              return WebDriverWait(driver, 5)
+
+
+          @pytest.fixture
+          def open_page(driver):
+              return lambda path: driver.get(BASE_URL + path)
+      - type: code
+        language: java
+        caption: src/test/java/com/example/widgets/ElementPropertiesTest.java
+        code: |
+          package com.example.widgets;
+
+          import static org.junit.jupiter.api.Assertions.assertEquals;
+          import static org.junit.jupiter.api.Assertions.assertFalse;
+          import static org.junit.jupiter.api.Assertions.assertNull;
+          import static org.junit.jupiter.api.Assertions.assertTrue;
+
+          import java.util.Arrays;
+          import org.junit.jupiter.api.Test;
+          import org.openqa.selenium.By;
+          import org.openqa.selenium.Dimension;
+          import org.openqa.selenium.OutputType;
+          import org.openqa.selenium.Rectangle;
+          import org.openqa.selenium.WebElement;
+
+          class ElementPropertiesTest extends WidgetsBase {
+
+              @Test
+              void attributeVersusPropertyAfterTheUserTypes() {
+                  open("/forms");
+                  WebElement username = driver.findElement(By.id("username"));
+                  username.clear();
+                  username.sendKeys("asha");
+
+                  assertEquals("initial", username.getDomAttribute("value")); // what the HTML said
+                  assertEquals("asha", username.getDomProperty("value"));     // what the field holds now
+                  assertEquals("asha", username.getAttribute("value"));       // old mixed method: property first
+                  assertEquals("user-field", username.getDomAttribute("data-qa"));
+
+                  WebElement link = driver.findElement(By.id("help-link"));
+                  assertEquals("/forms?help=1", link.getDomAttribute("href"));
+                  assertTrue(link.getDomProperty("href").startsWith("http"));  // the browser resolved it to a full URL
+              }
+
+              @Test
+              void booleanStatesOfFormControls() {
+                  open("/forms");
+                  WebElement terms = driver.findElement(By.id("terms"));
+                  WebElement newsletter = driver.findElement(By.id("newsletter"));
+
+                  assertFalse(terms.isSelected());
+                  assertTrue(newsletter.isSelected());
+                  assertNull(terms.getDomAttribute("checked"));               // no attribute at all
+                  assertEquals("false", terms.getDomProperty("checked"));
+                  assertFalse(driver.findElement(By.id("disabled-field")).isEnabled());
+                  assertTrue(driver.findElement(By.id("readonly-code")).isEnabled()); // read-only is still "enabled"
+                  assertEquals("true", driver.findElement(By.id("readonly-code")).getDomProperty("readOnly"));
+                  assertFalse(driver.findElement(By.id("status-banner")).isDisplayed());
+              }
+
+              @Test
+              void textOfHiddenElementsIsEmpty() {
+                  open("/forms");
+                  WebElement banner = driver.findElement(By.id("status-banner"));
+
+                  assertEquals("", banner.getText());                          // getText returns only visible text
+                  assertEquals("Saved!", banner.getDomProperty("textContent"));
+              }
+
+              @Test
+              void cssValuesSizeAndPosition() {
+                  open("/forms");
+                  WebElement save = driver.findElement(By.id("save"));
+
+                  assertEquals("rgba(0, 102, 204, 1)", save.getCssValue("background-color")); // colours come back as rgba
+                  assertEquals("rgba(255, 255, 255, 1)", save.getCssValue("color"));
+                  assertEquals("120px", save.getCssValue("width"));
+                  Rectangle rect = save.getRect();
+                  assertEquals(new Dimension(120, 36), rect.getDimension());
+                  assertEquals(rect.getPoint(), save.getLocation());
+                  assertEquals(rect.getDimension(), save.getSize());
+                  assertEquals("button", save.getTagName());
+              }
+
+              @Test
+              void accessibleNameAndRole() {
+                  open("/forms");
+
+                  assertEquals("Close dialog", driver.findElement(By.id("close-dialog")).getAccessibleName()); // from aria-label
+                  assertEquals("Username", driver.findElement(By.id("username")).getAccessibleName());         // from the label
+                  assertEquals("textbox", driver.findElement(By.id("username")).getAriaRole());
+                  assertEquals("checkbox", driver.findElement(By.id("terms")).getAriaRole());
+                  assertEquals("button", driver.findElement(By.id("save")).getAriaRole());
+              }
+
+              @Test
+              void screenshotOfOneElement() {
+                  open("/forms");
+
+                  byte[] png = driver.findElement(By.id("save")).getScreenshotAs(OutputType.BYTES);
+
+                  assertEquals("[-119, 80, 78, 71]", Arrays.toString(Arrays.copyOf(png, 4))); // PNG signature
+              }
+          }
+      - type: code
+        language: python
+        caption: tests/test_element_properties.py
+        code: |
+          from selenium.webdriver.common.by import By
+
+
+          def test_attribute_property_css_and_accessibility(driver, open_page):
+              open_page("/forms")
+              username = driver.find_element(By.ID, "username")
+              username.clear()
+              username.send_keys("asha")
+
+              assert username.get_dom_attribute("value") == "initial"
+              assert username.get_property("value") == "asha"
+              assert username.get_attribute("value") == "asha"
+              save = driver.find_element(By.ID, "save")
+              assert save.value_of_css_property("background-color") == "rgba(0, 102, 204, 1)"
+              assert save.rect["width"] == 120 and save.size == {"width": 120, "height": 36}
+              assert save.tag_name == "button"
+              assert driver.find_element(By.ID, "close-dialog").accessible_name == "Close dialog"
+              assert username.aria_role == "textbox"
+              assert driver.find_element(By.ID, "status-banner").text == ""  # hidden: no visible text
+              assert driver.find_element(By.ID, "status-banner").get_property("textContent") == "Saved!"
+      - type: callout
+        tone: tip
+        text: 'When a tester uses this: Use getDomProperty("value") to check what a field holds now (after typing or after
+          the app filled it), getDomAttribute for data-* and aria-* attributes, getText for what the user reads, and getAccessibleName
+          on icon buttons to catch missing labels.'
+      - type: list
+        items:
+        - A read-only field is still `isEnabled() == true`; check the `readOnly` property for that.
+        - '`getText()` of a hidden element is an empty string; its text is still in the `textContent` property.'
+        - 'A hidden element had role `none` in our run (`getAriaRole()` on #status-banner), because hidden content is not
+          in the accessibility tree.'
+    common_mistakes:
+      blocks:
+      - type: list
+        items:
+        - '**Using getAttribute("value") and expecting the HTML value.** It returns the live property; use getDomAttribute
+          for the original.'
+        - '**Comparing colours to hex codes.** Browsers return `rgba(0, 102, 204, 1)`; convert with `Color.fromString(...)`
+          in Java if you need hex.'
+        - '**Asserting getText() on a hidden element** and getting "" — wait until it is visible or read textContent on purpose.'
+        - '**Calling these methods on an element from before a re-render** → `StaleElementReferenceException`. Find it again.'
+    exercises_beginner:
+      blocks:
+      - type: exercise
+        prompt: 'On /forms, what do getDomAttribute("checked") and getDomProperty("checked") return for #terms before you
+          click it?'
+        solution: '`null` (the attribute is absent) and `"false"` (the property exists and is false).'
+      - type: exercise
+        prompt: Write one Java assertion that the Save button text is white.
+        solution: '`assertEquals("rgba(255, 255, 255, 1)", driver.findElement(By.id("save")).getCssValue("color"));`'
+    topic_assessment:
+      blocks:
+      - type: qa
+        items:
+        - q: Which method returns the URL of a link exactly as written in the HTML?
+          a: '`getDomAttribute("href")` — getDomProperty returns the browser''s absolute URL.'
+        - q: Is a read-only input enabled?
+          a: Yes. isEnabled() is false only for disabled elements; read-only is a separate property.
+  intermediate:
+    internals:
+      blocks:
+      - type: paragraph
+        text: Attributes are the strings in the HTML; properties are fields on the live DOM object. They start out linked,
+          but typing changes the `value` property only, ticking changes `checked` only, and the browser resolves `href` into
+          an absolute URL. `getDomAttribute` and `getDomProperty` map to the W3C endpoints Get Element Attribute and Get Element
+          Property. The older `getAttribute` runs a JavaScript "atom" that guesses which one you meant.
+      - type: paragraph
+        text: '`getAccessibleName()` and `getAriaRole()` ask the browser''s accessibility tree, the same data screen readers
+          use, so they reflect aria-label, label elements and implicit roles (an input is a `textbox`, a button is a `button`).'
+    scenarios:
+      blocks:
+      - type: paragraph
+        text: 'A sign-up form passed every functional test but failed an accessibility audit: the close icon had no label.
+          Adding `assertEquals("Close dialog", closeButton.getAccessibleName())` to the regression suite stopped the missing
+          label from coming back.'
+    exercises_intermediate:
+      blocks:
+      - type: exercise
+        prompt: Write a helper `assertSameRow(WebElement a, WebElement b)` that checks two elements are on the same line.
+        solution: Compare `a.getRect().getY()` and `b.getRect().getY()` with a tolerance (for example a few pixels), because
+          borders and fonts can shift elements slightly.

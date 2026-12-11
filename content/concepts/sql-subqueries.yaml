@@ -1,0 +1,213 @@
+slug: sql-subqueries
+title: 'SQL: Subqueries — Scalar, Correlated, Derived Tables, ANY/ALL'
+summary: 'Queries inside queries: scalar subqueries, correlated subqueries per row, subqueries in FROM (derived tables), IN/EXISTS,
+  and ANY/ALL comparisons — with when to prefer a join or CTE.'
+baseDifficulty: intermediate
+estMinutes: 30
+technologies:
+- sql
+techVersionNote: PostgreSQL 18.7 (Docker image postgres:18) with psql. Every query and output shown was run on 2026-12-07
+  against the shop schema.
+provenance:
+  authorKind: ai
+  model: claude-opus-5-5
+  promptVersion: deep-devops-1
+prerequisites:
+- slug: sql-select-and-filtering
+  strength: recommended
+objectives:
+  beginner:
+  - Use a scalar subquery in WHERE and SELECT.
+  - Use a derived table in FROM.
+  intermediate:
+  - Write correlated subqueries.
+  - Use ANY and ALL.
+references:
+- url: https://www.postgresql.org/docs/18/functions-subquery.html
+  title: Subquery expressions
+  publisher: PostgreSQL
+  isOfficial: true
+- url: https://www.postgresql.org/docs/18/sql-expressions.html#SQL-SYNTAX-SCALAR-SUBQUERIES
+  title: Scalar subqueries
+  publisher: PostgreSQL
+  isOfficial: true
+- url: https://www.postgresql.org/docs/18/queries-table-expressions.html#QUERIES-SUBQUERIES
+  title: Subqueries in FROM
+  publisher: PostgreSQL
+  isOfficial: true
+levels:
+  beginner:
+    what_is:
+      blocks:
+      - type: paragraph
+        text: A subquery is a SELECT inside another statement. **Scalar** subqueries return one value; **correlated** ones
+          refer to the outer row and run per row; subqueries in **FROM** act as temporary tables.
+    why_exists:
+      blocks:
+      - type: paragraph
+        text: 'Many checks compare a row with something computed: above average, the latest one, the total of its children.'
+      - type: callout
+        tone: tip
+        text: Products priced above average, each order with its paid amount, latest status per entity.
+        title: When a tester uses this
+    analogy:
+      blocks:
+      - type: paragraph
+        text: Asking a colleague a quick question in the middle of your own task, and using their answer.
+    simple_explanation:
+      blocks:
+      - type: table
+        headers:
+        - Kind
+        - Example
+        rows:
+        - - Scalar
+          - '`WHERE price > (SELECT avg(price) FROM products)`'
+        - - Correlated
+          - '`(SELECT sum(amount) FROM payments p WHERE p.order_id = o.id)`'
+        - - Derived table
+          - '`FROM (SELECT … GROUP BY …) t`'
+        - - IN / EXISTS
+          - Semi and anti joins
+        - - ANY / ALL
+          - '`price > ALL (subquery)`'
+    practical_implementation:
+      blocks:
+      - type: callout
+        tone: note
+        text: Each worked example starts from a freshly loaded `shop-schema.sql` (from the SELECT and filtering lesson). Run
+          it again before an example if earlier statements changed data.
+      - type: heading
+        text: Worked example 1 — scalar and correlated
+      - type: code
+        language: sql
+        caption: Query
+        code: |
+          SELECT name, price FROM products WHERE price > (SELECT avg(price) FROM products);
+          SELECT o.id, (SELECT sum(amount) FROM payments p WHERE p.order_id = o.id) AS paid FROM orders o WHERE o.id IN (101, 103, 105);
+      - type: code
+        language: text
+        caption: Output
+        code: |2
+            name   | price
+          ---------+--------
+           Monitor | 220.00
+          (1 row)
+
+           id  |  paid
+          -----+--------
+           101 |  70.00
+           103 |
+           105 | 481.00
+          (3 rows)
+      - type: heading
+        text: Worked example 2 — derived table, ALL and ANY
+      - type: code
+        language: sql
+        caption: Query
+        code: |
+          SELECT status, avg_total FROM (
+            SELECT o.status, round(avg(oi.qty * oi.unit_price), 2) AS avg_total
+            FROM orders o JOIN order_items oi ON oi.order_id = o.id GROUP BY o.status
+          ) t ORDER BY avg_total DESC;
+          SELECT name, price FROM products WHERE price > ALL (SELECT unit_price FROM order_items WHERE order_id = 101);
+          SELECT name FROM products WHERE id = ANY (ARRAY[1, 3]);
+      - type: code
+        language: text
+        caption: Output
+        code: |2
+            status   | avg_total
+          -----------+-----------
+           SHIPPED   |    220.00
+           PAID      |    137.50
+           NEW       |     62.50
+           CANCELLED |     15.00
+          (4 rows)
+
+            name   | price
+          ---------+--------
+           Monitor | 220.00
+           Headset |  60.00
+          (2 rows)
+
+             name
+          ----------
+           Keyboard
+           Monitor
+          (2 rows)
+      - type: paragraph
+        text: '`price > ALL (40, 15)` keeps prices above 40: Monitor and Headset, not the Keyboard at exactly 40.'
+    common_mistakes:
+      blocks:
+      - type: list
+        items:
+        - 'A scalar subquery that returns more than one row: "more than one row returned by a subquery used as an expression".'
+        - Correlated subqueries over large tables in SELECT — one execution per row.
+        - '`> ALL` on an empty subquery is true for every row — surprising in checks.'
+    exercises_beginner:
+      blocks:
+      - type: exercise
+        prompt: Products cheaper than the most expensive item ever sold.
+        solution: '`SELECT name FROM products WHERE price < (SELECT max(unit_price) FROM order_items);`'
+      - type: exercise
+        prompt: For each customer, show their latest order date with a correlated subquery.
+        solution: '`SELECT name, (SELECT max(ordered_on) FROM orders o WHERE o.customer_id = c.id) FROM customers c;`'
+    interview_questions:
+      blocks:
+      - type: qa
+        items:
+        - q: Correlated vs non-correlated subquery?
+          a: A correlated subquery references the outer query and logically runs per outer row; a non-correlated one runs
+            once.
+    topic_assessment:
+      blocks:
+      - type: qa
+        items:
+        - q: What must a scalar subquery return?
+          a: At most one row and one column (NULL if no row).
+        - q: When is `x > ALL (empty)` true?
+          a: Always.
+  intermediate:
+    internals:
+      blocks:
+      - type: paragraph
+        text: The planner often flattens IN/EXISTS subqueries into joins and inlines simple derived tables. Correlated scalar
+          subqueries in SELECT are executed as SubPlans per row unless rewritten; for big data rewrite them as joins to aggregated
+          derived tables or use LATERAL.
+    practical_implementation:
+      blocks:
+      - type: code
+        language: sql
+        caption: 'LATERAL: top 1 item per order'
+        code: |
+          SELECT o.id, top.product_id, top.line
+          FROM orders o
+          CROSS JOIN LATERAL (
+            SELECT product_id, qty * unit_price AS line
+            FROM order_items oi WHERE oi.order_id = o.id
+            ORDER BY line DESC LIMIT 1
+          ) top;
+    scenarios:
+      blocks:
+      - type: qa
+        items:
+        - q: A validation query takes 20 minutes on production-size data.
+          a: A correlated subquery in SELECT runs per row; rewrite as a join to a GROUP BY derived table or a CTE.
+    common_mistakes:
+      blocks:
+      - type: list
+        items:
+        - Nesting subqueries five levels deep instead of naming steps with CTEs.
+    exercises_intermediate:
+      blocks:
+      - type: exercise
+        prompt: Orders whose total is above the average order total.
+        solution: '`SELECT order_id, sum(qty*unit_price) t FROM order_items GROUP BY order_id HAVING sum(qty*unit_price) >
+          (SELECT avg(t) FROM (SELECT sum(qty*unit_price) t FROM order_items GROUP BY order_id) x);` → 102, 105'
+    interview_questions:
+      blocks:
+      - type: qa
+        items:
+        - q: Subquery, join or CTE?
+          a: Joins for combining tables, subqueries for a value or existence check, CTEs to name multi-step logic; performance
+            is often similar after planning.

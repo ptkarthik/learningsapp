@@ -1,0 +1,421 @@
+slug: selenium-javascript-executor
+title: Selenium JavascriptExecutor — Return Values, Clicks, Setting Values, Storage, Highlighting and Async Scripts
+summary: 'Every common use of executeScript and executeAsyncScript with an example: reading values and their Java types, JavaScript
+  clicks (and the bugs they hide), setting values with events, localStorage and sessionStorage, highlighting, document readiness
+  and asynchronous callbacks with a script timeout.'
+baseDifficulty: intermediate
+estMinutes: 45
+technologies:
+- selenium
+- java
+- python
+techVersionNote: Selenium 4.54.0 (Java and Python), JUnit 6.1.3, Surefire 3.6.1, Java 21 (release 17), pytest 9.2.0, Chrome
+  158 headless.
+provenance:
+  authorKind: ai
+  model: claude-opus-5-5
+  promptVersion: deep-selenium-1
+prerequisites:
+- slug: selenium-element-properties
+  strength: recommended
+- slug: selenium-practice-widgets-site
+  strength: recommended
+objectives:
+  beginner:
+  - Run JavaScript, pass arguments and read typed results.
+  intermediate:
+  - Use async scripts and know when JavaScript hides real defects.
+references:
+- url: https://www.selenium.dev/documentation/webdriver/actions_api/javascript/
+  title: Executing JavaScript
+  publisher: Selenium
+  isOfficial: true
+- url: https://www.w3.org/TR/webdriver2/#executing-script
+  title: 'WebDriver: Executing script'
+  publisher: W3C
+  isOfficial: true
+levels:
+  beginner:
+    what_is:
+      blocks:
+      - type: paragraph
+        text: '`JavascriptExecutor` runs JavaScript inside the page. `executeScript(code, args...)` runs synchronously and
+          returns the value of `return`; `executeAsyncScript` waits until the script calls the callback passed as its last
+          argument. Elements and values passed in appear as `arguments[0]`, `arguments[1]`, ….'
+    why_exists:
+      blocks:
+      - type: paragraph
+        text: 'Some facts have no WebDriver command: storage contents, scroll position, performance timings, a framework''s
+          state. Some set-up is faster in JavaScript: clearing storage, setting a feature flag. JavaScript is a scalpel —
+          it also lets a test do things no user can, which is how real bugs get hidden.'
+    simple_explanation:
+      blocks:
+      - type: table
+        headers:
+        - Use
+        - Script
+        - Good idea?
+        rows:
+        - - Read a value
+          - '`return document.title;`'
+          - 'Yes'
+        - - Scroll
+          - '`arguments[0].scrollIntoView({block: ''center''});`'
+          - Yes (see selenium-scrolling)
+        - - Click
+          - '`arguments[0].click();`'
+          - Rarely — skips visibility and overlap checks
+        - - Set a value
+          - '`arguments[0].value = arguments[1]; dispatchEvent(new Event(''input''))`'
+          - For locale-dependent or very long inputs, when typing is not what you test
+        - - Storage
+          - '`localStorage.getItem(''k'')`, `sessionStorage.setItem(''k'',''v'')`'
+          - Yes — test set-up and checks
+        - - Highlight
+          - '`arguments[0].style.outline = ''3px solid red'';`'
+          - Yes — demos, screenshots, debugging
+        - - Page ready
+          - '`return document.readyState;`'
+          - Yes — custom waits
+        - - Async work
+          - '`executeAsyncScript("... arguments[arguments.length-1](result)")`'
+          - Yes — fetch, timers, promises
+      - type: table
+        headers:
+        - JavaScript returns
+        - Java gets
+        - Python gets
+        rows:
+        - - number
+          - Long (or Double)
+          - int / float
+        - - boolean
+          - Boolean
+          - bool
+        - - string
+          - String
+          - str
+        - - array
+          - List
+          - list
+        - - object
+          - Map
+          - dict
+        - - element
+          - WebElement
+          - WebElement
+        - - undefined / null
+          - 'null'
+          - None
+    practical_implementation:
+      blocks:
+      - type: callout
+        tone: note
+        text: 'Run the practice widgets site first (`node practice-widgets.mjs`, lesson selenium-practice-widgets-site). The
+          tests read its address from the `WIDGETS_URL` environment variable and default to http://localhost:3335. Java: `mvn
+          test -Dtest=ClassName`. Python: `pip install selenium pytest`, then `pytest tests/` from the project folder.'
+      - type: code
+        language: xml
+        caption: pom.xml
+        code: |
+          <?xml version="1.0" encoding="UTF-8"?>
+          <project xmlns="http://maven.apache.org/POM/4.0.0">
+            <modelVersion>4.0.0</modelVersion>
+            <groupId>com.example</groupId>
+            <artifactId>widget-tests</artifactId>
+            <version>1.0-SNAPSHOT</version>
+
+            <properties>
+              <maven.compiler.release>17</maven.compiler.release>
+              <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
+            </properties>
+
+            <dependencies>
+              <dependency>
+                <groupId>org.seleniumhq.selenium</groupId>
+                <artifactId>selenium-java</artifactId>
+                <version>4.54.0</version>
+                <scope>test</scope>
+              </dependency>
+              <dependency>
+                <groupId>org.junit.jupiter</groupId>
+                <artifactId>junit-jupiter</artifactId>
+                <version>6.1.3</version>
+                <scope>test</scope>
+              </dependency>
+            </dependencies>
+
+            <build>
+              <plugins>
+                <plugin>
+                  <groupId>org.apache.maven.plugins</groupId>
+                  <artifactId>maven-surefire-plugin</artifactId>
+                  <version>3.6.1</version>
+                </plugin>
+              </plugins>
+            </build>
+          </project>
+      - type: code
+        language: java
+        caption: src/test/java/com/example/widgets/WidgetsBase.java
+        code: |
+          package com.example.widgets;
+
+          import java.time.Duration;
+          import org.junit.jupiter.api.AfterEach;
+          import org.junit.jupiter.api.BeforeEach;
+          import org.openqa.selenium.WebDriver;
+          import org.openqa.selenium.chrome.ChromeDriver;
+          import org.openqa.selenium.chrome.ChromeOptions;
+          import org.openqa.selenium.support.ui.WebDriverWait;
+
+          /** Starts a headless Chrome for each test and points it at the practice widgets site. */
+          abstract class WidgetsBase {
+
+              static final String BASE_URL = System.getenv().getOrDefault("WIDGETS_URL", "http://localhost:3335");
+              WebDriver driver;
+              WebDriverWait wait;
+
+              ChromeOptions options() {
+                  return new ChromeOptions().addArguments("--headless=new", "--window-size=1280,900");
+              }
+
+              @BeforeEach
+              void startBrowser() {
+                  driver = new ChromeDriver(options());
+                  wait = new WebDriverWait(driver, Duration.ofSeconds(5));
+              }
+
+              @AfterEach
+              void quitBrowser() {
+                  if (driver != null) {
+                      driver.quit();
+                  }
+              }
+
+              void open(String path) {
+                  driver.get(BASE_URL + path);
+              }
+          }
+      - type: code
+        language: python
+        caption: tests/conftest.py
+        code: |
+          import os
+
+          import pytest
+          from selenium import webdriver
+          from selenium.webdriver.support.ui import WebDriverWait
+
+          BASE_URL = os.environ.get("WIDGETS_URL", "http://localhost:3335")
+
+
+          @pytest.fixture
+          def driver():
+              options = webdriver.ChromeOptions()
+              options.add_argument("--headless=new")
+              options.add_argument("--window-size=1280,900")
+              driver = webdriver.Chrome(options=options)
+              yield driver
+              driver.quit()
+
+
+          @pytest.fixture
+          def wait(driver):
+              return WebDriverWait(driver, 5)
+
+
+          @pytest.fixture
+          def open_page(driver):
+              return lambda path: driver.get(BASE_URL + path)
+      - type: code
+        language: java
+        caption: src/test/java/com/example/widgets/JavaScriptExecutorTest.java
+        code: |
+          package com.example.widgets;
+
+          import static org.junit.jupiter.api.Assertions.assertEquals;
+          import static org.junit.jupiter.api.Assertions.assertNull;
+          import static org.junit.jupiter.api.Assertions.assertThrows;
+          import static org.junit.jupiter.api.Assertions.assertTrue;
+
+          import java.time.Duration;
+          import java.util.List;
+          import java.util.Map;
+          import org.junit.jupiter.api.Test;
+          import org.openqa.selenium.By;
+          import org.openqa.selenium.ElementClickInterceptedException;
+          import org.openqa.selenium.JavascriptExecutor;
+          import org.openqa.selenium.ScriptTimeoutException;
+          import org.openqa.selenium.WebElement;
+
+          class JavaScriptExecutorTest extends WidgetsBase {
+
+              JavascriptExecutor js() {
+                  return (JavascriptExecutor) driver;
+              }
+
+              @Test
+              void returnValuesComeBackAsJavaTypes() {
+                  open("/table");
+                  Object rows = js().executeScript("return document.querySelectorAll('#employees tbody tr').length;");
+                  Object onFirstPage = js().executeScript("return document.getElementById('prev').disabled;");
+                  Object names = js().executeScript("return [...document.querySelectorAll('#employees tbody td:first-child')].map(td => td.textContent);");
+                  Object first = js().executeScript("return {name: 'Asha', page: 1};");
+                  Object element = js().executeScript("return document.getElementById('filter');");
+
+                  assertEquals(5L, rows);                                       // numbers: Long (or Double)
+                  assertEquals(true, onFirstPage);                              // Boolean
+                  assertEquals(List.of("Asha", "Ben", "Chen", "Dana", "Eli"), names); // arrays: List
+                  assertEquals(Map.of("name", "Asha", "page", 1L), first);      // objects: Map
+                  assertTrue(element instanceof WebElement);                    // elements: WebElement
+              }
+
+              @Test
+              void javaScriptClickHidesARealProblem() {
+                  open("/dynamic");
+                  WebElement covered = driver.findElement(By.id("covered-button"));
+                  assertThrows(ElementClickInterceptedException.class, covered::click); // a user cannot click it either
+
+                  js().executeScript("arguments[0].click();", covered);          // "passes" — and hides the overlay bug
+                  assertEquals("covered button clicked", driver.findElement(By.id("result")).getText());
+              }
+
+              @Test
+              void setAValueAndTellThePageAboutIt() {
+                  open("/forms");
+                  WebElement username = driver.findElement(By.id("username"));
+                  js().executeScript("""
+                      arguments[0].value = arguments[1];
+                      arguments[0].dispatchEvent(new Event('input', {bubbles: true}));
+                      """, username, "set-by-script");
+
+                  assertEquals("set-by-script", username.getDomProperty("value"));
+                  assertEquals("13", driver.findElement(By.id("typed-count")).getText()); // the page saw the input event
+              }
+
+              @Test
+              void readAndWriteLocalStorageAndSessionStorage() {
+                  open("/forms");
+                  js().executeScript("localStorage.setItem('feature-flag', 'new-checkout'); sessionStorage.setItem('step', '2');");
+                  open("/table");                                               // same origin: storage is still there
+
+                  assertEquals("new-checkout", js().executeScript("return localStorage.getItem('feature-flag');"));
+                  assertEquals("2", js().executeScript("return sessionStorage.getItem('step');"));
+                  js().executeScript("localStorage.clear(); sessionStorage.clear();");
+                  assertNull(js().executeScript("return localStorage.getItem('feature-flag');"));
+              }
+
+              @Test
+              void asyncScriptWaitsForACallback() {
+                  open("/forms");
+                  driver.manage().timeouts().scriptTimeout(Duration.ofSeconds(5));
+
+                  Object price = js().executeAsyncScript("""
+                      const done = arguments[arguments.length - 1];
+                      fetch('/api/price').then(r => r.json()).then(d => done(d.price));
+                      """);
+
+                  assertEquals("£19.99", price);
+                  driver.manage().timeouts().scriptTimeout(Duration.ofMillis(500));
+                  assertThrows(ScriptTimeoutException.class, () -> js().executeAsyncScript("setTimeout(arguments[0], 2000);"));
+              }
+
+              @Test
+              void highlightAnElementForDemosAndScreenshots() {
+                  open("/forms");
+                  WebElement save = driver.findElement(By.id("save"));
+                  js().executeScript("arguments[0].style.outline = '3px solid red';", save);
+                  assertEquals("rgb(255, 0, 0) solid 3px", save.getCssValue("outline"));
+              }
+
+              @Test
+              void waitUntilTheDocumentIsReady() {
+                  open("/table");
+                  wait.until(d -> "complete".equals(js().executeScript("return document.readyState;")));
+                  Object fetched = js().executeScript("return performance.getEntriesByType('navigation')[0].type;");
+                  assertEquals("navigate", fetched);
+              }
+          }
+      - type: code
+        language: python
+        caption: tests/test_javascript_executor.py
+        code: |
+          import json
+
+
+          def test_execute_script_and_storage(driver, open_page):
+              open_page("/table")
+              assert driver.execute_script("return document.querySelectorAll('#employees tbody tr').length;") == 5
+              driver.execute_script("localStorage.setItem('flag', 'on'); sessionStorage.setItem('step', '2');")
+              assert driver.execute_script("return [localStorage.getItem('flag'), sessionStorage.getItem('step')];") == ["on", "2"]
+              price = driver.execute_async_script(
+                  "const done = arguments[arguments.length - 1];"
+                  "fetch('/api/price').then(r => r.json()).then(d => done(d.price));")
+              assert price == "£19.99"
+      - type: callout
+        tone: tip
+        text: 'When a tester uses this: Use JavaScript to arrange and to observe (storage, flags, readiness, computed values)
+          and WebDriver commands to act (click, type). If you reach for a JavaScript click because a real click fails, first
+          find out why — in the example the real click failed because an overlay covered the button, which users would hit
+          too.'
+    common_mistakes:
+      blocks:
+      - type: list
+        items:
+        - '**JavaScript click to get past ElementClickInterceptedException** — the test passes, the bug ships.'
+        - '**Setting value without dispatching input/change events** — the page, React or Angular never sees it.'
+        - '**Forgetting `return`** — the result is null.'
+        - '**Comparing numbers with Integer in Java** — JavaScript numbers come back as Long, so `assertEquals(5, result)`
+          fails; use `5L`.'
+        - '**Not calling the callback in executeAsyncScript** → `ScriptTimeoutException` after the script timeout (default
+          30 s).'
+        - '**Syntax or reference errors in the script** → `JavascriptException`.'
+    exercises_beginner:
+      blocks:
+      - type: exercise
+        prompt: Return the number of rows on the first page of /table.
+        solution: '`((JavascriptExecutor) driver).executeScript("return document.querySelectorAll(''#employees tbody tr'').length;")`
+          returns `5L`.'
+      - type: exercise
+        prompt: Clear localStorage before a test in Python.
+        solution: '`driver.execute_script("localStorage.clear();")` after opening any page of the site (storage is per origin).'
+    topic_assessment:
+      blocks:
+      - type: qa
+        items:
+        - q: How does an async script tell Selenium it has finished?
+          a: It calls the last argument, `arguments[arguments.length - 1]`, with the result.
+        - q: Which timeout limits executeAsyncScript?
+          a: 'The script timeout: `driver.manage().timeouts().scriptTimeout(...)`.'
+  intermediate:
+    internals:
+      blocks:
+      - type: paragraph
+        text: 'executeScript wraps your code in a function and runs it in the page''s current frame; arguments are serialised,
+          and WebElements become references to the real DOM nodes. A JavaScript click calls the DOM `click()` method directly:
+          no scrolling, no visibility check, no hit-testing, which is exactly why it succeeds on covered or hidden elements.'
+    practical_implementation:
+      blocks:
+      - type: heading
+        text: Arrange and observe with JavaScript, act with WebDriver
+      - type: steps
+        items:
+        - title: Arrange
+          text: Open the site, set localStorage feature flags or a cart through JavaScript, refresh.
+        - title: Act
+          text: Click and type with WebDriver, as a user would.
+        - title: Observe
+          text: Read storage, computed values or analytics events with executeScript and assert them.
+    scenarios:
+      blocks:
+      - type: paragraph
+        text: 'A test clicked "Place order" with JavaScript because a normal click raised ElementClickInterceptedException.
+          Production users on small screens could not order: a cookie banner covered the button. The JavaScript click was
+          removed, the test failed honestly, and the banner was fixed.'
+    exercises_intermediate:
+      blocks:
+      - type: exercise
+        prompt: Write an async script that waits 500 ms with setTimeout and returns `"done"`, with a 2 s script timeout.
+        solution: '`driver.manage().timeouts().scriptTimeout(Duration.ofSeconds(2)); Object r = js.executeAsyncScript("const
+          done = arguments[arguments.length - 1]; setTimeout(() => done(''done''), 500);");` → `"done"`.'

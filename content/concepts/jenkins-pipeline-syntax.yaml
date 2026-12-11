@@ -1,0 +1,274 @@
+slug: jenkins-pipeline-syntax
+title: 'Jenkins: Declarative Pipeline Syntax — agent, stages, options, when, tools'
+summary: 'The building blocks of a declarative Jenkinsfile for test automation: freestyle vs pipeline, agent (any, label,
+  docker), stages and steps, environment, options (timeout, retry, timestamps, buildDiscarder), when conditions, tools, input
+  and the script block — with a complete annotated Jenkinsfile.'
+baseDifficulty: intermediate
+estMinutes: 40
+technologies:
+- ci-cd
+techVersionNote: Examples not yet run. Written for Jenkins 2.580.3 LTS with declarative Pipeline, JUnit, Credentials Binding,
+  Timestamper, HTML Publisher and Allure plugins.
+provenance:
+  authorKind: ai
+  model: claude-opus-5-5
+  promptVersion: deep-devops-1
+prerequisites:
+- slug: jenkins-pipelines-for-testers
+  strength: recommended
+objectives:
+  beginner:
+  - Read and write a declarative Jenkinsfile.
+  - Explain freestyle vs pipeline jobs.
+  intermediate:
+  - Use when, options, tools and agent docker.
+  - Know when a script block is justified.
+references:
+- url: https://www.jenkins.io/doc/book/pipeline/syntax/
+  title: Pipeline Syntax
+  publisher: Jenkins
+  isOfficial: true
+- url: https://www.jenkins.io/doc/book/pipeline/getting-started/
+  title: Getting started with Pipeline
+  publisher: Jenkins
+  isOfficial: true
+- url: https://www.jenkins.io/doc/pipeline/steps/
+  title: Pipeline steps reference
+  publisher: Jenkins
+  isOfficial: true
+levels:
+  beginner:
+    what_is:
+      blocks:
+      - type: paragraph
+        text: A **declarative pipeline** is a `Jenkinsfile` in the repository that describes the build as stages. A **freestyle**
+          job is configured by clicking in the UI. Pipelines are versioned with the code, reviewable in PRs and can run stages
+          in parallel; freestyle jobs cannot do most of that.
+    why_exists:
+      blocks:
+      - type: paragraph
+        text: Test pipelines change as the suite grows; keeping them as code means every change is reviewed and reproducible.
+      - type: callout
+        tone: tip
+        text: Writing the Jenkinsfile that builds the app, runs unit, API and UI suites, publishes reports and gates the merge.
+        title: When a tester uses this
+    analogy:
+      blocks:
+      - type: paragraph
+        text: Freestyle is a recipe in someone's head; a Jenkinsfile is the printed recipe in the kitchen drawer that anyone
+          can follow and improve.
+    simple_explanation:
+      blocks:
+      - type: table
+        headers:
+        - Section
+        - Purpose
+        rows:
+        - - '`pipeline { }`'
+          - Root of a declarative pipeline
+        - - '`agent`'
+          - 'Where to run: `any`, `{ label ''linux'' }`, `{ docker { image ''...'' } }`, `none`'
+        - - '`environment`'
+          - Variables for all or one stage
+        - - '`options`'
+          - timeout, retry, timestamps, buildDiscarder, disableConcurrentBuilds, skipDefaultCheckout
+        - - '`parameters` / `triggers`'
+          - Build inputs / schedules (see the parameters lesson)
+        - - '`tools`'
+          - 'Install configured tools: `maven ''M3''`, `jdk ''jdk21''`'
+        - - '`stages { stage(''x'') { steps { } } }`'
+          - The work
+        - - '`when`'
+          - Run a stage only if a condition holds
+        - - '`post`'
+          - Always/success/failure actions
+        - - '`input`'
+          - Pause for a human decision
+        - - '`script { }`'
+          - Escape to scripted Groovy for logic declarative cannot express
+    practical_implementation:
+      blocks:
+      - type: heading
+        text: Worked example — a complete test pipeline
+      - type: code
+        language: groovy
+        caption: Jenkinsfile
+        code: |
+          pipeline {
+              agent { label 'linux && docker' }
+
+              tools {
+                  jdk 'jdk21'          // names configured in Manage Jenkins → Tools
+                  maven 'maven3'
+              }
+
+              options {
+                  timeout(time: 30, unit: 'MINUTES')          // kill hung UI suites
+                  timestamps()
+                  buildDiscarder(logRotator(numToKeepStr: '30', artifactNumToKeepStr: '10'))
+                  disableConcurrentBuilds(abortPrevious: true) // a new commit aborts the old build
+                  skipStagesAfterUnstable()                    // stop after failing tests
+              }
+
+              environment {
+                  BASE_URL = 'http://localhost:3480'
+                  MAVEN_OPTS = '-Xmx1g'
+              }
+
+              stages {
+                  stage('Build') {
+                      steps {
+                          sh 'mvn -B -DskipTests package'
+                      }
+                  }
+                  stage('Unit tests') {
+                      steps {
+                          sh 'mvn -B test'
+                      }
+                  }
+                  stage('API tests') {
+                      options { retry(1) }                     // one retry for environment hiccups
+                      steps {
+                          sh 'docker compose up -d --wait api'
+                          sh 'mvn -B verify -Pitest -Dbase.url=$BASE_URL'
+                      }
+                  }
+                  stage('UI smoke') {
+                      when {
+                          anyOf {
+                              branch 'main'
+                              changeRequest()                  // pull requests in multibranch jobs
+                          }
+                      }
+                      agent {
+                          docker {
+                              image 'mcr.microsoft.com/playwright:v1.65.2-noble'
+                              args '--ipc=host'
+                              reuseNode true                    // same workspace as the main agent
+                          }
+                      }
+                      steps {
+                          sh 'npm ci && npx playwright test --grep @smoke'
+                      }
+                  }
+                  stage('Approve production smoke') {
+                      when { buildingTag() }
+                      steps {
+                          input message: 'Run smoke tests against production?', ok: 'Run', submitter: 'qa-leads'
+                      }
+                  }
+              }
+
+              post {
+                  always {
+                      junit testResults: '**/target/*-reports/*.xml, test-results/*.xml', allowEmptyResults: true
+                      sh 'docker compose down -v || true'
+                  }
+              }
+          }
+      - type: table
+        headers:
+        - '`when` condition'
+        - True when
+        rows:
+        - - '`branch ''main''`'
+          - Branch name matches (multibranch)
+        - - '`changeRequest()`'
+          - Building a pull request
+        - - '`buildingTag()` / `tag ''v*''`'
+          - Building a tag
+        - - '`environment name: ''SUITE'', value: ''full''`'
+          - Env var equals value
+        - - '`expression { params.RUN_UI }`'
+          - Groovy expression is true
+        - - '`changeset ''src/**''`'
+          - Files in the change match
+        - - '`triggeredBy ''TimerTrigger''`'
+          - Started by cron
+        - - '`allOf / anyOf / not`'
+          - Combine
+        - - '`beforeAgent true`'
+          - Evaluate before allocating the stage agent
+    common_mistakes:
+      blocks:
+      - type: list
+        items:
+        - Writing everything inside `script {}` — you lose declarative validation and readability.
+        - 'No `timeout`: a stuck browser holds an executor for hours.'
+        - '`agent any` on a pipeline that needs Docker or browsers — use labels.'
+        - Using `sh 'mvn test || true'` to keep going; failures disappear. Let JUnit mark the build unstable instead.
+    exercises_beginner:
+      blocks:
+      - type: exercise
+        prompt: Run the UI stage only when the parameter RUN_UI is true.
+        solution: '`when { expression { params.RUN_UI } }`.'
+      - type: exercise
+        prompt: Abort any build that runs longer than 20 minutes.
+        solution: '`options { timeout(time: 20, unit: ''MINUTES'') }`.'
+    interview_questions:
+      blocks:
+      - type: qa
+        items:
+        - q: Declarative vs scripted pipeline?
+          a: Declarative has a fixed structure (pipeline/stages/post) that Jenkins validates and visualises; scripted is free
+            Groovy. Use declarative, with small script blocks where needed.
+        - q: Freestyle vs pipeline job?
+          a: Pipeline is code in the repo, reviewable and supports parallel stages, post conditions and resumability; freestyle
+            is UI configuration.
+    topic_assessment:
+      blocks:
+      - type: qa
+        items:
+        - q: Which option keeps only the last 30 builds?
+          a: '`buildDiscarder(logRotator(numToKeepStr: ''30''))`.'
+        - q: What does `reuseNode true` do?
+          a: Runs the docker agent on the same node and workspace as the outer agent.
+  intermediate:
+    internals:
+      blocks:
+      - type: paragraph
+        text: Declarative syntax is parsed and validated before the build starts (syntax errors fail fast), then translated
+          to the same CPS-transformed Groovy that scripted pipelines run. CPS lets Jenkins persist the pipeline's state so
+          builds survive controller restarts — which is also why some Groovy (closures over non-serializable objects) fails
+          with `NotSerializableException`. Steps run on agents; Groovy logic itself runs on the controller.
+    practical_implementation:
+      blocks:
+      - type: code
+        language: bash
+        caption: Validate a Jenkinsfile before pushing (needs a Jenkins URL and API token)
+        code: |
+          curl -s -X POST -u "$JENKINS_USER:$JENKINS_TOKEN" \
+            -F "jenkinsfile=<Jenkinsfile" "$JENKINS_URL/pipeline-model-converter/validate"
+      - type: steps
+        items:
+        - title: Replay
+          text: '"Replay" on a build edits the Jenkinsfile for one run without committing — great for debugging.'
+        - title: Snippet generator
+          text: Pipeline Syntax link on any pipeline job generates step code.
+        - title: Declarative directive generator
+          text: Generates `options`, `when`, `parameters` blocks.
+    scenarios:
+      blocks:
+      - type: qa
+        items:
+        - q: The UI stage needs browsers, but the main agent has none.
+          a: Give that stage its own `agent { docker { image 'mcr.microsoft.com/playwright:…' } }` or a label of agents with
+            browsers.
+    common_mistakes:
+      blocks:
+      - type: list
+        items:
+        - Heavy Groovy (JSON parsing loops) on the controller — move it into a shell/Python step on the agent.
+    exercises_intermediate:
+      blocks:
+      - type: exercise
+        prompt: Skip the expensive integration stage when only docs changed.
+        solution: '`when { not { changeset ''docs/**'' } }` — or better, `anyOf { changeset ''src/**''; changeset ''tests/**''
+          }`.'
+    interview_questions:
+      blocks:
+      - type: qa
+        items:
+        - q: Why might a pipeline fail with NotSerializableException?
+          a: CPS persists variables between steps; non-serializable objects held across a step boundary break it. Keep such
+            logic in @NonCPS methods or shell steps.

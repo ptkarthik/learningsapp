@@ -1,0 +1,209 @@
+slug: pact-provider-verification
+title: 'Pact: Provider Verification'
+summary: How the provider replays every interaction in a pact against the real API with Pact's JUnit 5 provider support, how to read verification failures, and how to run verification for the right consumer versions in CI.
+baseDifficulty: intermediate
+estMinutes: 35
+technologies:
+- api-testing
+- java
+techVersionNote: Pact JVM 4.7.7 (junit5 consumer/provider, Pact spec V4), JUnit 6.1.3 via junit-bom, Java 17+. Not yet run (audit pending).
+provenance:
+  authorKind: ai
+  model: claude-opus-5-5
+  promptVersion: deep-api-2
+prerequisites:
+- slug: pact-consumer-tests
+  strength: required
+- slug: wiremock-stubbing-and-request-matching
+  strength: recommended
+objectives:
+  beginner:
+  - Verify a pact against a running provider.
+  - Read a verification failure.
+  - Plan where verification runs in CI.
+references:
+- url: https://docs.pact.io/implementation_guides/jvm/provider/junit5
+  title: Pact JVM — JUnit 5 provider
+  publisher: Pact Foundation
+  isOfficial: true
+- url: https://docs.pact.io/
+  title: Pact documentation
+  publisher: Pact Foundation
+  isOfficial: true
+levels:
+  beginner:
+    what_is:
+      blocks:
+      - type: paragraph
+        text: '**Provider verification** is the other half of a contract test. The provider''s build loads the pact files (from a folder or a Pact Broker), starts or targets the real API, and for each interaction: sets up the **provider state**, sends the recorded request, and checks the real response against the expected one using the matching rules. If every interaction passes, the provider satisfies that consumer.'
+    why_exists:
+      blocks:
+      - type: heading
+        text: When a tester uses this
+      - type: list
+        items:
+        - In the provider's CI on every change.
+        - When a consumer publishes a new pact (triggered via webhooks).
+        - Before removing or renaming any field.
+    simple_explanation:
+      blocks:
+      - type: steps
+        items:
+        - title: Load pacts
+          text: '@PactFolder("target/pacts") or @PactBroker'
+        - title: Target
+          text: HttpTestTarget(host, port) — the real API
+        - title: For each interaction
+          text: Run the @State method, send the request, compare the response
+        - title: Report
+          text: Pass/fail per interaction; publish results to the broker
+      - type: code
+        language: text
+        caption: A verification failure (Example output)
+        code: |+
+          Verifying a pact between shop and books-api
+            [Using File target/pacts/shop-books-api.json]
+            Given book 1 exists
+            a request for book 1
+              returns a response which
+                has status code 200 (OK)
+                has a matching body (FAILED)
+
+          Failures:
+          1) Verifying a pact between shop and books-api - a request for book 1 has a matching body
+              1.1) body: $.available Expected true (Boolean) but received "yes" (String)
+
+    practical_implementation:
+      blocks:
+      - type: paragraph
+        text: 'The examples use the `shop-contract-tests` project from Pact: Consumer Tests (its `pom.xml` and `BooksClient`). The consumer is the shop; the provider is the practice books API (port 3333). Start the books API (`node practice-api.mjs`) before running the provider test, and run the consumer tests first so the pact file exists.'
+      - type: code
+        language: java
+        caption: src/test/java/com/example/shop/BooksApiProviderPactTest.java
+        code: |
+          package com.example.shop;
+
+          import au.com.dius.pact.provider.junit5.HttpTestTarget;
+          import au.com.dius.pact.provider.junit5.PactVerificationContext;
+          import au.com.dius.pact.provider.junit5.PactVerificationInvocationContextProvider;
+          import au.com.dius.pact.provider.junitsupport.Provider;
+          import au.com.dius.pact.provider.junitsupport.State;
+          import au.com.dius.pact.provider.junitsupport.loader.PactFolder;
+          import com.fasterxml.jackson.databind.ObjectMapper;
+          import java.net.URI;
+          import java.net.http.HttpClient;
+          import java.net.http.HttpRequest;
+          import java.net.http.HttpResponse;
+          import java.util.Map;
+          import org.junit.jupiter.api.BeforeEach;
+          import org.junit.jupiter.api.TestTemplate;
+          import org.junit.jupiter.api.extension.ExtendWith;
+
+          /**
+           * Provider side: replays every interaction in the pact against the real books API
+           * (the practice API) and checks the real responses match.
+           */
+          @Provider("books-api")
+          @PactFolder("target/pacts")
+          class BooksApiProviderPactTest {
+
+              static final String HOST = "localhost";
+              static final int PORT = Integer.getInteger("books.port", 3333);
+              static final HttpClient http = HttpClient.newHttpClient();
+
+              @BeforeEach
+              void target(PactVerificationContext context) {
+                  context.setTarget(new HttpTestTarget(HOST, PORT));
+              }
+
+              @TestTemplate
+              @ExtendWith(PactVerificationInvocationContextProvider.class)
+              void verifyInteraction(PactVerificationContext context) {
+                  context.verifyInteraction();
+              }
+
+              // Provider states: put the API into the situation each interaction assumes.
+
+              @State("book 1 exists")
+              void bookOneExists() throws Exception {
+                  post("/reset", null);            // seed data contains book 1
+              }
+
+              @State("book 999 does not exist")
+              void noBook999() throws Exception {
+                  post("/reset", null);
+              }
+
+              @State("alice is logged in")
+              Map<String, Object> aliceLoggedIn() throws Exception {
+                  post("/reset", null);
+                  String body = post("/auth/login", "{\"username\": \"alice\", \"password\": \"alice-pass\"}");
+                  String token = new ObjectMapper().readTree(body).path("token").asText();
+                  return Map.of("token", token);   // fills ${token} in the consumer's Authorization header
+              }
+
+              static String post(String path, String json) throws Exception {
+                  HttpRequest.Builder b = HttpRequest.newBuilder(URI.create("http://" + HOST + ":" + PORT + path));
+                  if (json == null) b.POST(HttpRequest.BodyPublishers.noBody());
+                  else b.header("Content-Type", "application/json").POST(HttpRequest.BodyPublishers.ofString(json));
+                  return http.send(b.build(), HttpResponse.BodyHandlers.ofString()).body();
+              }
+          }
+      - type: code
+        language: bash
+        caption: Run consumer then provider (Example 2)
+        code: |+
+          mvn test -Dtest=BooksClientPactTest          # writes the pact
+          mvn test -Dtest=BooksApiProviderPactTest     # verifies it against http://localhost:3333
+
+      - type: code
+        language: bash
+        caption: Verify only some interactions while debugging (Example 3)
+        code: |+
+          mvn test -Dtest=BooksApiProviderPactTest -Dpact.filter.description="a request for book 1"
+          mvn test -Dtest=BooksApiProviderPactTest -Dpact.filter.providerState="alice is logged in"
+
+      - type: code
+        language: java
+        caption: Loading pacts from a Pact Broker instead of a folder (Example 4)
+        code: |+
+          @Provider("books-api")
+          @PactBroker(url = "${PACT_BROKER_URL}", authentication = @PactBrokerAuth(token = "${PACT_BROKER_TOKEN}"),
+                      consumerVersionSelectors = @VersionSelector(tag = "main"))
+          class BooksApiProviderPactTest { /* same body as above */ }
+          // and pass -Dpact.verifier.publishResults=true -Dpact.provider.version=$GIT_SHA in CI
+
+    common_mistakes:
+      blocks:
+      - type: list
+        items:
+        - '**Verifying against a mocked provider.** Verification must hit the real API code (with its dependencies stubbed if needed).'
+        - '**Ignoring provider states.** Without them, interactions fail randomly depending on data.'
+        - '**Changing the pact to make verification pass** without talking to the consumer team.'
+        - '**Not publishing results** — then the broker cannot tell whether a deployment is safe.'
+    exercises_beginner:
+      blocks:
+      - type: exercise
+        prompt: The books API renames `available` to `inStock`. Which pact interactions fail, and what is the safe way to make this change?
+        solution: |
+          Every interaction whose response contains `available` (read and add book) fails with "Expected ... but was missing". Safe path: add `inStock` while keeping `available`, let consumers move to `inStock` and publish new pacts, check with `can-i-deploy`, then remove `available`.
+    interview_questions:
+      blocks:
+      - type: qa
+        items:
+        - q: What happens during provider verification?
+          a: For each interaction the provider state is set up, the request is replayed against the real provider, and the response is compared with the expected response and matching rules.
+        - q: Where should verification run?
+          a: In the provider's CI pipeline on every change, and when consumers publish new pacts (via broker webhooks).
+        - q: What does a body mismatch failure tell you?
+          a: The exact JSON path, expected and actual values, so you know which consumer expectation a change broke.
+    topic_assessment:
+      blocks:
+      - type: qa
+        items:
+        - q: Annotation naming the provider?
+          a: '`@Provider`.'
+        - q: Annotation that loads pacts from a directory?
+          a: '`@PactFolder`.'
+        - q: Target class for an HTTP provider?
+          a: '`HttpTestTarget`.'

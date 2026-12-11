@@ -1,0 +1,175 @@
+slug: postman-request-chaining
+title: 'Postman: Chaining Requests and Controlling the Run Order'
+summary: How to pass data between requests (ids, tokens, ETags), build end-to-end flows, control the order with pm.execution.setNextRequest, skip requests, and keep chained runs independent and repeatable.
+baseDifficulty: intermediate
+estMinutes: 30
+technologies:
+- api-testing
+- javascript
+techVersionNote: Postman v11 app, Newman 6.2.3 on Node.js 18+, collection format v2.1, practice books API. Not yet run (audit pending).
+provenance:
+  authorKind: ai
+  model: claude-opus-5-5
+  promptVersion: deep-api-2
+prerequisites:
+- slug: api-practice-labs-setup
+  strength: required
+- slug: postman-and-newman
+  strength: recommended
+objectives:
+  beginner:
+  - Pass values from one response to the next request.
+  - Build a create-read-update-delete flow.
+  - Control order and loops with setNextRequest.
+references:
+- url: https://learning.postman.com/docs/tests-and-scripts/write-scripts/intro-to-scripts/
+  title: Postman — Write scripts
+  publisher: Postman
+  isOfficial: true
+- url: https://github.com/postmanlabs/newman
+  title: Newman — command-line collection runner
+  publisher: Postman
+  isOfficial: true
+levels:
+  beginner:
+    what_is:
+      blocks:
+      - type: paragraph
+        text: '**Chaining** means one request uses data produced by an earlier one: log in → create a book → read it → update it → delete it. Values travel through variables set in Tests scripts. In the Collection Runner and Newman, requests run in order, and `pm.execution.setNextRequest("name")` can jump to another request, repeat one, or stop the run.'
+    why_exists:
+      blocks:
+      - type: heading
+        text: When a tester uses this
+      - type: list
+        items:
+        - End-to-end API flows (order → pay → ship).
+        - Smoke tests after a deployment.
+        - Polling an async job until it completes.
+        - Cleaning up data created during the run.
+    simple_explanation:
+      blocks:
+      - type: steps
+        items:
+        - title: 1. Login
+          text: 'Tests: save `token`'
+        - title: 2. Create book
+          text: 'Uses `{{token}}`; Tests: save `bookId`'
+        - title: 3. Get book
+          text: '`GET {{baseUrl}}/books/{{bookId}}`; check the data'
+        - title: 4. Update book
+          text: PUT with new year; check 200
+        - title: 5. Delete book (admin)
+          text: Logs in as admin in the pre-request; check 204
+        - title: 6. Confirm deleted
+          text: GET returns 404; unset variables
+      - type: table
+        caption: Run control
+        headers:
+        - Code
+        - Effect
+        rows:
+        - - '`pm.execution.setNextRequest("Get book")`'
+          - Jump to that request next
+        - - '`pm.execution.setNextRequest(null)`'
+          - Stop the run after this request
+        - - '`pm.execution.skipRequest()`'
+          - Skip the current request (pre-request only)
+        - - (no call)
+          - Continue in collection order
+    practical_implementation:
+      blocks:
+      - type: paragraph
+        text: Start the practice books API first (`node practice-api.mjs`, port 3333) — see API Testing Fundamentals. In Postman, create an environment `local` with `baseUrl` = `http://localhost:3333`, and use `{{baseUrl}}` in every request URL.
+      - type: code
+        language: javascript
+        caption: 1. Login — Tests (Example 1)
+        code: |+
+          pm.test("logged in", () => pm.response.to.have.status(200));
+          pm.collectionVariables.set("token", pm.response.json().token);
+
+      - type: code
+        language: javascript
+        caption: 2. Create book — Tests (Example 2)
+        code: |+
+          pm.test("created", () => pm.response.to.have.status(201));
+          const book = pm.response.json();
+          pm.collectionVariables.set("bookId", book.id);
+          pm.collectionVariables.set("bookTitle", book.title);
+          if (pm.response.code !== 201) pm.execution.setNextRequest(null);   // nothing to chain on: stop
+
+      - type: code
+        language: javascript
+        caption: 3. Get book — Tests (Example 3)
+        code: |+
+          pm.test("same book comes back", () => {
+            pm.response.to.have.status(200);
+            pm.expect(pm.response.json().title).to.eql(pm.collectionVariables.get("bookTitle"));
+          });
+
+      - type: code
+        language: javascript
+        caption: 'Polling loop: repeat a request until a condition holds (Example 4)'
+        code: |+
+          // Tests of "Check job status": retry up to 5 times
+          const tries = Number(pm.collectionVariables.get("tries") || 0) + 1;
+          pm.collectionVariables.set("tries", tries);
+          if (pm.response.json().state !== "done" && tries < 5) {
+            setTimeout(() => {}, 1000);                         // small wait before the repeat
+            pm.execution.setNextRequest(pm.info.requestName);   // run this request again
+          } else {
+            pm.collectionVariables.unset("tries");
+            pm.test("job finished", () => pm.expect(pm.response.json().state).to.eql("done"));
+          }
+
+      - type: code
+        language: javascript
+        caption: '6. Confirm deleted — Tests: clean up (Example 5)'
+        code: |+
+          pm.test("book is gone", () => pm.response.to.have.status(404));
+          ["bookId", "bookTitle", "token"].forEach((v) => pm.collectionVariables.unset(v));
+
+      - type: code
+        language: bash
+        caption: Run the chain with Newman (Example 6)
+        code: |+
+          newman run books-chain.postman_collection.json -e local.postman_environment.json --bail
+
+    common_mistakes:
+      blocks:
+      - type: list
+        items:
+        - '**Chains that only work when run in full.** Each request should fail clearly if its input variable is missing.'
+        - '**Infinite loops with setNextRequest.** Always keep a counter.'
+        - '**Leaving test data behind.** End the chain with clean-up requests.'
+        - '**Depending on data created by yesterday''s run.** Create what you need in the run.'
+    exercises_beginner:
+      blocks:
+      - type: exercise
+        prompt: Add a guard to the Get book pre-request so it skips when `bookId` is not set.
+        solution: |
+          ```javascript
+          if (!pm.collectionVariables.get("bookId")) {
+            console.warn("bookId missing: skipping");
+            pm.execution.skipRequest();
+          }
+          ```
+    interview_questions:
+      blocks:
+      - type: qa
+        items:
+        - q: How do you pass a value from one request to another?
+          a: Save it in a Tests script with `pm.collectionVariables.set` (or environment), then use `{{name}}` in the next request.
+        - q: What does setNextRequest(null) do?
+          a: Stops the collection run after the current request.
+        - q: Does setNextRequest work when sending a single request in the app?
+          a: No — it only affects Collection Runner and Newman runs.
+    topic_assessment:
+      blocks:
+      - type: qa
+        items:
+        - q: Function to jump to another request?
+          a: '`pm.execution.setNextRequest(name)`.'
+        - q: Function to skip the current request?
+          a: '`pm.execution.skipRequest()`.'
+        - q: Why keep a counter in polling loops?
+          a: To avoid infinite loops.

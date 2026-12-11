@@ -1,0 +1,221 @@
+slug: sql-outer-joins
+title: 'SQL: LEFT, RIGHT and FULL OUTER JOIN'
+summary: 'Keep unmatched rows with outer joins: LEFT JOIN to find missing data, the WHERE-vs-ON trap that turns a LEFT join
+  into an INNER one, RIGHT JOIN, and FULL OUTER JOIN to see both sides'' orphans at once.'
+baseDifficulty: beginner
+estMinutes: 30
+technologies:
+- sql
+techVersionNote: PostgreSQL 18.7 (Docker image postgres:18) with psql. Every query and output shown was run on 2026-12-07
+  against the shop schema.
+provenance:
+  authorKind: ai
+  model: claude-opus-5-5
+  promptVersion: deep-devops-1
+prerequisites:
+- slug: sql-select-and-filtering
+  strength: recommended
+objectives:
+  beginner:
+  - Use LEFT JOIN to keep all rows of one table.
+  - Find rows with no match.
+  intermediate:
+  - Place conditions in ON vs WHERE correctly.
+  - Use FULL OUTER JOIN for two-sided comparisons.
+references:
+- url: https://www.postgresql.org/docs/18/queries-table-expressions.html#QUERIES-JOIN
+  title: Joined tables
+  publisher: PostgreSQL
+  isOfficial: true
+- url: https://www.postgresql.org/docs/18/tutorial-join.html
+  title: Joins tutorial
+  publisher: PostgreSQL
+  isOfficial: true
+levels:
+  beginner:
+    what_is:
+      blocks:
+      - type: paragraph
+        text: An outer join keeps rows that have no partner and fills the other side with NULL. LEFT keeps all left rows,
+          RIGHT all right rows, FULL both.
+    why_exists:
+      blocks:
+      - type: paragraph
+        text: 'Many defects are "something missing": a product never sold, a customer without orders, an order without payment.'
+      - type: callout
+        tone: tip
+        text: Reports that must show zero rows (customers with 0 orders), finding orphans, comparing two tables after a migration.
+        title: When a tester uses this
+    analogy:
+      blocks:
+      - type: paragraph
+        text: 'A class register: LEFT JOIN lists every student, with their test score or blank if absent.'
+    simple_explanation:
+      blocks:
+      - type: table
+        headers:
+        - Join
+        - Keeps
+        rows:
+        - - LEFT
+          - All left rows
+        - - RIGHT
+          - All right rows
+        - - FULL
+          - All rows of both
+    practical_implementation:
+      blocks:
+      - type: callout
+        tone: note
+        text: Each worked example starts from a freshly loaded `shop-schema.sql` (from the SELECT and filtering lesson). Run
+          it again before an example if earlier statements changed data.
+      - type: heading
+        text: Worked example 1 — rows with no match
+      - type: code
+        language: sql
+        caption: Query
+        code: |
+          SELECT p.sku, p.name FROM products p
+          LEFT JOIN order_items oi ON oi.product_id = p.id
+          WHERE oi.product_id IS NULL;
+      - type: code
+        language: text
+        caption: Output
+        code: |2
+            sku  |  name
+          -------+---------
+           HD-01 | Headset
+          (1 row)
+      - type: heading
+        text: Worked example 2 — ON vs WHERE
+      - type: code
+        language: sql
+        caption: Query
+        code: |
+          SELECT c.name, count(o.id) AS paid_orders
+          FROM customers c LEFT JOIN orders o ON o.customer_id = c.id
+          WHERE o.status = 'PAID'
+          GROUP BY c.name ORDER BY c.name;
+          SELECT c.name, count(o.id) AS paid_orders
+          FROM customers c LEFT JOIN orders o ON o.customer_id = c.id AND o.status = 'PAID'
+          GROUP BY c.name ORDER BY c.name;
+      - type: code
+        language: text
+        caption: Output
+        code: |2
+           name | paid_orders
+          ------+-------------
+           Asha |           1
+           Chen |           1
+          (2 rows)
+
+           name | paid_orders
+          ------+-------------
+           Asha |           1
+           Ben  |           0
+           Chen |           1
+           Dara |           0
+          (4 rows)
+      - type: paragraph
+        text: In the first query the WHERE removes the NULL-extended rows of Ben and Dara. Putting `o.status = 'PAID'` in
+          the ON clause keeps every customer and counts only paid orders.
+      - type: heading
+        text: Worked example 3 — RIGHT JOIN
+      - type: code
+        language: sql
+        caption: Query
+        code: |
+          SELECT c.name, o.id FROM orders o RIGHT JOIN customers c ON c.id = o.customer_id WHERE o.id IS NULL;
+      - type: code
+        language: text
+        caption: Output
+        code: |2
+           name | id
+          ------+----
+           Dara |
+          (1 row)
+      - type: heading
+        text: Worked example 4 — FULL OUTER JOIN
+      - type: code
+        language: sql
+        caption: Query
+        code: |
+          SELECT p.sku, oi.order_id FROM products p FULL JOIN order_items oi ON oi.product_id = p.id WHERE oi.order_id IS NULL OR p.id IS NULL;
+      - type: code
+        language: text
+        caption: Output
+        code: |2
+            sku  | order_id
+          -------+----------
+           HD-01 |
+          (1 row)
+    common_mistakes:
+      blocks:
+      - type: list
+        items:
+        - Filtering the right table in WHERE after a LEFT JOIN.
+        - '`count(*)` instead of `count(right.id)` — NULL-extended rows count as 1.'
+        - Mixing LEFT and RIGHT in one query; rewrite as all LEFT.
+    exercises_beginner:
+      blocks:
+      - type: exercise
+        prompt: List every customer with their number of orders, including 0.
+        solution: '`SELECT c.name, count(o.id) FROM customers c LEFT JOIN orders o ON o.customer_id = c.id GROUP BY c.name;`'
+      - type: exercise
+        prompt: Orders without any payment.
+        solution: '`SELECT o.id FROM orders o LEFT JOIN payments p ON p.order_id = o.id WHERE p.id IS NULL;` → 103, 104, 106'
+    interview_questions:
+      blocks:
+      - type: qa
+        items:
+        - q: How do you find rows in A with no match in B?
+          a: '`A LEFT JOIN B ON … WHERE B.key IS NULL`, or `NOT EXISTS`.'
+    topic_assessment:
+      blocks:
+      - type: qa
+        items:
+        - q: Why does count(*) give 1 for a customer with no orders after a LEFT JOIN?
+          a: The NULL-extended row is still a row; count a column of the right table instead.
+        - q: What does FULL JOIN add over LEFT?
+          a: Unmatched rows from the right table too.
+  intermediate:
+    internals:
+      blocks:
+      - type: paragraph
+        text: An outer join cannot be freely reordered like inner joins; the planner preserves semantics. A WHERE condition
+          that rejects NULLs on the nullable side lets the planner convert the outer join into an inner join — the same effect
+          as the trap.
+    practical_implementation:
+      blocks:
+      - type: code
+        language: sql
+        caption: Two-sided comparison pattern
+        code: |
+          SELECT COALESCE(s.id, t.id) AS id,
+                 CASE WHEN t.id IS NULL THEN 'missing in target'
+                      WHEN s.id IS NULL THEN 'extra in target' ELSE 'changed' END AS issue
+          FROM source s FULL JOIN target t ON t.id = s.id
+          WHERE s IS DISTINCT FROM t;
+    scenarios:
+      blocks:
+      - type: qa
+        items:
+        - q: A dashboard hides customers with no activity.
+          a: The query used INNER JOIN or filtered the activity table in WHERE; switch to LEFT JOIN with the filter in ON.
+    common_mistakes:
+      blocks:
+      - type: list
+        items:
+        - COALESCE on the join key in ON clauses, preventing index use.
+    exercises_intermediate:
+      blocks:
+      - type: exercise
+        prompt: Show each product with units sold, 0 for unsold.
+        solution: '`SELECT p.sku, COALESCE(sum(oi.qty), 0) FROM products p LEFT JOIN order_items oi ON oi.product_id = p.id
+          GROUP BY p.sku;`'
+    interview_questions:
+      blocks:
+      - type: qa
+        items:
+        - q: Where should a filter on the right table go in a LEFT JOIN?
+          a: In the ON clause if unmatched left rows must stay; in WHERE only if you want to drop them.

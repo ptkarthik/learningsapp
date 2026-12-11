@@ -1,0 +1,222 @@
+slug: selenium-page-factory
+title: Selenium Page Factory — @FindBy, @FindBys, @FindAll, @CacheLookup, AjaxElementLocatorFactory and When Not to Use It
+summary: 'Use Selenium''s PageFactory to fill page-object fields from annotations: every @FindBy form, AND/OR combinations,
+  cached lookups, the Ajax locator factory for waiting, the lazy proxies behind it, and its trade-offs against By-based page
+  objects.'
+baseDifficulty: intermediate
+estMinutes: 30
+technologies:
+- selenium
+- java
+techVersionNote: Examples not yet run. Written for Selenium 4.54.0, Java 17+, Chrome 158.
+provenance:
+  authorKind: ai
+  model: claude-opus-5-5
+  promptVersion: deep-selenium-1
+prerequisites:
+- slug: selenium-page-object-model-deep
+  strength: recommended
+- slug: selenium-practice-widgets-site
+  strength: recommended
+objectives:
+  beginner:
+  - Write a page object with @FindBy fields and initElements.
+  intermediate:
+  - Choose between PageFactory and By-based page objects and avoid stale cached fields.
+references:
+- url: https://www.selenium.dev/selenium/docs/api/java/org/openqa/selenium/support/PageFactory.html
+  title: PageFactory (Java API)
+  publisher: Selenium
+  isOfficial: true
+- url: https://www.selenium.dev/documentation/test_practices/encouraged/page_object_models/
+  title: Page object models
+  publisher: Selenium
+  isOfficial: true
+levels:
+  beginner:
+    what_is:
+      blocks:
+      - type: paragraph
+        text: '`PageFactory.initElements(driver, page)` scans a page object for fields annotated with `@FindBy` and fills
+          them with proxies. Each time the test uses a field, the proxy finds the element again (unless `@CacheLookup` is
+          set). It is a helper for writing page objects, part of selenium-support.'
+    why_exists:
+      blocks:
+      - type: paragraph
+        text: It removes the boilerplate of `driver.findElement(By…)` in every method and keeps locators visible as annotations
+          at the top of the class. Many existing frameworks use it, so testers need to read and maintain it even if new code
+          prefers By constants.
+    simple_explanation:
+      blocks:
+      - type: table
+        headers:
+        - Annotation / class
+        - Meaning
+        rows:
+        - - '@FindBy(id/name/css/xpath/className/tagName/linkText/partialLinkText = "…")'
+          - One locator
+        - - '@FindBy(how = How.CSS, using = "…")'
+          - Same, long form
+        - - '@FindBys({@FindBy(a), @FindBy(b)})'
+          - 'Chain: b inside a (AND)'
+        - - '@FindAll({@FindBy(a), @FindBy(b)})'
+          - 'Union: matches of a or b (OR)'
+        - - '@CacheLookup'
+          - Find once, then reuse — stale if the element re-renders
+        - - AjaxElementLocatorFactory(driver, seconds)
+          - Each lookup retries until the element exists (like a local implicit wait)
+        - - List<WebElement> field
+          - findElements — empty list instead of an exception
+    practical_implementation:
+      blocks:
+      - type: callout
+        tone: note
+        text: These examples use the practice widgets site (selenium-practice-widgets-site) at `WIDGETS_URL`, default http://localhost:3335,
+          and the same pom.xml as the other Selenium lessons plus the extra dependencies shown.
+      - type: code
+        language: java
+        caption: src/test/java/com/example/pagefactory/ProfileFormPage.java
+        code: |
+          package com.example.pagefactory;
+
+          import java.time.Duration;
+          import java.util.List;
+          import org.openqa.selenium.WebDriver;
+          import org.openqa.selenium.WebElement;
+          import org.openqa.selenium.support.CacheLookup;
+          import org.openqa.selenium.support.FindAll;
+          import org.openqa.selenium.support.FindBy;
+          import org.openqa.selenium.support.FindBys;
+          import org.openqa.selenium.support.How;
+          import org.openqa.selenium.support.PageFactory;
+          import org.openqa.selenium.support.pagefactory.AjaxElementLocatorFactory;
+          import org.openqa.selenium.support.ui.ExpectedConditions;
+          import org.openqa.selenium.support.ui.WebDriverWait;
+
+          public class ProfileFormPage {
+              private final WebDriver driver;
+
+              @FindBy(id = "username")
+              private WebElement username;
+
+              @FindBy(how = How.CSS, using = "#email")
+              private WebElement email;
+
+              @FindBy(name = "plan")
+              private List<WebElement> planRadios;
+
+              @FindBys({@FindBy(id = "profile-form"), @FindBy(css = "button[type=submit]")})   // AND: submit inside the form
+              private WebElement submit;
+
+              @FindAll({@FindBy(id = "terms"), @FindBy(id = "newsletter")})                    // OR: both checkboxes
+              private List<WebElement> checkboxes;
+
+              @CacheLookup                                         // found once, reused — only for elements that never re-render
+              @FindBy(tagName = "h1")
+              private WebElement heading;
+
+              public ProfileFormPage(WebDriver driver, boolean ajax) {
+                  this.driver = driver;
+                  if (ajax) {
+                      PageFactory.initElements(new AjaxElementLocatorFactory(driver, 5), this); // each lookup retries up to 5 s
+                  } else {
+                      PageFactory.initElements(driver, this);
+                  }
+              }
+
+              public ProfileFormPage fill(String user, String mail) {
+                  username.clear();
+                  username.sendKeys(user);
+                  email.sendKeys(mail);
+                  planRadios.get(1).click();
+                  return this;
+              }
+
+              public void submit() {
+                  new WebDriverWait(driver, Duration.ofSeconds(5)).until(ExpectedConditions.elementToBeClickable(submit)).click();
+              }
+
+              public int checkboxCount() { return checkboxes.size(); }
+              public String heading() { return heading.getText(); }
+          }
+      - type: code
+        language: java
+        caption: src/test/java/com/example/pagefactory/ProfileFormPageTest.java
+        code: |
+          package com.example.pagefactory;
+
+          import static org.junit.jupiter.api.Assertions.assertEquals;
+
+          import org.junit.jupiter.api.AfterEach;
+          import org.junit.jupiter.api.BeforeEach;
+          import org.junit.jupiter.api.Test;
+          import org.openqa.selenium.WebDriver;
+          import org.openqa.selenium.chrome.ChromeDriver;
+          import org.openqa.selenium.chrome.ChromeOptions;
+
+          class ProfileFormPageTest {
+              static final String BASE_URL = System.getenv().getOrDefault("WIDGETS_URL", "http://localhost:3335");
+              WebDriver driver;
+
+              @BeforeEach
+              void start() { driver = new ChromeDriver(new ChromeOptions().addArguments("--headless=new")); }
+
+              @Test
+              void fillAndSubmitWithPageFactory() {
+                  driver.get(BASE_URL + "/forms");
+                  ProfileFormPage form = new ProfileFormPage(driver, true);
+                  assertEquals(2, form.checkboxCount());
+                  form.fill("pf-user", "pf@example.test").submit();
+              }
+
+              @AfterEach
+              void stop() { driver.quit(); }
+          }
+      - type: paragraph
+        text: Python has no PageFactory in Selenium; Python page objects use locator tuples (see selenium-page-object-model-deep).
+      - type: callout
+        tone: tip
+        text: 'When a tester uses this: When you join a project that uses PageFactory, keep its style but avoid @CacheLookup
+          on anything that re-renders, wait with ExpectedConditions on the field before acting, and remember that a missing
+          element fails only when the field is used, not when the page is created. For new frameworks, By-based page objects
+          are simpler and the Selenium project recommends them.'
+    common_mistakes:
+      blocks:
+      - type: list
+        items:
+        - '**Forgetting initElements** — every field is null and the first use throws NullPointerException.'
+        - '**@CacheLookup on dynamic elements** — StaleElementReferenceException after the first re-render.'
+        - '**Expecting @FindBy to wait** — it does not, unless AjaxElementLocatorFactory is used; and even then only for presence.'
+        - '**Using ExpectedConditions.visibilityOfElementLocated with a field** — it needs a By; use visibilityOf(field).'
+        - '**Mixing AjaxElementLocatorFactory with explicit waits everywhere** — the same unpredictable timing as implicit
+          + explicit waits.'
+    exercises_beginner:
+      blocks:
+      - type: exercise
+        prompt: Add a field for the plan radios' labels and a method returning their texts.
+        solution: '`@FindBy(css = "label[for^=plan-]") private List<WebElement> planLabels;` and `return planLabels.stream().map(WebElement::getText).toList();`'
+    topic_assessment:
+      blocks:
+      - type: qa
+        items:
+        - q: When does a @FindBy field actually search the page?
+          a: Every time a method is called on it (lazy proxy), unless @CacheLookup is set, in which case only the first time.
+  intermediate:
+    internals:
+      blocks:
+      - type: paragraph
+        text: initElements uses a FieldDecorator to replace each annotated WebElement or List<WebElement> field with a java.lang.reflect.Proxy.
+          The proxy's handler asks an ElementLocator to find the element on each call. The default locator searches once;
+          AjaxElementLocator retries until its timeout; @CacheLookup stores the first result.
+    scenarios:
+      blocks:
+      - type: paragraph
+        text: An inherited framework put @CacheLookup on every field "for speed". After the front end moved to React, tests
+          failed with stale elements on every page. Removing @CacheLookup fixed most failures with no measurable slow-down
+          — a lookup costs a few milliseconds.
+    exercises_intermediate:
+      blocks:
+      - type: exercise
+        prompt: Rewrite ProfileFormPage without PageFactory.
+        solution: Replace each field with a `private static final By` constant and use `driver.findElement(USERNAME)` (or
+          BasePage helpers with waits) inside the methods — see selenium-page-object-model-deep.

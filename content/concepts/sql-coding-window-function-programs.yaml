@@ -1,0 +1,887 @@
+slug: sql-coding-window-function-programs
+title: 'SQL Coding Programs: Window Functions'
+summary: Complete, runnable SQL window-function programs — ROW_NUMBER, RANK, DENSE_RANK, NTILE, PERCENT_RANK, LAG and LEAD, FIRST_VALUE/LAST_VALUE/NTH_VALUE, running totals, moving averages, frames (ROWS vs RANGE), partitioned aggregates, top-N per group and period-over-period change — each with its own setup, the real result table and MySQL/PostgreSQL notes.
+baseDifficulty: intermediate
+estMinutes: 39
+technologies:
+- sql
+techVersionNote: Queries run on SQLite 3.45; notes cover MySQL 8 and PostgreSQL 16+. Written content-first; answers not yet audited.
+provenance:
+  authorKind: ai
+  model: claude-opus-5-5
+  promptVersion: iq-1
+prerequisites:
+- slug: sql-advanced-for-testers
+  strength: recommended
+objectives:
+  beginner:
+  - Answer the fresher-level questions on this topic clearly, with a small example.
+  intermediate:
+  - Answer 2–5-year-experience questions, including output and coding questions.
+  advanced:
+  - 'Handle senior and scenario questions: trade-offs, internals and design.'
+references:
+- url: https://www.sqlite.org/windowfunctions.html
+  title: Window Functions (SQLite)
+  publisher: SQLite
+  isOfficial: true
+- url: https://www.postgresql.org/docs/current/sql.html
+  title: The SQL Language (PostgreSQL documentation)
+  publisher: PostgreSQL Global Development Group
+  isOfficial: true
+- url: https://dev.mysql.com/doc/refman/8.4/en/sql-statements.html
+  title: 'MySQL 8.4 Reference Manual: SQL Statements'
+  publisher: Oracle
+  isOfficial: true
+levels:
+  beginner:
+    simple_explanation:
+      blocks:
+      - type: heading
+        text: How to use this bank
+      - type: list
+        items:
+        - ★ marks the most-asked queries.
+        - A window function computes over related rows but keeps every row — unlike GROUP BY.
+        - 'Know the difference: ROW_NUMBER 1,2,3,4 · RANK 1,1,3,4 · DENSE_RANK 1,1,2,3.'
+        - The default frame with ORDER BY is RANGE BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW — ties are summed together and LAST_VALUE surprises people.
+    interview_questions:
+      blocks:
+      - type: heading
+        text: Ranking functions
+      - type: qa
+        items:
+        - q: '★ Query: ROW_NUMBER, RANK and DENSE_RANK side by side'
+          a: |
+            The three differ only in how they treat ties.
+            ```sql
+            CREATE TABLE employees (id INTEGER PRIMARY KEY, name TEXT, salary INTEGER);
+            INSERT INTO employees VALUES (1,'Asha',90000),(2,'Ravi',80000),(3,'Meera',90000),(4,'John',70000),(5,'Lina',80000),(6,'Om',60000);
+            SELECT name, salary,
+                   ROW_NUMBER() OVER (ORDER BY salary DESC, name) AS row_num,
+                   RANK()       OVER (ORDER BY salary DESC) AS rnk,
+                   DENSE_RANK() OVER (ORDER BY salary DESC) AS dense_rnk
+            FROM employees ORDER BY salary DESC, name;
+            ```
+            Output:
+            ```text
+            name  | salary | row_num | rnk | dense_rnk
+            ------+--------+---------+-----+----------
+            Asha  | 90000  | 1       | 1   | 1
+            Meera | 90000  | 2       | 1   | 1
+            Lina  | 80000  | 3       | 3   | 2
+            Ravi  | 80000  | 4       | 3   | 2
+            John  | 70000  | 5       | 5   | 3
+            Om    | 60000  | 6       | 6   | 4
+            (6 rows)
+            ```
+            Same in MySQL 8+, PostgreSQL and SQLite 3.25+. Add a tie-breaker to ROW_NUMBER's ORDER BY for repeatable results.
+        - q: '★ Query: Rank within each department (PARTITION BY)'
+          a: |
+            PARTITION BY restarts the numbering for each group.
+            ```sql
+            CREATE TABLE employees (id INTEGER PRIMARY KEY, name TEXT, dept TEXT, salary INTEGER);
+            INSERT INTO employees VALUES (1,'Asha','QA',60000),(2,'Meera','QA',65000),(3,'Om','QA',60000),(4,'Ravi','Dev',90000),(5,'Lina','Dev',80000);
+            SELECT dept, name, salary, DENSE_RANK() OVER (PARTITION BY dept ORDER BY salary DESC) AS rank_in_dept
+            FROM employees ORDER BY dept, rank_in_dept, name;
+            ```
+            Output:
+            ```text
+            dept | name  | salary | rank_in_dept
+            -----+-------+--------+-------------
+            Dev  | Ravi  | 90000  | 1
+            Dev  | Lina  | 80000  | 2
+            QA   | Meera | 65000  | 1
+            QA   | Asha  | 60000  | 2
+            QA   | Om    | 60000  | 2
+            (5 rows)
+            ```
+            Same everywhere.
+        - q: '★ Query: Top 2 earners per department'
+          a: |
+            Filter the window result in an outer query.
+            ```sql
+            CREATE TABLE employees (id INTEGER PRIMARY KEY, name TEXT, dept TEXT, salary INTEGER);
+            INSERT INTO employees VALUES (1,'Asha','QA',60000),(2,'Meera','QA',65000),(3,'Om','QA',55000),(4,'Ravi','Dev',90000),(5,'Lina','Dev',80000),(6,'Raj','Dev',85000),(7,'Tom','Ops',40000);
+            WITH r AS (SELECT dept, name, salary, ROW_NUMBER() OVER (PARTITION BY dept ORDER BY salary DESC) AS rn FROM employees)
+            SELECT dept, name, salary FROM r WHERE rn <= 2 ORDER BY dept, rn;
+            ```
+            Output:
+            ```text
+            dept | name  | salary
+            -----+-------+-------
+            Dev  | Ravi  | 90000
+            Dev  | Raj   | 85000
+            Ops  | Tom   | 40000
+            QA   | Meera | 65000
+            QA   | Asha  | 60000
+            (5 rows)
+            ```
+            Use DENSE_RANK instead of ROW_NUMBER if tied salaries should all be returned.
+        - q: 'Query: ROW_NUMBER for numbering result rows'
+          a: |
+            Number the rows of a report.
+            ```sql
+            CREATE TABLE bugs (id INTEGER PRIMARY KEY, title TEXT, severity INTEGER);
+            INSERT INTO bugs VALUES (11,'Crash',1),(12,'Typo',4),(13,'Slow',2),(14,'Leak',1);
+            SELECT ROW_NUMBER() OVER (ORDER BY severity, id) AS n, id, title, severity FROM bugs;
+            ```
+            Output:
+            ```text
+            n | id | title | severity
+            --+----+-------+---------
+            1 | 11 | Crash | 1
+            2 | 14 | Leak  | 1
+            3 | 13 | Slow  | 2
+            4 | 12 | Typo  | 4
+            (4 rows)
+            ```
+            Same everywhere.
+        - q: 'Query: NTILE — split rows into quartiles'
+          a: |
+            NTILE(n) deals rows into n nearly equal buckets.
+            ```sql
+            CREATE TABLE scores (student TEXT, marks INTEGER);
+            INSERT INTO scores VALUES ('a',95),('b',88),('c',76),('d',64),('e',59),('f',45),('g',33),('h',20);
+            SELECT student, marks, NTILE(4) OVER (ORDER BY marks DESC) AS quartile FROM scores;
+            ```
+            Output:
+            ```text
+            student | marks | quartile
+            --------+-------+---------
+            a       | 95    | 1
+            b       | 88    | 1
+            c       | 76    | 2
+            d       | 64    | 2
+            e       | 59    | 3
+            f       | 45    | 3
+            g       | 33    | 4
+            h       | 20    | 4
+            (8 rows)
+            ```
+            Same in MySQL 8 / PostgreSQL. With 10 rows and 4 buckets, the first two buckets get 3 rows.
+        - q: 'Query: PERCENT_RANK and CUME_DIST'
+          a: |
+            Relative position of each row between 0 and 1.
+            ```sql
+            CREATE TABLE scores (student TEXT, marks INTEGER);
+            INSERT INTO scores VALUES ('a',50),('b',60),('c',60),('d',80),('e',100);
+            SELECT student, marks,
+                   ROUND(PERCENT_RANK() OVER (ORDER BY marks), 2) AS pct_rank,
+                   ROUND(CUME_DIST() OVER (ORDER BY marks), 2) AS cume_dist
+            FROM scores;
+            ```
+            Output:
+            ```text
+            student | marks | pct_rank | cume_dist
+            --------+-------+----------+----------
+            a       | 50    | 0.0      | 0.2
+            b       | 60    | 0.25     | 0.6
+            c       | 60    | 0.25     | 0.6
+            d       | 80    | 0.75     | 0.8
+            e       | 100   | 1.0      | 1.0
+            (5 rows)
+            ```
+            PERCENT_RANK = (rank-1)/(n-1); CUME_DIST = rows ≤ current / n. Same everywhere.
+      - type: heading
+        text: Aggregate window functions
+      - type: qa
+        items:
+        - q: '★ Query: Department total next to every employee'
+          a: |
+            SUM() OVER (PARTITION BY …) keeps each row and adds the group total.
+            ```sql
+            CREATE TABLE employees (id INTEGER PRIMARY KEY, name TEXT, dept TEXT, salary INTEGER);
+            INSERT INTO employees VALUES (1,'Asha','QA',60000),(2,'Meera','QA',40000),(3,'Ravi','Dev',90000),(4,'Lina','Dev',70000);
+            SELECT name, dept, salary,
+                   SUM(salary) OVER (PARTITION BY dept) AS dept_total,
+                   ROUND(100.0 * salary / SUM(salary) OVER (PARTITION BY dept), 1) AS pct_of_dept
+            FROM employees ORDER BY dept, salary DESC;
+            ```
+            Output:
+            ```text
+            name  | dept | salary | dept_total | pct_of_dept
+            ------+------+--------+------------+------------
+            Ravi  | Dev  | 90000  | 160000     | 56.3
+            Lina  | Dev  | 70000  | 160000     | 43.8
+            Asha  | QA   | 60000  | 100000     | 60.0
+            Meera | QA   | 40000  | 100000     | 40.0
+            (4 rows)
+            ```
+            Same everywhere — GROUP BY could not keep the individual rows.
+        - q: 'Query: Count and average per partition alongside rows'
+          a: |
+            Several window aggregates in one query.
+            ```sql
+            CREATE TABLE employees (id INTEGER PRIMARY KEY, name TEXT, dept TEXT, salary INTEGER);
+            INSERT INTO employees VALUES (1,'Asha','QA',60000),(2,'Meera','QA',50000),(3,'Om','QA',70000),(4,'Ravi','Dev',90000);
+            SELECT name, dept, COUNT(*) OVER (PARTITION BY dept) AS dept_size,
+                   AVG(salary) OVER (PARTITION BY dept) AS dept_avg,
+                   salary - AVG(salary) OVER (PARTITION BY dept) AS vs_avg
+            FROM employees ORDER BY dept, name;
+            ```
+            Output:
+            ```text
+            name  | dept | dept_size | dept_avg | vs_avg
+            ------+------+-----------+----------+---------
+            Ravi  | Dev  | 1         | 90000.0  | 0.0
+            Asha  | QA   | 3         | 60000.0  | 0.0
+            Meera | QA   | 3         | 60000.0  | -10000.0
+            Om    | QA   | 3         | 60000.0  | 10000.0
+            (4 rows)
+            ```
+            Same everywhere.
+        - q: 'Query: Grand total with an empty OVER ()'
+          a: |
+            OVER () treats the whole result as one window.
+            ```sql
+            CREATE TABLE sales (region TEXT, amount INTEGER);
+            INSERT INTO sales VALUES ('N',100),('S',300),('E',100);
+            SELECT region, amount, SUM(amount) OVER () AS grand_total, ROUND(100.0 * amount / SUM(amount) OVER (), 1) AS pct FROM sales;
+            ```
+            Output:
+            ```text
+            region | amount | grand_total | pct
+            -------+--------+-------------+-----
+            N      | 100    | 500         | 20.0
+            S      | 300    | 500         | 60.0
+            E      | 100    | 500         | 20.0
+            (3 rows)
+            ```
+            Same everywhere.
+        - q: 'Query: MIN and MAX per partition to flag extremes'
+          a: |
+            Mark the cheapest and the most expensive product in each category.
+            ```sql
+            CREATE TABLE products (name TEXT, category TEXT, price INTEGER);
+            INSERT INTO products VALUES ('pen','stationery',10),('notebook','stationery',60),('stapler','stationery',150),('mouse','tech',500),('monitor','tech',9000);
+            SELECT name, category, price,
+              CASE WHEN price = MIN(price) OVER (PARTITION BY category) THEN 'cheapest'
+                   WHEN price = MAX(price) OVER (PARTITION BY category) THEN 'priciest' ELSE '' END AS flag
+            FROM products ORDER BY category, price;
+            ```
+            Output:
+            ```text
+            name     | category   | price | flag
+            ---------+------------+-------+---------
+            pen      | stationery | 10    | cheapest
+            notebook | stationery | 60    |
+            stapler  | stationery | 150   | priciest
+            mouse    | tech       | 500   | cheapest
+            monitor  | tech       | 9000  | priciest
+            (5 rows)
+            ```
+            Same everywhere.
+  intermediate:
+    interview_questions:
+      blocks:
+      - type: heading
+        text: Running totals and moving averages
+      - type: qa
+        items:
+        - q: '★ Query: Running total'
+          a: |
+            SUM with ORDER BY in OVER accumulates row by row.
+            ```sql
+            CREATE TABLE deposits (day TEXT, amount INTEGER);
+            INSERT INTO deposits VALUES ('2026-03-01',100),('2026-03-02',50),('2026-03-03',25),('2026-03-04',75);
+            SELECT day, amount, SUM(amount) OVER (ORDER BY day) AS running_total FROM deposits;
+            ```
+            Output:
+            ```text
+            day        | amount | running_total
+            -----------+--------+--------------
+            2026-03-01 | 100    | 100
+            2026-03-02 | 50     | 150
+            2026-03-03 | 25     | 175
+            2026-03-04 | 75     | 250
+            (4 rows)
+            ```
+            Same in MySQL 8 and PostgreSQL.
+        - q: '★ Query: Running total per account'
+          a: |
+            Add PARTITION BY to restart for each account.
+            ```sql
+            CREATE TABLE txns (account TEXT, seq INTEGER, amount INTEGER);
+            INSERT INTO txns VALUES ('A',1,100),('A',2,-20),('A',3,50),('B',1,500),('B',2,-100);
+            SELECT account, seq, amount, SUM(amount) OVER (PARTITION BY account ORDER BY seq) AS balance FROM txns ORDER BY account, seq;
+            ```
+            Output:
+            ```text
+            account | seq | amount | balance
+            --------+-----+--------+--------
+            A       | 1   | 100    | 100
+            A       | 2   | -20    | 80
+            A       | 3   | 50     | 130
+            B       | 1   | 500    | 500
+            B       | 2   | -100   | 400
+            (5 rows)
+            ```
+            Same everywhere.
+        - q: '★ Query: RANGE vs ROWS with duplicate sort values'
+          a: |
+            The default RANGE frame includes all peers (ties) of the current row; ROWS stops at the physical row.
+            ```sql
+            CREATE TABLE t (day INTEGER, amount INTEGER);
+            INSERT INTO t VALUES (1,10),(2,20),(2,30),(3,40);
+            SELECT day, amount,
+                   SUM(amount) OVER (ORDER BY day) AS default_range,
+                   SUM(amount) OVER (ORDER BY day ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) AS rows_frame
+            FROM t ORDER BY day, amount;
+            ```
+            Output:
+            ```text
+            day | amount | default_range | rows_frame
+            ----+--------+---------------+-----------
+            1   | 10     | 10            | 10
+            2   | 20     | 60            | 30
+            2   | 30     | 60            | 60
+            3   | 40     | 100           | 100
+            (4 rows)
+            ```
+            Both rows for day 2 show 60 with RANGE. Same behaviour in PostgreSQL and MySQL — a frequent senior-level question. The ROWS result for tied rows depends on their internal order.
+        - q: '★ Query: 3-day moving average'
+          a: |
+            A ROWS frame of 2 preceding rows plus the current one.
+            ```sql
+            CREATE TABLE daily (day TEXT, visits INTEGER);
+            INSERT INTO daily VALUES ('2026-03-01',100),('2026-03-02',120),('2026-03-03',90),('2026-03-04',150),('2026-03-05',130);
+            SELECT day, visits, ROUND(AVG(visits) OVER (ORDER BY day ROWS BETWEEN 2 PRECEDING AND CURRENT ROW), 1) AS moving_avg_3
+            FROM daily;
+            ```
+            Output:
+            ```text
+            day        | visits | moving_avg_3
+            -----------+--------+-------------
+            2026-03-01 | 100    | 100.0
+            2026-03-02 | 120    | 110.0
+            2026-03-03 | 90     | 103.3
+            2026-03-04 | 150    | 120.0
+            2026-03-05 | 130    | 123.3
+            (5 rows)
+            ```
+            The first two rows average fewer than 3 values. Same in MySQL 8 / PostgreSQL.
+        - q: 'Query: Centered moving window (1 before, 1 after)'
+          a: |
+            Frames can look forward with FOLLOWING.
+            ```sql
+            CREATE TABLE daily (day INTEGER, temp INTEGER);
+            INSERT INTO daily VALUES (1,20),(2,24),(3,22),(4,30),(5,26);
+            SELECT day, temp, ROUND(AVG(temp) OVER (ORDER BY day ROWS BETWEEN 1 PRECEDING AND 1 FOLLOWING), 2) AS smooth FROM daily;
+            ```
+            Output:
+            ```text
+            day | temp | smooth
+            ----+------+-------
+            1   | 20   | 22.0
+            2   | 24   | 22.0
+            3   | 22   | 25.33
+            4   | 30   | 26.0
+            5   | 26   | 28.0
+            (5 rows)
+            ```
+            Same everywhere.
+        - q: 'Query: Running count of distinct-day logins'
+          a: |
+            Running COUNT over an ordered window.
+            ```sql
+            CREATE TABLE logins (day TEXT, user TEXT);
+            INSERT INTO logins VALUES ('2026-03-01','ann'),('2026-03-01','bob'),('2026-03-02','ann'),('2026-03-03','cid');
+            SELECT day, user, COUNT(*) OVER (ORDER BY day ROWS UNBOUNDED PRECEDING) AS running_logins FROM logins ORDER BY day, user;
+            ```
+            Output:
+            ```text
+            day        | user | running_logins
+            -----------+------+---------------
+            2026-03-01 | ann  | 1
+            2026-03-01 | bob  | 2
+            2026-03-02 | ann  | 3
+            2026-03-03 | cid  | 4
+            (4 rows)
+            ```
+            COUNT(DISTINCT …) OVER is not allowed in PostgreSQL, MySQL or SQLite — use a first-seen flag and a running SUM instead.
+        - q: 'Query: Cumulative distinct users (first-seen flag)'
+          a: |
+            Mark each user's first appearance, then sum the flags.
+            ```sql
+            CREATE TABLE logins (day TEXT, user TEXT);
+            INSERT INTO logins VALUES ('2026-03-01','ann'),('2026-03-01','bob'),('2026-03-02','ann'),('2026-03-03','cid'),('2026-03-03','bob');
+            WITH firsts AS (SELECT user, MIN(day) AS first_day FROM logins GROUP BY user)
+            SELECT DISTINCT l.day, (SELECT COUNT(*) FROM firsts f WHERE f.first_day <= l.day) AS cumulative_users
+            FROM logins l ORDER BY l.day;
+            ```
+            Output:
+            ```text
+            day        | cumulative_users
+            -----------+-----------------
+            2026-03-01 | 2
+            2026-03-02 | 2
+            2026-03-03 | 3
+            (3 rows)
+            ```
+            Equivalent window form: `SUM(COUNT(*)) OVER (ORDER BY first_day)` over a GROUP BY first_day.
+        - q: 'Query: Running percentage of total (Pareto)'
+          a: |
+            Cumulative share helps find the top contributors.
+            ```sql
+            CREATE TABLE defects (module TEXT, cnt INTEGER);
+            INSERT INTO defects VALUES ('checkout',40),('login',25),('search',15),('profile',12),('help',8);
+            SELECT module, cnt, ROUND(100.0 * SUM(cnt) OVER (ORDER BY cnt DESC) / SUM(cnt) OVER (), 1) AS cumulative_pct FROM defects ORDER BY cnt DESC;
+            ```
+            Output:
+            ```text
+            module   | cnt | cumulative_pct
+            ---------+-----+---------------
+            checkout | 40  | 40.0
+            login    | 25  | 65.0
+            search   | 15  | 80.0
+            profile  | 12  | 92.0
+            help     | 8   | 100.0
+            (5 rows)
+            ```
+            checkout + login + search = 80% of defects (Pareto rule).
+      - type: heading
+        text: LAG and LEAD
+      - type: qa
+        items:
+        - q: '★ Query: LAG — previous row''s value and the difference'
+          a: |
+            LAG(col) reads the value from the previous row in the window order.
+            ```sql
+            CREATE TABLE monthly (month TEXT, revenue INTEGER);
+            INSERT INTO monthly VALUES ('2026-01',1000),('2026-02',1200),('2026-03',900),('2026-04',1500);
+            SELECT month, revenue, LAG(revenue) OVER (ORDER BY month) AS prev,
+                   revenue - LAG(revenue) OVER (ORDER BY month) AS change
+            FROM monthly;
+            ```
+            Output:
+            ```text
+            month   | revenue | prev | change
+            --------+---------+------+-------
+            2026-01 | 1000    | NULL | NULL
+            2026-02 | 1200    | 1000 | 200
+            2026-03 | 900     | 1200 | -300
+            2026-04 | 1500    | 900  | 600
+            (4 rows)
+            ```
+            Same in MySQL 8 and PostgreSQL. The first row has no previous value → NULL.
+        - q: '★ Query: Percentage growth with LAG'
+          a: |
+            Divide by the previous value; guard against division by NULL/zero.
+            ```sql
+            CREATE TABLE monthly (month TEXT, revenue INTEGER);
+            INSERT INTO monthly VALUES ('2026-01',1000),('2026-02',1200),('2026-03',900),('2026-04',1800);
+            SELECT month, revenue,
+                   ROUND(100.0 * (revenue - LAG(revenue) OVER (ORDER BY month)) / NULLIF(LAG(revenue) OVER (ORDER BY month), 0), 1) AS growth_pct
+            FROM monthly;
+            ```
+            Output:
+            ```text
+            month   | revenue | growth_pct
+            --------+---------+-----------
+            2026-01 | 1000    | NULL
+            2026-02 | 1200    | 20.0
+            2026-03 | 900     | -25.0
+            2026-04 | 1800    | 100.0
+            (4 rows)
+            ```
+            Same everywhere. A named window (`WINDOW w AS (ORDER BY month)`) avoids repeating the OVER clause.
+        - q: 'Query: LEAD — next row''s value'
+          a: |
+            LEAD looks forward; useful for "time until next event".
+            ```sql
+            CREATE TABLE status_log (ticket INTEGER, status TEXT, at_hour INTEGER);
+            INSERT INTO status_log VALUES (1,'OPEN',0),(1,'IN_PROGRESS',3),(1,'DONE',10),(2,'OPEN',2),(2,'DONE',5);
+            SELECT ticket, status, at_hour,
+                   LEAD(at_hour) OVER (PARTITION BY ticket ORDER BY at_hour) - at_hour AS hours_in_status
+            FROM status_log ORDER BY ticket, at_hour;
+            ```
+            Output:
+            ```text
+            ticket | status      | at_hour | hours_in_status
+            -------+-------------+---------+----------------
+            1      | OPEN        | 0       | 3
+            1      | IN_PROGRESS | 3       | 7
+            1      | DONE        | 10      | NULL
+            2      | OPEN        | 2       | 3
+            2      | DONE        | 5       | NULL
+            (5 rows)
+            ```
+            The final status has no next row, so its duration is NULL.
+        - q: 'Query: LAG with an offset and a default'
+          a: |
+            LAG(col, n, default) reads n rows back and replaces the missing value.
+            ```sql
+            CREATE TABLE weekly (wk INTEGER, sales INTEGER);
+            INSERT INTO weekly VALUES (1,10),(2,12),(3,15),(4,11),(5,20);
+            SELECT wk, sales, LAG(sales, 2, 0) OVER (ORDER BY wk) AS two_weeks_ago FROM weekly;
+            ```
+            Output:
+            ```text
+            wk | sales | two_weeks_ago
+            ---+-------+--------------
+            1  | 10    | 0
+            2  | 12    | 0
+            3  | 15    | 10
+            4  | 11    | 12
+            5  | 20    | 15
+            (5 rows)
+            ```
+            Same in MySQL 8 and PostgreSQL.
+        - q: 'Query: Named window clause'
+          a: |
+            Define the window once with WINDOW and reuse it.
+            ```sql
+            CREATE TABLE prices (day INTEGER, price INTEGER);
+            INSERT INTO prices VALUES (1,100),(2,104),(3,101),(4,108);
+            SELECT day, price, LAG(price) OVER w AS prev, LEAD(price) OVER w AS next, price - LAG(price) OVER w AS change
+            FROM prices WINDOW w AS (ORDER BY day);
+            ```
+            Output:
+            ```text
+            day | price | prev | next | change
+            ----+-------+------+------+-------
+            1   | 100   | NULL | 104  | NULL
+            2   | 104   | 100  | 101  | 4
+            3   | 101   | 104  | 108  | -3
+            4   | 108   | 101  | NULL | 7
+            (4 rows)
+            ```
+            WINDOW is supported by PostgreSQL, MySQL 8 and SQLite 3.28+.
+        - q: '★ Query: Detect a value change between consecutive rows'
+          a: |
+            Compare each row with LAG to find where the status flipped.
+            ```sql
+            CREATE TABLE builds (id INTEGER PRIMARY KEY, status TEXT);
+            INSERT INTO builds VALUES (1,'PASS'),(2,'PASS'),(3,'FAIL'),(4,'FAIL'),(5,'PASS'),(6,'FAIL');
+            SELECT id, status FROM (SELECT id, status, LAG(status) OVER (ORDER BY id) AS prev FROM builds)
+            WHERE prev IS NULL OR status <> prev ORDER BY id;
+            ```
+            Output:
+            ```text
+            id | status
+            ---+-------
+            1  | PASS
+            3  | FAIL
+            5  | PASS
+            6  | FAIL
+            (4 rows)
+            ```
+            Shows each build where the result changed — the start of a new streak.
+      - type: heading
+        text: Value functions
+      - type: qa
+        items:
+        - q: 'Query: FIRST_VALUE — compare each salary with the department''s top'
+          a: |
+            FIRST_VALUE returns the first row's value in the window order.
+            ```sql
+            CREATE TABLE employees (id INTEGER PRIMARY KEY, name TEXT, dept TEXT, salary INTEGER);
+            INSERT INTO employees VALUES (1,'Asha','QA',60000),(2,'Meera','QA',65000),(3,'Ravi','Dev',90000),(4,'Lina','Dev',80000);
+            SELECT dept, name, salary, FIRST_VALUE(name) OVER (PARTITION BY dept ORDER BY salary DESC) AS top_earner
+            FROM employees ORDER BY dept, salary DESC;
+            ```
+            Output:
+            ```text
+            dept | name  | salary | top_earner
+            -----+-------+--------+-----------
+            Dev  | Ravi  | 90000  | Ravi
+            Dev  | Lina  | 80000  | Ravi
+            QA   | Meera | 65000  | Meera
+            QA   | Asha  | 60000  | Meera
+            (4 rows)
+            ```
+            Same everywhere.
+        - q: '★ Query: LAST_VALUE needs a full frame'
+          a: |
+            With the default frame, LAST_VALUE returns the current row; widen the frame to the whole partition.
+            ```sql
+            CREATE TABLE employees (id INTEGER PRIMARY KEY, name TEXT, dept TEXT, salary INTEGER);
+            INSERT INTO employees VALUES (1,'Asha','QA',60000),(2,'Meera','QA',65000),(3,'Om','QA',50000);
+            SELECT name, salary,
+                   LAST_VALUE(name) OVER (ORDER BY salary DESC) AS default_frame,
+                   LAST_VALUE(name) OVER (ORDER BY salary DESC ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING) AS full_frame
+            FROM employees ORDER BY salary DESC;
+            ```
+            Output:
+            ```text
+            name  | salary | default_frame | full_frame
+            ------+--------+---------------+-----------
+            Meera | 65000  | Meera         | Om
+            Asha  | 60000  | Asha          | Om
+            Om    | 50000  | Om            | Om
+            (3 rows)
+            ```
+            Same trap in MySQL and PostgreSQL. Easier: `FIRST_VALUE(name) OVER (ORDER BY salary ASC)`.
+        - q: 'Query: NTH_VALUE — second highest in each department'
+          a: |
+            NTH_VALUE(col, n) returns the nth row's value in the frame.
+            ```sql
+            CREATE TABLE employees (id INTEGER PRIMARY KEY, name TEXT, dept TEXT, salary INTEGER);
+            INSERT INTO employees VALUES (1,'Asha','QA',60000),(2,'Meera','QA',65000),(3,'Om','QA',50000),(4,'Ravi','Dev',90000),(5,'Lina','Dev',80000);
+            SELECT DISTINCT dept, NTH_VALUE(salary, 2) OVER (PARTITION BY dept ORDER BY salary DESC ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING) AS second_highest
+            FROM employees ORDER BY dept;
+            ```
+            Output:
+            ```text
+            dept | second_highest
+            -----+---------------
+            Dev  | 80000
+            QA   | 60000
+            (2 rows)
+            ```
+            Supported by MySQL 8 and PostgreSQL. Ties are not skipped — use DENSE_RANK for "second distinct value".
+  advanced:
+    interview_questions:
+      blocks:
+      - type: heading
+        text: Advanced window patterns
+      - type: qa
+        items:
+        - q: '★ Query: Year-over-year comparison with LAG over a partition'
+          a: |
+            Compare each month with the same month last year.
+            ```sql
+            CREATE TABLE monthly (yr INTEGER, mon INTEGER, revenue INTEGER);
+            INSERT INTO monthly VALUES (2025,1,100),(2025,2,120),(2026,1,130),(2026,2,108);
+            SELECT yr, mon, revenue, LAG(revenue) OVER (PARTITION BY mon ORDER BY yr) AS last_year,
+                   revenue - LAG(revenue) OVER (PARTITION BY mon ORDER BY yr) AS yoy_change
+            FROM monthly ORDER BY yr, mon;
+            ```
+            Output:
+            ```text
+            yr   | mon | revenue | last_year | yoy_change
+            -----+-----+---------+-----------+-----------
+            2025 | 1   | 100     | NULL      | NULL
+            2025 | 2   | 120     | NULL      | NULL
+            2026 | 1   | 130     | 100       | 30
+            2026 | 2   | 108     | 120       | -12
+            (4 rows)
+            ```
+            Partitioning by month makes LAG jump exactly one year back.
+        - q: 'Query: Gap between consecutive orders per customer (days)'
+          a: |
+            LAG on dates plus date arithmetic.
+            ```sql
+            CREATE TABLE orders (customer TEXT, order_date TEXT);
+            INSERT INTO orders VALUES ('ann','2026-01-01'),('ann','2026-01-15'),('ann','2026-03-01'),('bob','2026-02-10'),('bob','2026-02-12');
+            SELECT customer, order_date,
+                   julianday(order_date) - julianday(LAG(order_date) OVER (PARTITION BY customer ORDER BY order_date)) AS days_since_prev
+            FROM orders ORDER BY customer, order_date;
+            ```
+            Output:
+            ```text
+            customer | order_date | days_since_prev
+            ---------+------------+----------------
+            ann      | 2026-01-01 | NULL
+            ann      | 2026-01-15 | 14.0
+            ann      | 2026-03-01 | 45.0
+            bob      | 2026-02-10 | NULL
+            bob      | 2026-02-12 | 2.0
+            (5 rows)
+            ```
+            MySQL: `DATEDIFF(order_date, LAG(order_date) OVER (…))`; PostgreSQL: subtract DATEs directly to get an integer.
+        - q: 'Query: Rows above the department average (window in a filter)'
+          a: |
+            Window results can only be filtered from an outer query.
+            ```sql
+            CREATE TABLE employees (id INTEGER PRIMARY KEY, name TEXT, dept TEXT, salary INTEGER);
+            INSERT INTO employees VALUES (1,'Asha','QA',60000),(2,'Meera','QA',50000),(3,'Om','QA',70000),(4,'Ravi','Dev',90000),(5,'Lina','Dev',70000);
+            SELECT name, dept, salary FROM (
+              SELECT name, dept, salary, AVG(salary) OVER (PARTITION BY dept) AS avg_d FROM employees
+            ) WHERE salary > avg_d ORDER BY dept, name;
+            ```
+            Output:
+            ```text
+            name | dept | salary
+            -----+------+-------
+            Ravi | Dev  | 90000
+            Om   | QA   | 70000
+            (2 rows)
+            ```
+            `WHERE salary > AVG(salary) OVER (…)` is an error in every database — window functions run after WHERE.
+        - q: 'Query: Deduplicate keeping the latest row (ROW_NUMBER)'
+          a: |
+            Number duplicates newest-first and keep rn = 1.
+            ```sql
+            CREATE TABLE user_events (user_id INTEGER, email TEXT, updated_at TEXT);
+            INSERT INTO user_events VALUES (1,'a@old.com','2026-01-01'),(1,'a@new.com','2026-02-01'),(2,'b@x.com','2026-01-10'),(3,'c@1.com','2026-01-05'),(3,'c@2.com','2026-01-04');
+            SELECT user_id, email, updated_at FROM (
+              SELECT *, ROW_NUMBER() OVER (PARTITION BY user_id ORDER BY updated_at DESC) AS rn FROM user_events
+            ) WHERE rn = 1 ORDER BY user_id;
+            ```
+            Output:
+            ```text
+            user_id | email     | updated_at
+            --------+-----------+-----------
+            1       | a@new.com | 2026-02-01
+            2       | b@x.com   | 2026-01-10
+            3       | c@1.com   | 2026-01-05
+            (3 rows)
+            ```
+            The most common window question in data-engineering and SDET interviews. PostgreSQL also has `DISTINCT ON (user_id) … ORDER BY user_id, updated_at DESC`.
+        - q: 'Query: Sessionize events (30-minute inactivity gap)'
+          a: |
+            Start a new session when the gap from the previous event exceeds 30 minutes, then running-sum the starts.
+            ```sql
+            CREATE TABLE clicks (user TEXT, ts TEXT);
+            INSERT INTO clicks VALUES ('ann','2026-03-01 10:00'),('ann','2026-03-01 10:10'),('ann','2026-03-01 11:00'),('ann','2026-03-01 11:20'),('bob','2026-03-01 09:00');
+            WITH flagged AS (
+              SELECT user, ts, CASE WHEN (julianday(ts) - julianday(LAG(ts) OVER (PARTITION BY user ORDER BY ts))) * 24 * 60 <= 30 THEN 0 ELSE 1 END AS new_session
+              FROM clicks
+            )
+            SELECT user, ts, SUM(new_session) OVER (PARTITION BY user ORDER BY ts) AS session_no FROM flagged ORDER BY user, ts;
+            ```
+            Output:
+            ```text
+            user | ts               | session_no
+            -----+------------------+-----------
+            ann  | 2026-03-01 10:00 | 1
+            ann  | 2026-03-01 10:10 | 1
+            ann  | 2026-03-01 11:00 | 2
+            ann  | 2026-03-01 11:20 | 2
+            bob  | 2026-03-01 09:00 | 1
+            (5 rows)
+            ```
+            MySQL: `TIMESTAMPDIFF(MINUTE, LAG(ts) OVER (…), ts)`; PostgreSQL: `ts - LAG(ts) OVER (…) > INTERVAL '30 minutes'`.
+        - q: 'Query: Running max (high-water mark)'
+          a: |
+            MAX over an ordered window gives the highest value so far.
+            ```sql
+            CREATE TABLE prices (day INTEGER, price INTEGER);
+            INSERT INTO prices VALUES (1,100),(2,95),(3,110),(4,105),(5,120),(6,90);
+            SELECT day, price, MAX(price) OVER (ORDER BY day) AS peak_so_far, price - MAX(price) OVER (ORDER BY day) AS drawdown FROM prices;
+            ```
+            Output:
+            ```text
+            day | price | peak_so_far | drawdown
+            ----+-------+-------------+---------
+            1   | 100   | 100         | 0
+            2   | 95    | 100         | -5
+            3   | 110   | 110         | 0
+            4   | 105   | 110         | -5
+            5   | 120   | 120         | 0
+            6   | 90    | 120         | -30
+            (6 rows)
+            ```
+            Same everywhere.
+        - q: 'Query: Percentile bands with NTILE per partition'
+          a: |
+            Split each department into halves by salary.
+            ```sql
+            CREATE TABLE employees (name TEXT, dept TEXT, salary INTEGER);
+            INSERT INTO employees VALUES ('a','QA',40),('b','QA',50),('c','QA',60),('d','QA',70),('e','Dev',80),('f','Dev',90),('g','Dev',100);
+            SELECT dept, name, salary, CASE NTILE(2) OVER (PARTITION BY dept ORDER BY salary) WHEN 1 THEN 'lower half' ELSE 'upper half' END AS band
+            FROM employees ORDER BY dept, salary;
+            ```
+            Output:
+            ```text
+            dept | name | salary | band
+            -----+------+--------+-----------
+            Dev  | e    | 80     | lower half
+            Dev  | f    | 90     | lower half
+            Dev  | g    | 100    | upper half
+            QA   | a    | 40     | lower half
+            QA   | b    | 50     | lower half
+            QA   | c    | 60     | upper half
+            QA   | d    | 70     | upper half
+            (7 rows)
+            ```
+            With 3 Dev rows, the extra row goes to bucket 1.
+        - q: 'Query: Window over a GROUP BY result (rank departments by payroll)'
+          a: |
+            Window functions run after GROUP BY, so they can rank aggregates.
+            ```sql
+            CREATE TABLE employees (dept TEXT, salary INTEGER);
+            INSERT INTO employees VALUES ('QA',60),('QA',50),('Dev',90),('Dev',80),('Ops',40),('HR',110);
+            SELECT dept, SUM(salary) AS payroll, RANK() OVER (ORDER BY SUM(salary) DESC) AS rnk FROM employees GROUP BY dept ORDER BY rnk;
+            ```
+            Output:
+            ```text
+            dept | payroll | rnk
+            -----+---------+----
+            Dev  | 170     | 1
+            QA   | 110     | 2
+            HR   | 110     | 2
+            Ops  | 40      | 4
+            (4 rows)
+            ```
+            Same in MySQL 8 and PostgreSQL.
+        - q: 'Query: Frame with RANGE and a numeric offset'
+          a: |
+            RANGE with a value offset includes rows whose sort key is within that distance.
+            ```sql
+            CREATE TABLE readings (t INTEGER, v INTEGER);
+            INSERT INTO readings VALUES (1,5),(2,7),(4,6),(7,9),(8,3);
+            SELECT t, v, SUM(v) OVER (ORDER BY t RANGE BETWEEN 2 PRECEDING AND CURRENT ROW) AS sum_last_2_units FROM readings;
+            ```
+            Output:
+            ```text
+            t | v | sum_last_2_units
+            --+---+-----------------
+            1 | 5 | 5
+            2 | 7 | 12
+            4 | 6 | 13
+            7 | 9 | 9
+            8 | 3 | 12
+            (5 rows)
+            ```
+            RANGE with offsets needs SQLite 3.28+, MySQL 8, PostgreSQL 11+. It follows values (time gaps), not row counts.
+        - q: 'Query: EXCLUDE CURRENT ROW in a frame'
+          a: |
+            Average of the other rows in the department, excluding yourself.
+            ```sql
+            CREATE TABLE employees (name TEXT, dept TEXT, salary INTEGER);
+            INSERT INTO employees VALUES ('a','QA',60),('b','QA',40),('c','QA',80);
+            SELECT name, salary, AVG(salary) OVER (PARTITION BY dept ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING EXCLUDE CURRENT ROW) AS avg_of_others
+            FROM employees ORDER BY name;
+            ```
+            Output:
+            ```text
+            name | salary | avg_of_others
+            -----+--------+--------------
+            a    | 60     | 60.0
+            b    | 40     | 70.0
+            c    | 80     | 50.0
+            (3 rows)
+            ```
+            EXCLUDE is supported in SQLite 3.28+ and PostgreSQL 11+; MySQL does not support it.
+        - q: 'Query: Rank with ties broken by a second column'
+          a: |
+            Add more ORDER BY keys inside OVER.
+            ```sql
+            CREATE TABLE leaderboard (player TEXT, points INTEGER, finished_at TEXT);
+            INSERT INTO leaderboard VALUES ('ann',90,'10:05'),('bob',90,'10:01'),('cid',85,'09:59'),('dee',95,'10:10');
+            SELECT player, points, finished_at, RANK() OVER (ORDER BY points DESC, finished_at) AS place FROM leaderboard ORDER BY place;
+            ```
+            Output:
+            ```text
+            player | points | finished_at | place
+            -------+--------+-------------+------
+            dee    | 95     | 10:10       | 1
+            bob    | 90     | 10:01       | 2
+            ann    | 90     | 10:05       | 3
+            cid    | 85     | 09:59       | 4
+            (4 rows)
+            ```
+            Same everywhere.
+        - q: 'Query: Count rows per group without collapsing (duplicates flag)'
+          a: |
+            COUNT(*) OVER (PARTITION BY key) shows how many rows share the key.
+            ```sql
+            CREATE TABLE users (id INTEGER, email TEXT);
+            INSERT INTO users VALUES (1,'a@x.com'),(2,'b@x.com'),(3,'a@x.com'),(4,'c@x.com'),(5,'a@x.com');
+            SELECT id, email, COUNT(*) OVER (PARTITION BY email) AS copies FROM users ORDER BY copies DESC, id;
+            ```
+            Output:
+            ```text
+            id | email   | copies
+            ---+---------+-------
+            1  | a@x.com | 3
+            3  | a@x.com | 3
+            5  | a@x.com | 3
+            2  | b@x.com | 1
+            4  | c@x.com | 1
+            (5 rows)
+            ```
+            Handy in data-validation queries to show every duplicate row with its count.

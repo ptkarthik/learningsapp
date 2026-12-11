@@ -1,0 +1,382 @@
+slug: playwright-mouse-and-drag-and-drop
+title: Mouse Actions and Drag and Drop in Playwright
+summary: dragTo for mouse-event and HTML5 drag, sortable lists with targetPosition, custom sliders with mouse down/move/up,
+  multi-level hover menus, the wheel, automatic and manual scrolling, and infinite scroll.
+baseDifficulty: intermediate
+estMinutes: 40
+technologies:
+- playwright
+- typescript
+techVersionNote: '@playwright/test 1.65.2 with bundled Chromium, Node.js 24, Windows 11; practice web (port 3450) and practice
+  widgets (port 3453) started by webServer. Examples run.'
+provenance:
+  authorKind: ai
+  model: claude-opus-5-5
+  promptVersion: deep-playwright-2
+prerequisites:
+- slug: playwright-role-locators
+  strength: recommended
+objectives:
+  beginner:
+  - Drag one element onto another with dragTo.
+  - Hover to open menus.
+  intermediate:
+  - Drive custom widgets with page.mouse.
+  - Test scrolling, the wheel and infinite lists.
+references:
+- url: https://playwright.dev/docs/input
+  title: Actions
+  publisher: Playwright
+  isOfficial: true
+- url: https://playwright.dev/docs/actionability
+  title: Auto-waiting and actionability
+  publisher: Playwright
+  isOfficial: true
+- url: https://playwright.dev/docs/api/class-mouse
+  title: Mouse API
+  publisher: Playwright
+  isOfficial: true
+- url: https://playwright.dev/docs/api/class-locator#locator-drag-to
+  title: locator.dragTo
+  publisher: Playwright
+  isOfficial: true
+levels:
+  beginner:
+    what_is:
+      blocks:
+      - type: paragraph
+        text: '`source.dragTo(target, options)` presses on one element, moves and releases on another. `page.mouse` gives
+          raw control — `move(x, y, { steps })`, `down()`, `up()`, `wheel(dx, dy)`, `click(x, y)` — at viewport coordinates.
+          `hover()` moves the pointer over an element.'
+    why_exists:
+      blocks:
+      - type: paragraph
+        text: Kanban boards, sortable lists, sliders, map pins, menus that only open on hover and feeds that load as you scroll
+          are common, and their bugs (wrong drop position, slider stuck at 0, menu closing too early) are invisible to click-only
+          tests.
+    analogy:
+      blocks:
+      - type: paragraph
+        text: dragTo is telling someone "move this card to Done". The mouse API is guiding their hand along a path, step by
+          step.
+    simple_explanation:
+      blocks:
+      - type: table
+        headers:
+        - Need
+        - Use
+        rows:
+        - - Drag A onto B
+          - '`a.dragTo(b)`'
+        - - Drop at a specific spot on B
+          - '`a.dragTo(b, { targetPosition: { x, y } })`'
+        - - Drag along a path / to a coordinate
+          - '`mouse.move`, `mouse.down`, `mouse.move(…, { steps })`, `mouse.up`'
+        - - Open hover menus
+          - '`locator.hover()`'
+        - - Scroll a box
+          - '`hover` it, then `mouse.wheel(dx, dy)`'
+        - - Bring into view
+          - Actions do it automatically; `scrollIntoViewIfNeeded()` on demand
+    practical_implementation:
+      blocks:
+      - type: paragraph
+        text: 'Setup for every example in this lesson: one npm project with `@playwright/test`, the practice web shop (`practice-web.mjs`,
+          from the Selenium introduction lesson) and the practice widgets site (`practice-widgets.mjs`, published with the
+          Selenium deep-dive lessons) next to this config. `webServer` starts both. Install with `npm install` and `npx playwright
+          install chromium`, run with `npx playwright test`.'
+      - type: code
+        language: json
+        caption: package.json
+        code: |
+          {
+            "name": "playwright-deep-practice",
+            "private": true,
+            "scripts": {
+              "test": "playwright test"
+            },
+            "devDependencies": {
+              "@playwright/test": "1.65.2",
+              "@types/node": "26.6.11"
+            }
+          }
+      - type: code
+        language: typescript
+        caption: playwright.config.ts
+        code: |
+          import { defineConfig, devices } from '@playwright/test';
+
+          export default defineConfig({
+            testDir: './tests',
+            fullyParallel: true,
+            reporter: 'list',
+            use: { baseURL: 'http://localhost:3450', trace: 'retain-on-failure' },
+            webServer: [
+              { command: 'node practice-web.mjs', url: 'http://localhost:3450', env: { PORT: '3450' }, reuseExistingServer: !process.env.CI },
+              { command: 'node practice-widgets.mjs', url: 'http://localhost:3453', env: { PORT: '3453' }, reuseExistingServer: !process.env.CI },
+            ],
+            projects: [{ name: 'chromium', use: { ...devices['Desktop Chrome'] } }],
+          });
+      - type: paragraph
+        text: 'One call covers both drag implementations on the page: the mouse-event one (listening to mousedown/move/up)
+          and native HTML5 `draggable` (Playwright supplies the dataTransfer).'
+      - type: code
+        language: typescript
+        caption: 'Worked example 1 — dragTo: mouse-event drag and HTML5 drag'
+        code: |
+          test('dragTo: mouse-event drag and HTML5 drag', async ({ page }) => {
+            await page.goto(`${W}/drag-drop`);
+            await page.locator('#draggable').dragTo(page.locator('#droppable'));
+            await expect(page.locator('#drop-result')).toHaveText('Dropped!');
+            await page.locator('#html5-source').dragTo(page.locator('#html5-target'));
+            await expect(page.locator('#html5-result')).toHaveText('Dropped: html5-source');
+          });
+      - type: paragraph
+        text: A sortable list decides before/after by where you release. `targetPosition` near the bottom of Charlie puts
+          Alpha after it; near the top of Bravo puts Delta before it.
+      - type: code
+        language: typescript
+        caption: 'Worked example 2 — sortable list: where you release decides the order'
+        code: |
+          test('sortable list: where you release decides the order', async ({ page }) => {
+            await page.goto(`${W}/drag-drop`);
+            const item = (name: string) => page.locator('#sortable li', { hasText: name });
+            const box = (await item('Charlie').boundingBox())!;
+            await item('Alpha').dragTo(item('Charlie'), { targetPosition: { x: 20, y: box.height - 4 } });
+            await expect(page.locator('#sort-order')).toHaveText('Bravo,Charlie,Alpha,Delta');
+            await item('Delta').dragTo(item('Bravo'), { targetPosition: { x: 20, y: 4 } });
+            await expect(page.locator('#sort-order')).toHaveText('Delta,Bravo,Charlie,Alpha');
+          });
+      - type: paragraph
+        text: 'A custom slider ignores a single jump; it updates on intermediate `mousemove` events, so the move uses `steps:
+          10`. Coordinates come from `boundingBox()`, never fixed numbers. 60% of a 200px track is value 60.'
+      - type: code
+        language: typescript
+        caption: Worked example 3 — custom slider with mouse down, move in steps, up
+        code: |
+          test('custom slider with mouse down, move in steps, up', async ({ page }) => {
+            await page.goto(`${W}/slider`);
+            const thumb = page.locator('#slider-thumb');
+            const track = (await page.locator('#slider-track').boundingBox())!;
+            await thumb.hover();
+            await page.mouse.down();
+            await page.mouse.move(track.x + track.width * 0.6, track.y + track.height / 2, { steps: 10 });
+            await page.mouse.up();
+            await expect(thumb).toHaveAttribute('aria-valuenow', '60');
+          });
+      - type: paragraph
+        text: 'A two-level hover menu: hover the first level, then the second, then click the link. Each hover keeps the previous
+          menu open because the pointer path stays inside it.'
+      - type: code
+        language: typescript
+        caption: Worked example 4 — hover menus, two levels deep
+        code: |
+          test('hover menus, two levels deep', async ({ page }) => {
+            await page.goto(`${W}/hover`);
+            await page.getByText('Products').hover();
+            await page.getByText('Accessories').hover();
+            await page.getByRole('link', { name: 'Keyboards' }).click();
+            await expect(page).toHaveURL(/chosen=keyboards/);
+          });
+      - type: paragraph
+        text: The wheel scrolls whatever is under the pointer, so hover the scrollable box first; the box reports both scroll
+          positions.
+      - type: code
+        language: typescript
+        caption: Worked example 5 — wheel scrolls the element under the pointer
+        code: |
+          test('wheel scrolls the element under the pointer', async ({ page }) => {
+            await page.goto(`${W}/pointer`);
+            await page.locator('#wheel-box').hover();
+            await page.mouse.wheel(150, 300);
+            await expect(page.locator('#wheel')).toHaveText('scrollTop=300 scrollLeft=150');
+          });
+      - type: paragraph
+        text: Actions scroll their target into view by themselves; `scrollIntoViewIfNeeded` is for assertions such as `toBeInViewport`.
+      - type: code
+        language: typescript
+        caption: 'Worked example 6 — scrolling: actions scroll for you; scrollIntoViewIfNeeded on demand'
+        code: |
+          test('scrolling: actions scroll for you; scrollIntoViewIfNeeded on demand', async ({ page }) => {
+            await page.goto(`${W}/scroll`);
+            const far = page.getByRole('button', { name: 'Far away button' });
+            await expect(far).not.toBeInViewport();
+            await far.click();
+            await expect(page.locator('#result')).toHaveText('clicked');
+            await page.locator('#footer').scrollIntoViewIfNeeded();
+            await expect(page.locator('#footer')).toBeInViewport();
+          });
+      - type: paragraph
+        text: 'Infinite scroll: wheel until the "No more items" marker is visible, then assert all 50 items. The short pause
+          only paces the loop; the loop condition is the real wait.'
+      - type: code
+        language: typescript
+        caption: 'Worked example 7 — infinite scroll: scroll until the end marker appears'
+        code: |
+          test('infinite scroll: scroll until the end marker appears', async ({ page }) => {
+            await page.goto(`${W}/infinite-scroll`);
+            const end = page.getByText('No more items');
+            while (!(await end.isVisible())) {
+              await page.mouse.wheel(0, 2000);
+              await page.waitForTimeout(100); // small pause to let the next batch start; the loop condition does the real waiting
+            }
+            await expect(page.locator('.feed-item')).toHaveCount(50);
+          });
+      - type: paragraph
+        text: 'The complete file, ready to run:'
+      - type: code
+        language: typescript
+        caption: tests/mouse-and-drag.spec.ts
+        code: |
+          import { test, expect } from '@playwright/test';
+
+          const W = 'http://localhost:3453';
+
+          test('dragTo: mouse-event drag and HTML5 drag', async ({ page }) => {
+            await page.goto(`${W}/drag-drop`);
+            await page.locator('#draggable').dragTo(page.locator('#droppable'));
+            await expect(page.locator('#drop-result')).toHaveText('Dropped!');
+            await page.locator('#html5-source').dragTo(page.locator('#html5-target'));
+            await expect(page.locator('#html5-result')).toHaveText('Dropped: html5-source');
+          });
+
+          test('sortable list: where you release decides the order', async ({ page }) => {
+            await page.goto(`${W}/drag-drop`);
+            const item = (name: string) => page.locator('#sortable li', { hasText: name });
+            const box = (await item('Charlie').boundingBox())!;
+            await item('Alpha').dragTo(item('Charlie'), { targetPosition: { x: 20, y: box.height - 4 } });
+            await expect(page.locator('#sort-order')).toHaveText('Bravo,Charlie,Alpha,Delta');
+            await item('Delta').dragTo(item('Bravo'), { targetPosition: { x: 20, y: 4 } });
+            await expect(page.locator('#sort-order')).toHaveText('Delta,Bravo,Charlie,Alpha');
+          });
+
+          test('custom slider with mouse down, move in steps, up', async ({ page }) => {
+            await page.goto(`${W}/slider`);
+            const thumb = page.locator('#slider-thumb');
+            const track = (await page.locator('#slider-track').boundingBox())!;
+            await thumb.hover();
+            await page.mouse.down();
+            await page.mouse.move(track.x + track.width * 0.6, track.y + track.height / 2, { steps: 10 });
+            await page.mouse.up();
+            await expect(thumb).toHaveAttribute('aria-valuenow', '60');
+          });
+
+          test('hover menus, two levels deep', async ({ page }) => {
+            await page.goto(`${W}/hover`);
+            await page.getByText('Products').hover();
+            await page.getByText('Accessories').hover();
+            await page.getByRole('link', { name: 'Keyboards' }).click();
+            await expect(page).toHaveURL(/chosen=keyboards/);
+          });
+
+          test('wheel scrolls the element under the pointer', async ({ page }) => {
+            await page.goto(`${W}/pointer`);
+            await page.locator('#wheel-box').hover();
+            await page.mouse.wheel(150, 300);
+            await expect(page.locator('#wheel')).toHaveText('scrollTop=300 scrollLeft=150');
+          });
+
+          test('scrolling: actions scroll for you; scrollIntoViewIfNeeded on demand', async ({ page }) => {
+            await page.goto(`${W}/scroll`);
+            const far = page.getByRole('button', { name: 'Far away button' });
+            await expect(far).not.toBeInViewport();
+            await far.click();
+            await expect(page.locator('#result')).toHaveText('clicked');
+            await page.locator('#footer').scrollIntoViewIfNeeded();
+            await expect(page.locator('#footer')).toBeInViewport();
+          });
+
+          test('infinite scroll: scroll until the end marker appears', async ({ page }) => {
+            await page.goto(`${W}/infinite-scroll`);
+            const end = page.getByText('No more items');
+            while (!(await end.isVisible())) {
+              await page.mouse.wheel(0, 2000);
+              await page.waitForTimeout(100); // small pause to let the next batch start; the loop condition does the real waiting
+            }
+            await expect(page.locator('.feed-item')).toHaveCount(50);
+          });
+      - type: table
+        caption: When a tester uses these
+        headers:
+        - Technique
+        - When a tester uses it
+        - Typical failure
+        rows:
+        - - dragTo
+          - Boards, file drop zones, reordering
+          - Page needs intermediate moves — use the mouse API with steps
+        - - targetPosition
+          - Sortable lists
+          - Dropping in the middle of the target gives an unpredictable order
+        - - mouse with steps
+          - Sliders, drawing, maps
+          - Fixed coordinates break on another viewport
+        - - hover
+          - Menus, tooltips, hover cards
+          - Pointer path leaves the menu, which closes it
+        - - wheel
+          - Scrollable panels, zoom on maps
+          - Wheel sent while the pointer is elsewhere
+    common_mistakes:
+      blocks:
+      - type: list
+        items:
+        - Moving the mouse in one jump for sliders.
+        - Hard-coding pixel positions copied from a screenshot.
+        - Using `waitForTimeout` as the only wait in infinite scroll — always loop on a visible condition.
+    exercises_beginner:
+      blocks:
+      - type: exercise
+        prompt: On `/hover`, open Products and click "Mice".
+        solution: '`hover` Products, `hover` Accessories, click `getByRole(''link'', { name: ''Mice'' })`, assert the URL
+          contains `chosen=mice`.'
+      - type: exercise
+        prompt: On `/drag-drop`, drop the box outside the target and assert the result.
+        solution: Use the mouse API to release away from `#droppable`; expect `#drop-result` to be `Missed the target`.
+    topic_assessment:
+      blocks:
+      - type: qa
+        items:
+        - q: Does dragTo work with HTML5 draggable elements?
+          a: Yes.
+        - q: Why use steps in mouse.move?
+          a: So the page receives intermediate mousemove events.
+        - q: What does mouse.wheel scroll?
+          a: The element under the pointer.
+  intermediate:
+    internals:
+      blocks:
+      - type: paragraph
+        text: dragTo is hover on the source, mouse down, move to the target point, mouse up — with actionability checks on
+          both elements. For HTML5 drag, Chromium starts a native drag session and Playwright drives it. `page.mouse` coordinates
+          are CSS pixels from the top-left of the viewport; `boundingBox()` returns the same coordinate system.
+    practical_implementation:
+      blocks:
+      - type: steps
+        items:
+        - title: Prefer dragTo
+          text: Start with one call; switch to the mouse API only if the page needs a path.
+        - title: Compute, do not hard-code
+          text: '`const box = await el.boundingBox()` every time.'
+        - title: Prefer keyboard for sliders
+          text: Arrow keys and Home/End are stable and also test accessibility.
+    scenarios:
+      blocks:
+      - type: qa
+        items:
+        - q: A Kanban drag passes locally but fails in headless CI.
+          a: 'Different viewport: the target is off-screen. Scroll it into view or set the viewport; check the page uses pointer
+            events, not only mouse events.'
+        - q: A tooltip test fails because the tooltip appears 200 ms after hover.
+          a: Assert with a web-first assertion after `hover()`; it waits.
+    common_mistakes:
+      blocks:
+      - type: list
+        items:
+        - Forgetting `mouse.up()` after a failed assertion in the middle of a drag — later actions behave oddly.
+    exercises_intermediate:
+      blocks:
+      - type: exercise
+        prompt: Set the custom slider to 25 using only the keyboard.
+        solution: Focus the thumb, press `Home`, then `ArrowRight` 25 times (`press('ArrowRight')` in a loop) and assert `aria-valuenow`
+          is `25`.

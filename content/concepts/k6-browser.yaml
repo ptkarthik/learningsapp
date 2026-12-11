@@ -1,0 +1,256 @@
+slug: k6-browser
+title: 'k6: Browser Testing — Real Page Metrics Alongside Protocol Load'
+summary: Use the k6 browser module to drive Chromium with a Playwright-like API, measure Web Vitals such as LCP, and combine
+  a few browser users with protocol-level load in one test — plus the cost and limits of browser VUs.
+baseDifficulty: intermediate
+estMinutes: 30
+technologies:
+- performance-testing
+- javascript
+- playwright
+techVersionNote: 'k6 2.4.0 (grafana/k6 image) in Docker 29.10.1 against the practice API; scripts run on 2026-12-07. Browser
+  image: grafana/k6:2.4.0-with-browser.'
+provenance:
+  authorKind: ai
+  model: claude-opus-5-5
+  promptVersion: deep-devops-1
+prerequisites:
+- slug: load-testing-with-k6
+  strength: recommended
+- slug: k6-scenarios
+  strength: recommended
+objectives:
+  beginner:
+  - Write a k6 browser script.
+  - Read Web Vitals metrics.
+  intermediate:
+  - Mix browser and protocol scenarios.
+  - Know the costs and limits.
+references:
+- url: https://grafana.com/docs/k6/latest/using-k6-browser/
+  title: Using k6 browser
+  publisher: Grafana k6 docs
+  isOfficial: true
+- url: https://grafana.com/docs/k6/latest/javascript-api/k6-browser/
+  title: k6/browser API
+  publisher: Grafana k6 docs
+  isOfficial: true
+- url: https://grafana.com/docs/k6/latest/using-k6-browser/metrics/
+  title: Browser metrics
+  publisher: Grafana k6 docs
+  isOfficial: true
+levels:
+  beginner:
+    what_is:
+      blocks:
+      - type: paragraph
+        text: The **k6 browser module** (`k6/browser`) runs a real Chromium inside k6. Scripts use an async, Playwright-like
+          API (`page.goto`, `locator().fill()`, `click()`) and k6 records browser metrics like **LCP**, **FCP**, **CLS** and
+          **INP** as `browser_web_vital_*`.
+    why_exists:
+      blocks:
+      - type: paragraph
+        text: Protocol-level tests measure the server; users feel the page — rendering, JavaScript, many requests. A few browser
+          VUs during a protocol load show how the frontend experience degrades under load.
+      - type: callout
+        tone: tip
+        text: Measuring login-page LCP while 200 protocol VUs hit the API; smoke-testing a key flow in a real browser as part
+          of a performance run.
+        title: When a tester uses this
+    analogy:
+      blocks:
+      - type: paragraph
+        text: Protocol VUs are thousands of letters sent to the post office; browser VUs are a few people actually visiting
+          the office and noting how long the queue felt.
+    simple_explanation:
+      blocks:
+      - type: table
+        headers:
+        - Item
+        - Detail
+        rows:
+        - - Import
+          - '`import { browser } from ''k6/browser''`'
+        - - Scenario option
+          - '`options: { browser: { type: ''chromium'' } }` — required'
+        - - Functions
+          - '`async` with `await` on page actions'
+        - - Metrics
+          - '`browser_web_vital_lcp`, `_fcp`, `_cls`, `_inp`, `_ttfb`, `browser_http_req_duration`'
+        - - Image
+          - '`grafana/k6:<version>-with-browser` (includes Chromium)'
+        - - Cost
+          - A browser VU needs far more CPU/RAM than a protocol VU
+    practical_implementation:
+      blocks:
+      - type: paragraph
+        text: The target is the small login web app from the Selenium/Playwright Docker lessons (`ddo-web`, a page with username,
+          password and a login button that shows a welcome flash).
+      - type: code
+        language: javascript
+        caption: browser-login.js
+        code: |
+          // browser-login.js — a real Chromium page in k6, plus protocol-level load in the same test
+          import { browser } from 'k6/browser';
+          import http from 'k6/http';
+          import { check, sleep } from 'k6';
+
+          const WEB = __ENV.WEB_URL || 'http://localhost:3486';
+
+          export const options = {
+            scenarios: {
+              ui: {
+                executor: 'shared-iterations', vus: 1, iterations: 2, exec: 'loginUi',
+                options: { browser: { type: 'chromium' } },          // required for browser scenarios
+              },
+              api: { executor: 'constant-vus', vus: 2, duration: '5s', exec: 'loadLoginPage' },
+            },
+            thresholds: {
+              browser_web_vital_lcp: ['p(75)<2500'],                 // Largest Contentful Paint
+              'checks{scenario:ui}': ['rate==1'],
+            },
+          };
+
+          export async function loginUi() {
+            const page = await browser.newPage();
+            try {
+              await page.goto(`${WEB}/login`);
+              await page.locator('#username').fill('alice');
+              await page.locator('#password').fill('alice-pass');
+              await Promise.all([page.waitForNavigation(), page.locator('[data-testid=login-button]').click()]);
+              const text = await page.locator('#flash').textContent();
+              check(text, { 'welcome shown': (t) => t.includes('Welcome, alice!') });
+            } finally {
+              await page.close();
+            }
+          }
+
+          export function loadLoginPage() {
+            check(http.get(`${WEB}/login`), { 'login page 200': (r) => r.status === 200 });
+            sleep(0.5);
+          }
+      - type: code
+        language: bash
+        caption: Run with the browser image
+        code: |
+          docker run --rm --network ddo-perf -v "$PWD:/scripts" -w /scripts \
+            -e WEB_URL=http://ddo-web:3486 grafana/k6:2.4.0-with-browser run browser-login.js
+      - type: table
+        headers:
+        - Metric
+        - Result
+        rows:
+        - - checks{scenario:ui}
+          - rate 1 — threshold ok (welcome shown, 2 iterations)
+        - - browser_web_vital_lcp
+          - p(75) = 97 ms — threshold `p(75)<2500` ok
+        - - http_reqs (protocol scenario)
+          - '20'
+        - - browser_http_req_failed
+          - 25% (2 of 8 browser requests)
+        caption: Observed results
+      - type: paragraph
+        text: The 25% browser request failure rate came from 2 of 8 requests the browser made; most likely `/favicon.ico`
+          returning 404 on the tiny test app. This was not investigated further — in a real test, filter such requests or
+          fix them so the metric is meaningful.
+      - type: callout
+        tone: warning
+        text: Always close pages in `finally`; leaked pages keep Chromium processes alive and eat memory. Await every page
+          action — a missing `await` makes the check run before the page has loaded.
+    common_mistakes:
+      blocks:
+      - type: list
+        items:
+        - Hundreds of browser VUs — each needs a browser; use mostly protocol VUs and a few browser VUs.
+        - Forgetting `options.browser.type` in the scenario (the test fails to start the browser).
+        - Using the plain k6 image without Chromium.
+        - Treating browser tests as functional UI automation — Playwright/Selenium are better for that; k6 browser is for
+          performance signals.
+        - Missing `await`, then flaky checks.
+    exercises_beginner:
+      blocks:
+      - type: exercise
+        prompt: Add a threshold that First Contentful Paint p(90) stays under 1.8 s.
+        solution: '`browser_web_vital_fcp: [''p(90)<1800'']`.'
+      - type: exercise
+        prompt: Run 1 browser VU continuously for 5 minutes next to the API load.
+        solution: 'Scenario `{ executor: ''constant-vus'', vus: 1, duration: ''5m'', exec: ''loginUi'', options: { browser:
+          { type: ''chromium'' } } }`.'
+    interview_questions:
+      blocks:
+      - type: qa
+        items:
+        - q: Why combine browser and protocol tests?
+          a: Protocol VUs generate cheap, high load on the backend; a few browser VUs measure what real users experience (rendering,
+            Web Vitals) at that load.
+        - q: What is LCP?
+          a: Largest Contentful Paint — time until the largest visible element is rendered; a Core Web Vital (good ≤ 2.5 s
+            at the 75th percentile).
+        - q: Why not run 1000 browser VUs?
+          a: 'Each needs a real browser: huge CPU and memory per VU; protocol VUs are much cheaper for generating load.'
+    topic_assessment:
+      blocks:
+      - type: qa
+        items:
+        - q: Which scenario option enables the browser?
+          a: '`options: { browser: { type: ''chromium'' } }`.'
+        - q: Are k6 browser page actions sync or async?
+          a: Async — use await.
+        - q: Which image includes Chromium?
+          a: The `-with-browser` k6 image.
+  intermediate:
+    internals:
+      blocks:
+      - type: paragraph
+        text: k6 starts Chromium through the Chrome DevTools Protocol per browser VU iteration context. Web Vitals are captured
+          from the page by injected measurement code and reported as k6 Trend metrics with URL tags. Browser network requests
+          are recorded separately (`browser_http_req_*`) from k6 protocol requests (`http_req_*`).
+      - type: paragraph
+        text: Headless mode is the default; `K6_BROWSER_HEADLESS=false` shows the browser when running locally (not in a container
+          without display).
+    practical_implementation:
+      blocks:
+      - type: heading
+        text: Hybrid test shape (not run)
+      - type: code
+        language: javascript
+        caption: Many protocol VUs, one browser VU
+        code: |
+          export const options = {
+            scenarios: {
+              load: { executor: 'ramping-arrival-rate', startRate: 10, timeUnit: '1s', preAllocatedVUs: 50, maxVUs: 200,
+                      stages: [{ duration: '5m', target: 100 }], exec: 'api' },
+              ux:   { executor: 'constant-vus', vus: 1, duration: '5m', exec: 'loginUi',
+                      options: { browser: { type: 'chromium' } } },
+            },
+            thresholds: { 'browser_web_vital_lcp': ['p(75)<2500'], 'http_req_duration{scenario:load}': ['p(95)<300'] },
+          };
+    scenarios:
+      blocks:
+      - type: steps
+        items:
+        - title: LCP fine at low load, 6 s at peak
+          text: Backend slowness shows in the page; compare `browser_web_vital_ttfb` to see if the HTML itself was slow.
+        - title: Browser scenario fails to launch in CI
+          text: Wrong image or missing shared memory; use the with-browser image and give the container enough memory.
+        - title: browser_http_req_failed non-zero but checks pass
+          text: Secondary resources failing (favicon, analytics); filter or fix them.
+    common_mistakes:
+      blocks:
+      - type: list
+        items:
+        - Measuring browser timings on an overloaded load generator — the browser itself slows down.
+        - Using brittle CSS selectors; prefer ids or data-testid like in UI automation.
+    exercises_intermediate:
+      blocks:
+      - type: exercise
+        prompt: Measure the time from clicking login until the welcome message is visible as a custom metric.
+        solution: Create a `Trend('login_ui_ms', true)`; record `Date.now()` before the click, `await page.locator('#flash').waitFor()`,
+          then add the difference.
+    interview_questions:
+      blocks:
+      - type: qa
+        items:
+        - q: k6 browser vs Playwright for testers?
+          a: Playwright is for functional UI automation with rich assertions and tooling; k6 browser focuses on performance
+            metrics and combining UI measurements with load. Many teams use both.

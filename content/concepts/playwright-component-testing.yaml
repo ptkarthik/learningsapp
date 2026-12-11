@@ -1,0 +1,259 @@
+slug: playwright-component-testing
+title: Component Testing with Playwright (React)
+summary: 'Mount a React component in a real browser with @playwright/experimental-ct-react: the extra files it needs, mounting
+  with props and callbacks, updating props, locators and assertions on the component, and the version gap to know about.'
+baseDifficulty: intermediate
+estMinutes: 35
+technologies:
+- playwright
+- typescript
+techVersionNote: '@playwright/experimental-ct-react 1.62.1 (latest CT release), React 19.3.1, Node.js 24, Windows 11; run
+  with the 1.65 Chromium headless shell. Examples run.'
+provenance:
+  authorKind: ai
+  model: claude-opus-5-5
+  promptVersion: deep-playwright-2
+prerequisites:
+- slug: playwright-introduction
+  strength: recommended
+objectives:
+  beginner:
+  - Set up component testing for React.
+  - Mount a component and assert on it.
+  intermediate:
+  - Test callbacks and prop changes.
+  - Decide what belongs in component tests vs end-to-end tests.
+references:
+- url: https://playwright.dev/docs/test-components
+  title: Components (experimental)
+  publisher: Playwright
+  isOfficial: true
+levels:
+  beginner:
+    what_is:
+      blocks:
+      - type: paragraph
+        text: '**Component testing** mounts one UI component in a real browser page without the rest of the app. Playwright
+          builds the component with Vite, serves it, and gives the test a `mount` fixture that returns a locator for the mounted
+          component.'
+    why_exists:
+      blocks:
+      - type: paragraph
+        text: Edge cases of a widget — limits, disabled states, error messages — are slow to reach through full user journeys.
+          Mounting the component directly tests them in a real browser in milliseconds, with the same locators and assertions
+          as end-to-end tests.
+    analogy:
+      blocks:
+      - type: paragraph
+        text: Testing a car door on a test rig instead of building the whole car first.
+    simple_explanation:
+      blocks:
+      - type: table
+        headers:
+        - File
+        - Purpose
+        rows:
+        - - '`playwright-ct.config.ts`'
+          - Config from the CT package; `ctPort` for the Vite server
+        - - '`playwright/index.html`'
+          - The page components are mounted into
+        - - '`playwright/index.tsx`'
+          - Global styles and providers for every component
+        - - '`*.spec.tsx`'
+          - Tests that call `mount(<Component />)`
+      - type: callout
+        tone: warning
+        text: 'Version gap: when this was written, the newest component-testing release was 1.62.1 while @playwright/test
+          was at 1.65.2. Pin both packages in a CT project to the same version. Playwright still labels component testing
+          experimental.'
+    practical_implementation:
+      blocks:
+      - type: paragraph
+        text: A separate npm project. Install with `npm install` and `npx playwright install chromium`, run with `npm run
+          test-ct`.
+      - type: code
+        language: json
+        caption: component-tests/package.json
+        code: |
+          {
+            "name": "component-tests",
+            "private": true,
+            "scripts": {
+              "test-ct": "playwright test -c playwright-ct.config.ts"
+            },
+            "dependencies": {
+              "react": "19.3.1",
+              "react-dom": "19.3.1"
+            },
+            "devDependencies": {
+              "@playwright/experimental-ct-react": "1.62.1",
+              "@playwright/test": "1.62.1",
+              "@types/react": "19.3.3",
+              "@types/react-dom": "19.3.0"
+            }
+          }
+      - type: code
+        language: typescript
+        caption: component-tests/playwright-ct.config.ts
+        code: |
+          import { defineConfig, devices } from '@playwright/experimental-ct-react';
+
+          export default defineConfig({
+            testDir: './src',
+            reporter: 'list',
+            use: { ctPort: 3452 }, // port of the Vite server that serves mounted components
+            projects: [
+              {
+                name: 'chromium',
+                use: {
+                  ...devices['Desktop Chrome'],
+                  // only needed when the browser build for this version is not installed (see the lesson text)
+                  launchOptions: { executablePath: process.env.PW_CHROMIUM_PATH },
+                },
+              },
+            ],
+          });
+      - type: paragraph
+        text: '`launchOptions.executablePath` is only there because the browser build for 1.62 was not installed on the test
+          machine; the run pointed `PW_CHROMIUM_PATH` at the installed 1.65 headless shell. With `npx playwright install chromium`
+          run in this project, leave it out.'
+      - type: code
+        language: json
+        caption: component-tests/tsconfig.json
+        code: |
+          { "compilerOptions": { "jsx": "react-jsx", "module": "esnext", "moduleResolution": "bundler", "target": "es2022", "strict": true, "skipLibCheck": true } }
+      - type: code
+        language: html
+        caption: component-tests/playwright/index.html
+        code: |
+          <!DOCTYPE html>
+          <html lang="en">
+            <body>
+              <div id="root"></div>
+              <script type="module" src="./index.tsx"></script>
+            </body>
+          </html>
+      - type: code
+        language: typescript
+        caption: component-tests/playwright/index.tsx
+        code: |
+          // global styles or providers for every mounted component go here
+      - type: paragraph
+        text: 'The component under test: a quantity picker with a maximum.'
+      - type: code
+        language: typescript
+        caption: component-tests/src/QuantityPicker.tsx
+        code: |
+          import { useState } from 'react';
+
+          type Props = { max: number; onChange?: (quantity: number) => void };
+
+          export function QuantityPicker({ max, onChange }: Props) {
+            const [quantity, setQuantity] = useState(1);
+            const update = (next: number) => { setQuantity(next); onChange?.(next); };
+            return (
+              <div>
+                <button aria-label="Decrease" disabled={quantity <= 1} onClick={() => update(quantity - 1)}>-</button>
+                <output aria-label="Quantity">{quantity}</output>
+                <button aria-label="Increase" disabled={quantity >= max} onClick={() => update(quantity + 1)}>+</button>
+                {quantity >= max && <p role="status">Maximum {max} per order</p>}
+              </div>
+            );
+          }
+      - type: paragraph
+        text: 'The tests: the first checks the limit, the disabled button, the message and the values passed to the callback;
+          the second changes props after mounting with `update`. Both passed.'
+      - type: code
+        language: typescript
+        caption: component-tests/src/QuantityPicker.spec.tsx
+        code: |
+          import { test, expect } from '@playwright/experimental-ct-react';
+          import { QuantityPicker } from './QuantityPicker';
+
+          test('stops at the maximum and tells the user why', async ({ mount }) => {
+            const changes: number[] = [];
+            const component = await mount(<QuantityPicker max={3} onChange={(q) => changes.push(q)} />);
+            await component.getByRole('button', { name: 'Increase' }).click();
+            await component.getByRole('button', { name: 'Increase' }).click();
+            await expect(component.getByLabel('Quantity')).toHaveText('3');
+            await expect(component.getByRole('button', { name: 'Increase' })).toBeDisabled();
+            await expect(component.getByText('Maximum 3 per order')).toBeVisible(); // <output> is also role=status
+            expect(changes).toEqual([2, 3]);
+          });
+
+          test('props can change after mounting', async ({ mount }) => {
+            const component = await mount(<QuantityPicker max={1} />);
+            await expect(component.getByRole('button', { name: 'Increase' })).toBeDisabled();
+            await component.update(<QuantityPicker max={5} />);
+            await expect(component.getByRole('button', { name: 'Increase' })).toBeEnabled();
+          });
+      - type: callout
+        tone: tip
+        text: 'A detail from the run: `getByRole(''status'')` matched two elements, because `<output>` also has the status
+          role. The test uses `getByText` for the message.'
+      - type: table
+        caption: When a tester uses which
+        headers:
+        - Test level
+        - When a tester uses it
+        - Typical failure
+        rows:
+        - - Component test
+          - States and limits of one widget
+          - Testing implementation details (state variables, class names)
+        - - End-to-end test
+          - Journeys across pages and services
+          - Testing every widget edge case through the full app
+    common_mistakes:
+      blocks:
+      - type: list
+        items:
+        - Passing complex objects or class instances as props — props are serialised; keep them plain.
+        - Importing app-wide providers in each test instead of `playwright/index.tsx`.
+        - Mismatched versions between the CT package and @playwright/test.
+    exercises_beginner:
+      blocks:
+      - type: exercise
+        prompt: Add a test that Decrease is disabled at 1.
+        solution: '`const c = await mount(<QuantityPicker max={3} />); await expect(c.getByRole(''button'', { name: ''Decrease''
+          })).toBeDisabled();`'
+    topic_assessment:
+      blocks:
+      - type: qa
+        items:
+        - q: What does mount return?
+          a: A locator for the mounted component.
+        - q: How do you change props after mounting?
+          a: '`component.update(<Component newProps />)`.'
+  intermediate:
+    internals:
+      blocks:
+      - type: paragraph
+        text: Before tests run, Playwright collects every component imported by spec files, builds a Vite bundle that registers
+          them, and serves it on `ctPort`. `mount` sends the component name and serialised props to the page, which renders
+          it; callbacks are proxied back to the test process, which is why `onChange` can push into a Node array.
+    practical_implementation:
+      blocks:
+      - type: steps
+        items:
+        - title: Pick components with rules
+          text: Validation, limits, formatting.
+        - title: Keep E2E for journeys
+          text: Fewer, longer tests across the real app.
+    scenarios:
+      blocks:
+      - type: qa
+        items:
+        - q: A date picker has 20 edge cases and E2E tests take 40 seconds each.
+          a: Move the edge cases into component tests with a fixed clock; keep one E2E test of the picker in a booking.
+    common_mistakes:
+      blocks:
+      - type: list
+        items:
+        - Mocking so much that the component test proves nothing about the real component.
+    exercises_intermediate:
+      blocks:
+      - type: exercise
+        prompt: Test that the callback is not called when Increase is disabled.
+        solution: 'Mount with `max={1}` and a collecting callback; `click({ force: true })` on Increase is still blocked by
+          `disabled`; expect the array to stay empty. (Or simply assert disabled and no change.)'

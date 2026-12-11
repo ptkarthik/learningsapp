@@ -1,0 +1,167 @@
+slug: wiremock-faults-and-delays
+title: 'WireMock: Faults, Delays and Resilience Testing'
+summary: How to simulate slow and broken dependencies with WireMock — fixed and random delays, chunked dribble, connection resets, empty and malformed responses — and what correct client behaviour looks like for each.
+baseDifficulty: intermediate
+estMinutes: 30
+technologies:
+- api-testing
+- java
+techVersionNote: WireMock 3.13.2 (wiremock-standalone), JUnit 6.1.3, Jackson 2.23.0, Java 17+. Not yet run (audit pending).
+provenance:
+  authorKind: ai
+  model: claude-opus-5-5
+  promptVersion: deep-api-2
+prerequisites:
+- slug: wiremock-stubbing-and-request-matching
+  strength: required
+- slug: api-testing-fundamentals
+  strength: required
+objectives:
+  beginner:
+  - Simulate timeouts with delays.
+  - Simulate network faults.
+  - Decide and assert the correct client behaviour for each failure.
+references:
+- url: https://wiremock.org/docs/simulating-faults/
+  title: WireMock — Simulating faults
+  publisher: WireMock
+  isOfficial: true
+- url: https://wiremock.org/docs/junit-jupiter/
+  title: WireMock — JUnit Jupiter extension
+  publisher: WireMock
+  isOfficial: true
+levels:
+  beginner:
+    what_is:
+      blocks:
+      - type: paragraph
+        text: 'Real dependencies are slow, drop connections and send garbage. WireMock can do all of this on purpose: `withFixedDelay(3000)`, `withUniformRandomDelay(100, 800)`, `withChunkedDribbleDelay(...)`, and `withFault(...)` with `CONNECTION_RESET_BY_PEER`, `EMPTY_RESPONSE`, `MALFORMED_RESPONSE_CHUNK` or `RANDOM_DATA_THEN_CLOSE`. Resilience testing means checking that your code handles each case correctly — timeouts, retries, clear errors — instead of hanging or double-charging.'
+    why_exists:
+      blocks:
+      - type: heading
+        text: When a tester uses this
+      - type: list
+        items:
+        - Timeout configuration of HTTP clients.
+        - Retry and circuit-breaker logic.
+        - Error messages users see when partners fail.
+        - Checking nothing is duplicated when a response is lost.
+    simple_explanation:
+      blocks:
+      - type: table
+        caption: Failure → expected behaviour of PaymentClient
+        headers:
+        - Simulation
+        - Expected
+        rows:
+        - - Delay longer than the timeout
+          - PaymentException 'timed out'; no retry (charge may have happened)
+        - - '503'
+          - Retry up to 3 times
+        - - Connection reset
+          - Retry (request never processed is likely)
+        - - Empty response
+          - Retry or clear error; never a crash
+        - - Malformed JSON with 201
+          - Clear error; log for investigation
+    practical_implementation:
+      blocks:
+      - type: paragraph
+        text: 'The examples use the `payments-client` project from WireMock: Stubbing and Request Matching (its `pom.xml` and `PaymentClient`). Each test class starts its own WireMock server on a free port.'
+      - type: code
+        language: java
+        caption: src/test/java/com/example/payments/FaultsTest.java
+        code: |
+          package com.example.payments;
+
+          import static com.github.tomakehurst.wiremock.client.WireMock.*;
+          import static org.junit.jupiter.api.Assertions.*;
+
+          import com.github.tomakehurst.wiremock.junit5.WireMockExtension;
+          import org.junit.jupiter.api.extension.RegisterExtension;
+          import com.github.tomakehurst.wiremock.http.Fault;
+          import java.time.Duration;
+          import org.junit.jupiter.api.Test;
+          import org.junit.jupiter.params.ParameterizedTest;
+          import org.junit.jupiter.params.provider.EnumSource;
+
+          class FaultsTest {
+
+              @RegisterExtension
+              static WireMockExtension wm = WireMockExtension.newInstance()
+                  .options(com.github.tomakehurst.wiremock.core.WireMockConfiguration.wireMockConfig().dynamicPort())
+                  .build();
+
+              PaymentClient client(Duration timeout) { return new PaymentClient(wm.baseUrl(), "test-key", timeout); }
+
+              @Test // Example 1: slower than the timeout → clear error, one attempt only
+              void timeout() {
+                  wm.stubFor(post("/v1/charges").willReturn(created().withFixedDelay(2000)));
+                  var e = assertThrows(PaymentClient.PaymentException.class, () -> client(Duration.ofMillis(300)).charge("o-1", 1, "EUR"));
+                  assertEquals("Payment provider timed out", e.getMessage());
+                  wm.verify(exactly(1), postRequestedFor(urlEqualTo("/v1/charges")));
+              }
+
+              @Test // Example 2: slow but within the timeout → success
+              void slowButOk() {
+                  wm.stubFor(post("/v1/charges").willReturn(created().withUniformRandomDelay(100, 300)
+                      .withBody("{\"id\":\"ch\",\"status\":\"succeeded\"}")));
+                  assertEquals("succeeded", client(Duration.ofSeconds(2)).charge("o-2", 1, "EUR").status());
+              }
+
+              @ParameterizedTest // Example 3: network faults are retried, then reported
+              @EnumSource(value = Fault.class, names = {"CONNECTION_RESET_BY_PEER", "EMPTY_RESPONSE", "RANDOM_DATA_THEN_CLOSE"})
+              void networkFaults(Fault fault) {
+                  wm.stubFor(post("/v1/charges").willReturn(aResponse().withFault(fault)));
+                  var e = assertThrows(PaymentClient.PaymentException.class, () -> client(Duration.ofSeconds(2)).charge("o-3", 1, "EUR"));
+                  assertTrue(e.getMessage().contains("unavailable after 3 attempts"), e.getMessage());
+                  wm.verify(exactly(3), postRequestedFor(urlEqualTo("/v1/charges")));
+              }
+
+              @Test // Example 4: malformed JSON in a success response
+              void malformedJson() {
+                  wm.stubFor(post("/v1/charges").willReturn(created().withBody("{not json")));
+                  assertThrows(RuntimeException.class, () -> client(Duration.ofSeconds(2)).charge("o-4", 1, "EUR"));
+              }
+
+              @Test // Example 5: a body that trickles in slowly
+              void dribble() {
+                  wm.stubFor(post("/v1/charges").willReturn(created()
+                      .withBody("{\"id\":\"ch\",\"status\":\"succeeded\"}").withChunkedDribbleDelay(5, 1500)));
+                  assertThrows(PaymentClient.PaymentException.class, () -> client(Duration.ofMillis(500)).charge("o-5", 1, "EUR"));
+              }
+          }
+    common_mistakes:
+      blocks:
+      - type: list
+        items:
+        - '**Only testing the happy path against mocks.** The main value of WireMock is the failures.'
+        - '**Retrying after a timeout on non-idempotent calls** — the provider may have processed it; use idempotency keys.'
+        - '**Huge delays in unit tests.** Use small timeouts in tests (hundreds of ms) to keep suites fast.'
+        - '**Asserting only that ''an exception'' was thrown.** Assert the message or type the user/caller sees.'
+    exercises_beginner:
+      blocks:
+      - type: exercise
+        prompt: Malformed JSON (Example 4) currently surfaces as a raw Jackson exception. What behaviour would you propose, and what test would enforce it?
+        solution: |
+          Wrap parse failures in `PaymentException("Invalid response from provider", e)` so callers get one error type, and log the body for investigation. Test: `var e = assertThrows(PaymentClient.PaymentException.class, ...); assertEquals("Invalid response from provider", e.getMessage());` — it fails today, documenting the improvement.
+    interview_questions:
+      blocks:
+      - type: qa
+        items:
+        - q: Why should a client not retry after a timeout on a payment?
+          a: The provider may have processed the request and only the response was lost; retrying without an idempotency key could charge twice.
+        - q: Which WireMock faults simulate network problems?
+          a: CONNECTION_RESET_BY_PEER, EMPTY_RESPONSE, MALFORMED_RESPONSE_CHUNK, RANDOM_DATA_THEN_CLOSE.
+        - q: How do you test a timeout quickly?
+          a: Set a short client timeout in the test and a slightly longer fixed delay on the stub.
+    topic_assessment:
+      blocks:
+      - type: qa
+        items:
+        - q: Method for a fixed delay?
+          a: '`withFixedDelay(ms)`.'
+        - q: Method for a network fault?
+          a: '`withFault(Fault.X)`.'
+        - q: What should a payment client do after a 503?
+          a: Retry a limited number of times, ideally with back-off and the same idempotency key.

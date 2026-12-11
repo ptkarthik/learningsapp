@@ -1,0 +1,224 @@
+slug: http-4xx-client-error-status-codes
+title: 'HTTP 4xx Client Errors: 400, 401, 403, 404, 405, 409, 412, 413, 415, 422 and 429'
+summary: Every client-error code an API tester meets, what causes each one, what the error response should contain, and a test that triggers each code on the API lab.
+baseDifficulty: intermediate
+estMinutes: 40
+technologies:
+- http
+- api-testing
+- java
+techVersionNote: HTTP/1.1 semantics per RFC 9110. Examples use curl and REST Assured 7.0.0 against the API lab (Node 18+). Not yet run (audit pending).
+provenance:
+  authorKind: ai
+  model: claude-opus-5-5
+  promptVersion: deep-api-2
+prerequisites:
+- slug: api-practice-labs-setup
+  strength: required
+- slug: http-basics
+  strength: required
+objectives:
+  beginner:
+  - Name the cause of each common 4xx code.
+  - Trigger and assert each code with a test.
+  - Check error bodies are useful and safe.
+references:
+- url: https://www.rfc-editor.org/rfc/rfc9110
+  title: RFC 9110 — HTTP Semantics
+  publisher: IETF
+  isOfficial: true
+- url: https://www.rfc-editor.org/rfc/rfc9457
+  title: RFC 9457 — Problem Details for HTTP APIs
+  publisher: IETF
+  isOfficial: true
+- url: https://www.rfc-editor.org/rfc/rfc6585
+  title: RFC 6585 — Additional HTTP Status Codes
+  publisher: IETF
+  isOfficial: true
+- url: https://developer.mozilla.org/en-US/docs/Web/HTTP/Status
+  title: MDN — HTTP response status codes
+  publisher: Mozilla
+  isOfficial: false
+levels:
+  beginner:
+    what_is:
+      blocks:
+      - type: paragraph
+        text: 'A **4xx** status says "the problem is in your request". Choosing the right one matters: 401 tells a client to log in, 403 not to bother, 404 that the thing is not there, 409 to reload and retry, 429 to wait. Good APIs also send a machine-readable error body — the Problem Details format (RFC 9457) has `type`, `title`, `status`, `detail` and extra fields such as a list of field errors.'
+    why_exists:
+      blocks:
+      - type: heading
+        text: When a tester uses this
+      - type: list
+        items:
+        - 'Every negative test: the exact 4xx is part of the contract.'
+        - 'Security tests: 401 versus 403 versus 404 for other users'' data.'
+        - 'Error-message reviews: helpful for clients, no stack traces or internal details.'
+        - Rate-limit and concurrency tests (429, 409, 412).
+    simple_explanation:
+      blocks:
+      - type: table
+        caption: 4xx codes
+        headers:
+        - Code
+        - Cause
+        - Lab trigger
+        rows:
+        - - 400 Bad Request
+          - Malformed or invalid input
+          - POST /products with an empty name
+        - - 401 Unauthorized
+          - Not authenticated
+          - GET /me without a session
+        - - 403 Forbidden
+          - Authenticated but not allowed
+          - 'practice API: alice deletes a book'
+        - - 404 Not Found
+          - No such resource
+          - GET /products/999
+        - - 405 Method Not Allowed
+          - Method not supported here
+          - DELETE /products
+        - - 406 Not Acceptable
+          - Cannot produce the Accept format
+          - 'Accept: text/csv'
+        - - 409 Conflict
+          - Clashes with current state
+          - (duplicate unique value in many APIs)
+        - - 412 Precondition Failed
+          - If-Match is stale
+          - PATCH with an old ETag
+        - - 413 Content Too Large
+          - Body over the limit
+          - 20 KB body
+        - - 415 Unsupported Media Type
+          - Wrong Content-Type
+          - POST text/plain
+        - - 422 Unprocessable Content
+          - Understood but semantically wrong
+          - Idempotency key reused with another body
+        - - 429 Too Many Requests
+          - Rate limit
+          - 4th call to /limited in 10 s
+      - type: callout
+        tone: note
+        text: 401 is named 'Unauthorized' but means *unauthenticated*. It must include a `WWW-Authenticate` header saying how to authenticate.
+    practical_implementation:
+      blocks:
+      - type: paragraph
+        text: 'Start the API lab first (`node api-lab.mjs`, port 3461) — see *API Practice Labs: Setup*.'
+      - type: code
+        language: java
+        caption: src/test/java/com/example/api/ClientErrorCodesTest.java
+        code: |+
+          package com.example.api;
+
+          import static io.restassured.RestAssured.given;
+          import static io.restassured.RestAssured.when;
+          import static org.hamcrest.Matchers.*;
+
+          import io.restassured.http.ContentType;
+          import java.util.Map;
+          import org.junit.jupiter.api.Test;
+
+          class ClientErrorCodesTest extends LabTest {
+
+              static final Map<String, Object> VALID = Map.of("name", "Mug", "category", "home", "price", 4.5, "stock", 1);
+
+              @Test void badRequest400() {
+                  given().contentType(ContentType.JSON).body(Map.of("name", "", "category", "home", "price", 1, "stock", 1))
+                      .when().post("/products")
+                      .then().statusCode(400).contentType("application/problem+json")
+                      .body("title", equalTo("Validation failed")).body("errors[0].field", equalTo("name"));
+              }
+
+              @Test void unauthorized401() {
+                  when().get("/me").then().statusCode(401).body("title", equalTo("Not logged in"));
+              }
+
+              @Test void notFound404() {
+                  when().get("/products/999").then().statusCode(404);
+              }
+
+              @Test void methodNotAllowed405() {
+                  when().delete("/products").then().statusCode(405).header("Allow", notNullValue());
+              }
+
+              @Test void notAcceptable406() {
+                  given().accept("text/csv").when().get("/products/1").then().statusCode(406);
+              }
+
+              @Test void preconditionFailed412() {
+                  given().contentType("application/merge-patch+json").header("If-Match", "\"v0\"").body(Map.of("stock", 1))
+                      .when().patch("/products/1").then().statusCode(412);
+              }
+
+              @Test void contentTooLarge413() {
+                  given().contentType(ContentType.JSON).body("{\"name\":\"" + "x".repeat(20_000) + "\"}")
+                      .when().post("/products").then().statusCode(413);
+              }
+
+              @Test void unsupportedMediaType415() {
+                  given().contentType(ContentType.TEXT).body("name=Mug").when().post("/products").then().statusCode(415);
+              }
+
+              @Test void unprocessable422() {
+                  given().contentType(ContentType.JSON).header("Idempotency-Key", "k1").body(VALID).post("/products");
+                  given().contentType(ContentType.JSON).header("Idempotency-Key", "k1")
+                      .body(Map.of("name", "Other", "category", "home", "price", 4.5, "stock", 1))
+                      .when().post("/products").then().statusCode(422);
+              }
+
+              @Test void tooManyRequests429() {
+                  String client = "c-" + System.nanoTime();
+                  for (int i = 0; i < 3; i++) given().header("X-Client-Id", client).get("/limited");
+                  given().header("X-Client-Id", client).when().get("/limited")
+                      .then().statusCode(429).header("Retry-After", notNullValue());
+              }
+          }
+
+    common_mistakes:
+      blocks:
+      - type: list
+        items:
+        - '**Any 4xx is a pass.** A 404 where a 400 was expected usually means the request never reached validation.'
+        - '**Mixing up 401 and 403.**'
+        - '**Error bodies with stack traces, SQL or internal hostnames.** Report them as security findings.'
+        - '**404 versus 403 for other users'' resources.** Many APIs return 404 so attackers cannot tell what exists; test the documented choice consistently.'
+    exercises_beginner:
+      blocks:
+      - type: exercise
+        prompt: 'Which code fits: (a) JSON with a missing closing brace; (b) a valid token without the `admin` role; (c) a username that is already taken; (d) `Accept: application/pdf` on a JSON-only API?'
+        solution: |
+          (a) 400. (b) 403. (c) 409 Conflict (some APIs use 422). (d) 406.
+      - type: exercise
+        prompt: 'Write a test that every error response from the lab has `Content-Type: application/problem+json` and a numeric `status` equal to the HTTP status.'
+        solution: |
+          ```java
+          @ParameterizedTest
+          @ValueSource(strings = {"/products/999", "/products/abc", "/me", "/nothing-here"})
+          void problemDetailsEverywhere(String path) {
+              Response r = when().get(path);
+              r.then().contentType("application/problem+json").body("status", equalTo(r.statusCode()));
+          }
+          ```
+    interview_questions:
+      blocks:
+      - type: qa
+        items:
+        - q: What is the difference between 400 and 422?
+          a: 400 is a malformed or invalid request in general; 422 is a well-formed request whose content cannot be processed (semantic errors). Many APIs use only 400; the API must be consistent.
+        - q: What should a good error response contain?
+          a: The right status, a machine-readable body (e.g. Problem Details) with a clear title, detail and field errors, no internal details, and the same Content-Type rules as success responses.
+        - q: When should an API answer 409?
+          a: 'When the request conflicts with the current state: duplicates of unique values, edits of a resource in a state that forbids it, version conflicts.'
+    topic_assessment:
+      blocks:
+      - type: qa
+        items:
+        - q: Code for a rate limit?
+          a: '429.'
+        - q: Which header must accompany 401?
+          a: '`WWW-Authenticate`.'
+        - q: Which code for a stale If-Match?
+          a: '412.'

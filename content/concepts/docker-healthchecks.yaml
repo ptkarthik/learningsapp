@@ -1,0 +1,207 @@
+slug: docker-healthchecks
+title: 'Docker: Health Checks and Waiting for Readiness'
+summary: 'Define health checks in a Dockerfile and in compose, read health status, make dependants wait with depends_on: service_healthy
+  and --wait, and write good checks for APIs, Postgres and Selenium Grid.'
+baseDifficulty: intermediate
+estMinutes: 25
+technologies:
+- docker
+techVersionNote: Docker Engine 29.10.1, Compose v5.8.1 on Windows (Git Bash); node:24-alpine, python:3.13-slim, postgres:18.
+  All commands run on 2026-12-07.
+provenance:
+  authorKind: ai
+  model: claude-opus-5-5
+  promptVersion: deep-devops-1
+prerequisites:
+- slug: docker-for-testers
+  strength: recommended
+objectives:
+  beginner:
+  - Add a health check to an image and a compose service.
+  - Wait for healthy services before tests.
+  intermediate:
+  - Tune interval, timeout, retries and start period.
+  - Write meaningful readiness checks.
+references:
+- url: https://docs.docker.com/reference/dockerfile/#healthcheck
+  title: Dockerfile HEALTHCHECK
+  publisher: Docker Docs
+  isOfficial: true
+- url: https://docs.docker.com/reference/compose-file/services/#healthcheck
+  title: Compose healthcheck
+  publisher: Docker Docs
+  isOfficial: true
+- url: https://docs.docker.com/compose/how-tos/startup-order/
+  title: Control startup order
+  publisher: Docker Docs
+  isOfficial: true
+levels:
+  beginner:
+    what_is:
+      blocks:
+      - type: paragraph
+        text: A health check is a command Docker runs inside the container at intervals. Exit 0 = healthy, 1 = unhealthy.
+          Status moves from `starting` to `healthy` or `unhealthy` and shows in `docker ps`.
+    why_exists:
+      blocks:
+      - type: paragraph
+        text: '"Container started" is not "service ready". Postgres needs seconds to initialise; a Java API may need 30. Tests
+          that start too early fail randomly.'
+      - type: callout
+        tone: tip
+        text: Every dependency a suite needs gets a health check, and the suite waits for `healthy` instead of sleeping.
+        title: When a tester uses this
+    analogy:
+      blocks:
+      - type: paragraph
+        text: Not just checking the restaurant's lights are on, but asking the kitchen whether it is taking orders yet.
+    simple_explanation:
+      blocks:
+      - type: table
+        headers:
+        - Setting
+        - Meaning
+        rows:
+        - - '`interval`'
+          - Time between checks
+        - - '`timeout`'
+          - Max time one check may take
+        - - '`retries`'
+          - Consecutive failures before unhealthy
+        - - '`start_period`'
+          - Grace time; failures don't count yet
+        - - '`start_interval`'
+          - Faster checks during the start period
+    practical_implementation:
+      blocks:
+      - type: heading
+        text: Worked example 1 — in the Dockerfile
+      - type: code
+        language: dockerfile
+        caption: From api/Dockerfile
+        code: |
+          HEALTHCHECK --interval=3s --timeout=2s --retries=10 \
+            CMD wget -q -O /dev/null http://localhost:3480/health || exit 1
+      - type: code
+        language: bash
+        caption: Read the status
+        code: |
+          docker inspect --format '{{.State.Health.Status}}' ref-api
+      - type: code
+        language: text
+        caption: Output
+        code: |
+          healthy
+      - type: heading
+        text: Worked example 2 — in compose, with dependants waiting
+      - type: code
+        language: yaml
+        caption: compose.yaml (excerpt)
+        code: |2
+            db:
+              image: postgres:18
+              healthcheck:
+                test: ["CMD-SHELL", "pg_isready -U qa -d qa"]
+                interval: 2s
+                timeout: 2s
+                retries: 20
+            api:
+              depends_on:
+                db:
+                  condition: service_healthy
+            tests:
+              depends_on:
+                api:
+                  condition: service_healthy
+      - type: code
+        language: text
+        caption: From the up --wait output
+        code: |2
+           Container dcref-db-1 Healthy
+           Container dcref-api-1 Starting
+           Container dcref-api-1 Healthy
+      - type: heading
+        text: Worked example 3 — wait for a Selenium Grid
+      - type: code
+        language: bash
+        caption: wait-for-grid.sh
+        code: |
+          # Wait until the Grid reports ready (both nodes registered)
+          for i in $(seq 1 30); do
+            curl -s http://localhost:3484/status | grep -q '"ready": *true' && break
+            sleep 2
+          done
+          curl -s http://localhost:3484/status | python -c "import sys,json; s=json.load(sys.stdin)['value']; print('ready', s['ready'], [n['slots'][0]['stereotype']['browserName'] for n in s['nodes']])"
+      - type: code
+        language: text
+        caption: Output
+        code: |
+          ready True ['chrome', 'firefox']
+    common_mistakes:
+      blocks:
+      - type: list
+        items:
+        - Using `curl` in a check when the image does not contain curl (alpine images have `wget`; slim images often have
+          neither — use the app's own runtime, e.g. `python -c`).
+        - Checking only that a port is open; check an endpoint that proves the app and its dependencies work.
+        - Very short intervals with expensive checks, loading the service under test.
+    exercises_beginner:
+      blocks:
+      - type: exercise
+        prompt: Write a compose health check for Redis.
+        solution: '`test: ["CMD", "redis-cli", "ping"]`, interval 2s, retries 15.'
+      - type: exercise
+        prompt: Start the stack and return only when everything is healthy.
+        solution: '`docker compose up -d --wait`.'
+    interview_questions:
+      blocks:
+      - type: qa
+        items:
+        - q: How do you avoid tests starting before dependencies are ready?
+          a: 'Health checks on dependencies plus `depends_on: condition: service_healthy` or `--wait`; never fixed sleeps.'
+    topic_assessment:
+      blocks:
+      - type: qa
+        items:
+        - q: What are the three health states?
+          a: starting, healthy, unhealthy.
+        - q: Does Docker restart an unhealthy container?
+          a: Not by itself; orchestrators or restart tools may act on it.
+  intermediate:
+    internals:
+      blocks:
+      - type: paragraph
+        text: The check runs with `docker exec` semantics inside the container; the last 5 results with output are kept in
+          `.State.Health.Log` — the first place to look when a service stays `starting`. `CMD` form runs the program directly;
+          `CMD-SHELL` runs through `/bin/sh -c`. `HEALTHCHECK NONE` disables a check inherited from the base image.
+    practical_implementation:
+      blocks:
+      - type: code
+        language: bash
+        caption: Why is it unhealthy?
+        code: |
+          docker inspect --format '{{range .State.Health.Log}}{{.ExitCode}} {{.Output}}{{end}}' dcref-api-1
+    scenarios:
+      blocks:
+      - type: qa
+        items:
+        - q: A Java API takes 60 s to start and compose marks it unhealthy at 30 s.
+          a: 'Add `start_period: 90s` (and `start_interval: 2s`) so early failures do not count.'
+    common_mistakes:
+      blocks:
+      - type: list
+        items:
+        - Health checks that hit a slow endpoint and time out under load tests, marking the service unhealthy mid-run.
+    exercises_intermediate:
+      blocks:
+      - type: exercise
+        prompt: Write a check for a slim Python image without curl or wget.
+        solution: '`test: ["CMD", "python", "-c", "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen(''http://localhost:8000/health'').status==200
+          else 1)"]`.'
+    interview_questions:
+      blocks:
+      - type: qa
+        items:
+        - q: Liveness vs readiness?
+          a: 'Liveness: the process is alive; readiness: it can serve requests. Docker has one health check, so make it a
+            readiness check for test environments.'

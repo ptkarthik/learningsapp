@@ -1,0 +1,339 @@
+slug: playwright-storage-state
+title: Storage State, Cookies and Logging In Once in Playwright
+summary: Save a logged-in session with storageState, reuse it in new contexts and through test.use, see what the file contains,
+  add and clear cookies, and log in through HTTP instead of the UI.
+baseDifficulty: intermediate
+estMinutes: 35
+technologies:
+- playwright
+- typescript
+techVersionNote: '@playwright/test 1.65.2 with bundled Chromium, Node.js 24, Windows 11; practice web (port 3450) and practice
+  widgets (port 3453) started by webServer. Examples run.'
+provenance:
+  authorKind: ai
+  model: claude-opus-5-5
+  promptVersion: deep-playwright-2
+prerequisites:
+- slug: playwright-authentication-and-storage-state
+  strength: recommended
+objectives:
+  beginner:
+  - Save and reuse a logged-in state.
+  - Read and clear cookies.
+  intermediate:
+  - Build storage state through the API.
+  - Pre-seed localStorage with storageState.
+references:
+- url: https://playwright.dev/docs/auth
+  title: Authentication
+  publisher: Playwright
+  isOfficial: true
+- url: https://playwright.dev/docs/api/class-browsercontext#browser-context-storage-state
+  title: browserContext.storageState
+  publisher: Playwright
+  isOfficial: true
+- url: https://playwright.dev/docs/api/class-browsercontext#browser-context-add-cookies
+  title: browserContext.addCookies
+  publisher: Playwright
+  isOfficial: true
+levels:
+  beginner:
+    what_is:
+      blocks:
+      - type: paragraph
+        text: '**Storage state** is a JSON snapshot of a context''s cookies, localStorage (and optionally IndexedDB) per origin.
+          Save it with `context.storageState({ path })`; start a new context from it with `browser.newContext({ storageState
+          })` or `test.use({ storageState })`.'
+    why_exists:
+      blocks:
+      - type: paragraph
+        text: Logging in through the UI before every test is slow and makes every test fail when login breaks. Logging in
+          once and reusing the state keeps tests fast and focused on what they test.
+    analogy:
+      blocks:
+      - type: paragraph
+        text: 'A visitor badge: you sign in at reception once, then show the badge at every door.'
+    simple_explanation:
+      blocks:
+      - type: table
+        headers:
+        - Task
+        - API
+        rows:
+        - - Save
+          - '`await context.storageState({ path: file })`'
+        - - Reuse in a new context
+          - '`browser.newContext({ storageState: file })`'
+        - - Reuse for tests
+          - '`test.use({ storageState: file })` or in a project''s `use`'
+        - - Cookies
+          - '`context.cookies()`, `addCookies()`, `clearCookies()`'
+        - - API login
+          - '`playwright.request.newContext()` → `post` → `storageState()`'
+    practical_implementation:
+      blocks:
+      - type: paragraph
+        text: 'Setup for every example in this lesson: one npm project with `@playwright/test`, the practice web shop (`practice-web.mjs`,
+          from the Selenium introduction lesson) and the practice widgets site (`practice-widgets.mjs`, published with the
+          Selenium deep-dive lessons) next to this config. `webServer` starts both. Install with `npm install` and `npx playwright
+          install chromium`, run with `npx playwright test`.'
+      - type: code
+        language: json
+        caption: package.json
+        code: |
+          {
+            "name": "playwright-deep-practice",
+            "private": true,
+            "scripts": {
+              "test": "playwright test"
+            },
+            "devDependencies": {
+              "@playwright/test": "1.65.2",
+              "@types/node": "26.6.11"
+            }
+          }
+      - type: code
+        language: typescript
+        caption: playwright.config.ts
+        code: |
+          import { defineConfig, devices } from '@playwright/test';
+
+          export default defineConfig({
+            testDir: './tests',
+            fullyParallel: true,
+            reporter: 'list',
+            use: { baseURL: 'http://localhost:3450', trace: 'retain-on-failure' },
+            webServer: [
+              { command: 'node practice-web.mjs', url: 'http://localhost:3450', env: { PORT: '3450' }, reuseExistingServer: !process.env.CI },
+              { command: 'node practice-widgets.mjs', url: 'http://localhost:3453', env: { PORT: '3453' }, reuseExistingServer: !process.env.CI },
+            ],
+            projects: [{ name: 'chromium', use: { ...devices['Desktop Chrome'] } }],
+          });
+      - type: paragraph
+        text: The helper at the top logs in through the UI. The first test saves the state after logging in and opens `/secure`
+          in a brand-new context without seeing the login form.
+      - type: code
+        language: typescript
+        caption: Worked example 1 — save the state after logging in, reuse it in a new context
+        code: |
+          test('save the state after logging in, reuse it in a new context', async ({ page, browser }, testInfo) => {
+            await logIn(page, 'alice');
+            const file = testInfo.outputPath('alice.json');
+            await page.context().storageState({ path: file });
+
+            const reused = await browser.newContext({ storageState: file });
+            const again = await reused.newPage();
+            await again.goto('/secure');
+            await expect(again.getByRole('status')).toHaveText('Welcome, alice!'); // no login form this time
+            await reused.close();
+          });
+      - type: paragraph
+        text: 'Inside a state file: the `session` cookie and the cart in localStorage for the shop''s origin.'
+      - type: code
+        language: typescript
+        caption: Worked example 2 — what is inside a storage state file
+        code: |
+          test('what is inside a storage state file', async ({ page }, testInfo) => {
+            await logIn(page, 'bob');
+            await page.goto('/shop');
+            await page.getByRole('button', { name: 'Add to cart' }).first().click();
+            const file = testInfo.outputPath('bob.json');
+            await page.context().storageState({ path: file });
+            const state = JSON.parse(fs.readFileSync(file, 'utf8'));
+            expect(state.cookies.map((c: { name: string }) => c.name)).toContain('session');
+            expect(state.origins[0].localStorage).toEqual([{ name: 'practice-cart', value: '[1]' }]);
+          });
+      - type: paragraph
+        text: storageState can also be an object — here it pre-fills the cart for every test in the group.
+      - type: code
+        language: typescript
+        caption: Worked example 3 — use a saved state for every test in a group
+        code: |
+          test.describe('use a saved state for every test in a group', () => {
+            test.use({ storageState: { cookies: [], origins: [{ origin: 'http://localhost:3450', localStorage: [{ name: 'practice-cart', value: '[1,2,3]' }] }] } });
+            test('cart is pre-filled from storageState', async ({ page }) => {
+              await page.goto('/cart');
+              await expect(page.locator('.cart-item')).toHaveCount(3);
+            });
+          });
+      - type: paragraph
+        text: 'Cookies directly: read them (the session cookie is HttpOnly), clear them (logged out), add them back (logged
+          in).'
+      - type: code
+        language: typescript
+        caption: 'Worked example 4 — cookies directly: add, read, clear'
+        code: |
+          test('cookies directly: add, read, clear', async ({ page, context }) => {
+            await logIn(page, 'alice');
+            const cookies = await context.cookies();
+            expect(cookies.find((c) => c.name === 'session')?.httpOnly).toBe(true);
+            await context.clearCookies();
+            await page.goto('/secure');
+            await expect(page).toHaveURL(/\/login$/);
+            await context.addCookies(cookies);
+            await page.goto('/secure');
+            await expect(page.getByRole('status')).toHaveText('Welcome, alice!');
+          });
+      - type: paragraph
+        text: 'Logging in through HTTP: an API request context posts the login form, and its storage state holds the session
+          cookie — no browser needed.'
+      - type: code
+        language: typescript
+        caption: Worked example 5 — log in through HTTP instead of the UI
+        code: |
+          test('log in through HTTP instead of the UI', async ({ playwright }, testInfo) => {
+            const api = await playwright.request.newContext({ baseURL: 'http://localhost:3450' });
+            await api.post('/login', { form: { username: 'alice', password: 'alice-pass' }, maxRedirects: 0 });
+            const file = testInfo.outputPath('api-alice.json');
+            await api.storageState({ path: file });
+            await api.dispose();
+            expect(JSON.parse(fs.readFileSync(file, 'utf8')).cookies[0].name).toBe('session');
+          });
+      - type: paragraph
+        text: 'The complete file, ready to run:'
+      - type: code
+        language: typescript
+        caption: tests/storage-state.spec.ts
+        code: |
+          import { test, expect } from '@playwright/test';
+          import fs from 'node:fs';
+
+          async function logIn(page: import('@playwright/test').Page, user: string) {
+            await page.goto('/login');
+            await page.getByLabel('Username').fill(user);
+            await page.getByLabel('Password').fill(`${user}-pass`);
+            await page.getByRole('button', { name: 'Log in' }).click();
+            await expect(page.getByRole('status')).toHaveText(`Welcome, ${user}!`);
+          }
+
+          test('save the state after logging in, reuse it in a new context', async ({ page, browser }, testInfo) => {
+            await logIn(page, 'alice');
+            const file = testInfo.outputPath('alice.json');
+            await page.context().storageState({ path: file });
+
+            const reused = await browser.newContext({ storageState: file });
+            const again = await reused.newPage();
+            await again.goto('/secure');
+            await expect(again.getByRole('status')).toHaveText('Welcome, alice!'); // no login form this time
+            await reused.close();
+          });
+
+          test('what is inside a storage state file', async ({ page }, testInfo) => {
+            await logIn(page, 'bob');
+            await page.goto('/shop');
+            await page.getByRole('button', { name: 'Add to cart' }).first().click();
+            const file = testInfo.outputPath('bob.json');
+            await page.context().storageState({ path: file });
+            const state = JSON.parse(fs.readFileSync(file, 'utf8'));
+            expect(state.cookies.map((c: { name: string }) => c.name)).toContain('session');
+            expect(state.origins[0].localStorage).toEqual([{ name: 'practice-cart', value: '[1]' }]);
+          });
+
+          test.describe('use a saved state for every test in a group', () => {
+            test.use({ storageState: { cookies: [], origins: [{ origin: 'http://localhost:3450', localStorage: [{ name: 'practice-cart', value: '[1,2,3]' }] }] } });
+            test('cart is pre-filled from storageState', async ({ page }) => {
+              await page.goto('/cart');
+              await expect(page.locator('.cart-item')).toHaveCount(3);
+            });
+          });
+
+          test('cookies directly: add, read, clear', async ({ page, context }) => {
+            await logIn(page, 'alice');
+            const cookies = await context.cookies();
+            expect(cookies.find((c) => c.name === 'session')?.httpOnly).toBe(true);
+            await context.clearCookies();
+            await page.goto('/secure');
+            await expect(page).toHaveURL(/\/login$/);
+            await context.addCookies(cookies);
+            await page.goto('/secure');
+            await expect(page.getByRole('status')).toHaveText('Welcome, alice!');
+          });
+
+          test('log in through HTTP instead of the UI', async ({ playwright }, testInfo) => {
+            const api = await playwright.request.newContext({ baseURL: 'http://localhost:3450' });
+            await api.post('/login', { form: { username: 'alice', password: 'alice-pass' }, maxRedirects: 0 });
+            const file = testInfo.outputPath('api-alice.json');
+            await api.storageState({ path: file });
+            await api.dispose();
+            expect(JSON.parse(fs.readFileSync(file, 'utf8')).cookies[0].name).toBe('session');
+          });
+      - type: table
+        caption: When a tester uses these
+        headers:
+        - Technique
+        - When a tester uses it
+        - Typical failure
+        rows:
+        - - save + reuse
+          - Every suite with login
+          - Session expires during long runs
+        - - state object
+          - Pre-seeding carts, flags, consent
+          - Wrong origin string — nothing is applied
+        - - cookies API
+          - Logout, session-expiry tests
+          - Clearing all cookies including consent cookies
+        - - API login
+          - Fast setup, many roles
+          - API login and UI login differ (MFA, captchas)
+    common_mistakes:
+      blocks:
+      - type: list
+        items:
+        - Committing state files — they contain live session cookies; keep `.auth/` in `.gitignore`.
+        - Sharing one logged-in account between parallel tests that change its data.
+        - Expecting sessionStorage to be saved — it is not part of storage state.
+    exercises_beginner:
+      blocks:
+      - type: exercise
+        prompt: Save bob's state and use it in a describe block.
+        solution: 'Save in a setup step to `.auth/bob.json`; `test.use({ storageState: ''.auth/bob.json'' })` in the block.'
+      - type: exercise
+        prompt: Prove that clearing cookies logs the user out.
+        solution: '`context.clearCookies()`, `goto(''/secure'')`, `toHaveURL(/login/)`.'
+    topic_assessment:
+      blocks:
+      - type: qa
+        items:
+        - q: What does storage state contain?
+          a: Cookies and localStorage per origin (IndexedDB optionally).
+        - q: Is sessionStorage included?
+          a: No.
+        - q: Why keep state files out of git?
+          a: They hold live session cookies.
+  intermediate:
+    internals:
+      blocks:
+      - type: paragraph
+        text: 'A new context created with storageState sets the cookies first and injects localStorage when each origin is
+          first opened. `storageState({ indexedDB: true })` also captures IndexedDB (useful for apps that store tokens there).
+          API request contexts have their own cookie jar and can export it in the same format.'
+    practical_implementation:
+      blocks:
+      - type: steps
+        items:
+        - title: Setup project
+          text: A `setup` project logs in each role and saves `.auth/<role>.json`.
+        - title: Projects per role
+          text: Each project uses its role's file through `use.storageState`.
+        - title: Dependencies
+          text: Test projects depend on `setup`.
+      - type: callout
+        tone: tip
+        text: The authentication lesson covers the setup-project pattern in depth; the projects lesson shows the config.
+    scenarios:
+      blocks:
+      - type: qa
+        items:
+        - q: Tests fail randomly after 30 minutes in CI.
+          a: The saved session expired. Re-run the setup project per run (it is cheap) or refresh tokens in a fixture.
+    common_mistakes:
+      blocks:
+      - type: list
+        items:
+        - One state file for several users; use one per role.
+    exercises_intermediate:
+      blocks:
+      - type: exercise
+        prompt: Create admin and customer state files through HTTP and use both in one test.
+        solution: Two `playwright.request.newContext()` logins → two files → two `browser.newContext({ storageState })`.

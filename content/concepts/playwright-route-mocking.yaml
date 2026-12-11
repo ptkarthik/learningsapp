@@ -1,0 +1,407 @@
+slug: playwright-route-mocking
+title: Mocking and Changing Network Traffic with page.route
+summary: 'Intercept requests with page.route and context.route: fulfill fake responses and errors, abort to simulate failures,
+  continue with a rewritten URL or headers, fetch and modify real responses, chain handlers with fallback, and mock several
+  endpoints of one page.'
+baseDifficulty: intermediate
+estMinutes: 40
+technologies:
+- playwright
+- typescript
+techVersionNote: '@playwright/test 1.65.2 with bundled Chromium, Node.js 24, Windows 11; practice web (port 3450) and practice
+  widgets (port 3453) started by webServer. Examples run.'
+provenance:
+  authorKind: ai
+  model: claude-opus-5-5
+  promptVersion: deep-playwright-2
+prerequisites:
+- slug: playwright-network-mocking
+  strength: recommended
+objectives:
+  beginner:
+  - Fake a response and an error status.
+  - Abort a request to simulate a network failure.
+  intermediate:
+  - Modify requests and real responses.
+  - Layer handlers with fallback and choose page or context routes.
+references:
+- url: https://playwright.dev/docs/network
+  title: Network
+  publisher: Playwright
+  isOfficial: true
+- url: https://playwright.dev/docs/mock
+  title: Mock APIs
+  publisher: Playwright
+  isOfficial: true
+- url: https://playwright.dev/docs/api/class-route
+  title: Route API
+  publisher: Playwright
+  isOfficial: true
+levels:
+  beginner:
+    what_is:
+      blocks:
+      - type: paragraph
+        text: '`page.route(urlPattern, handler)` intercepts matching requests. The handler ends each one with `fulfill` (your
+          response), `abort` (a network error), `continue` (send it on, optionally changed), or `fallback` (let an older handler
+          decide); `route.fetch()` gets the real response so you can change it before fulfilling.'
+    why_exists:
+      blocks:
+      - type: paragraph
+        text: Empty lists, server errors, network drops, zero prices and feature flags are hard or slow to produce with real
+          data. One route line reaches each of them, so error handling — the part users meet on bad days — gets tested.
+    analogy:
+      blocks:
+      - type: paragraph
+        text: A switchboard operator between the page and the server who can answer the call themselves, hang up, redirect
+          it, or listen in and change one sentence.
+    simple_explanation:
+      blocks:
+      - type: table
+        headers:
+        - Handler call
+        - Result
+        rows:
+        - - '`route.fulfill({ status, json, body, headers })`'
+          - Page gets your response; server is not called
+        - - '`route.abort(errorCode?)`'
+          - Request fails like a network error
+        - - '`route.continue({ url, headers, method, postData })`'
+          - Request goes to the server, changed
+        - - '`await route.fetch()` + `route.fulfill({ response, json })`'
+          - Real response, modified
+        - - '`route.fallback()`'
+          - Next matching handler (older registration) decides
+      - type: callout
+        tone: warning
+        text: Register routes before the request happens — normally before `page.goto`.
+    practical_implementation:
+      blocks:
+      - type: paragraph
+        text: 'Setup for every example in this lesson: one npm project with `@playwright/test`, the practice web shop (`practice-web.mjs`,
+          from the Selenium introduction lesson) and the practice widgets site (`practice-widgets.mjs`, published with the
+          Selenium deep-dive lessons) next to this config. `webServer` starts both. Install with `npm install` and `npx playwright
+          install chromium`, run with `npx playwright test`.'
+      - type: code
+        language: json
+        caption: package.json
+        code: |
+          {
+            "name": "playwright-deep-practice",
+            "private": true,
+            "scripts": {
+              "test": "playwright test"
+            },
+            "devDependencies": {
+              "@playwright/test": "1.65.2",
+              "@types/node": "26.6.11"
+            }
+          }
+      - type: code
+        language: typescript
+        caption: playwright.config.ts
+        code: |
+          import { defineConfig, devices } from '@playwright/test';
+
+          export default defineConfig({
+            testDir: './tests',
+            fullyParallel: true,
+            reporter: 'list',
+            use: { baseURL: 'http://localhost:3450', trace: 'retain-on-failure' },
+            webServer: [
+              { command: 'node practice-web.mjs', url: 'http://localhost:3450', env: { PORT: '3450' }, reuseExistingServer: !process.env.CI },
+              { command: 'node practice-widgets.mjs', url: 'http://localhost:3453', env: { PORT: '3453' }, reuseExistingServer: !process.env.CI },
+            ],
+            projects: [{ name: 'chromium', use: { ...devices['Desktop Chrome'] } }],
+          });
+      - type: paragraph
+        text: 'An empty state with one line: the catalogue API returns an empty array.'
+      - type: code
+        language: typescript
+        caption: 'Worked example 1 — fulfill: a fake body for an empty state'
+        code: |
+          test('fulfill: a fake body for an empty state', async ({ page }) => {
+            await page.route('**/api/products*', (route) => route.fulfill({ json: [] }));
+            await page.goto('/catalog');
+            await expect(page.getByRole('status')).toHaveText('No products found');
+          });
+      - type: paragraph
+        text: A full fake response with status, headers and data you could not create in the test environment.
+      - type: code
+        language: typescript
+        caption: 'Worked example 2 — fulfill: status, headers and a body you cannot create in the test data'
+        code: |
+          test('fulfill: status, headers and a body you cannot create in the test data', async ({ page }) => {
+            await page.route('**/api/products*', (route) =>
+              route.fulfill({ status: 200, json: [{ id: 9, name: 'Mocked Lamp', price: 99 }], headers: { 'x-mocked': 'yes' } }));
+            await page.goto('/catalog');
+            await expect(page.getByTestId('catalog-item')).toHaveText(['Mocked Lamp £99.00']);
+          });
+      - type: paragraph
+        text: An error on the first call only (a counter in the handler), then the real server — proving the Retry button
+          works.
+      - type: code
+        language: typescript
+        caption: Worked example 3 — an error on the first call only, then the real server
+        code: |
+          test('an error on the first call only, then the real server', async ({ page }) => {
+            let calls = 0;
+            await page.route('**/api/products*', async (route) => {
+              calls += 1;
+              if (calls === 1) return route.fulfill({ status: 503, body: 'down for maintenance' });
+              return route.continue();
+            });
+            await page.goto('/catalog');
+            await expect(page.getByRole('status')).toHaveText('Could not load products');
+            await page.getByRole('button', { name: 'Retry' }).click();
+            await expect(page.getByRole('status')).toHaveText('3 products');
+          });
+      - type: paragraph
+        text: abort simulates a dropped connection; the page shows its error message.
+      - type: code
+        language: typescript
+        caption: 'Worked example 4 — abort: network failure'
+        code: |
+          test('abort: network failure', async ({ page }) => {
+            await page.route(/\/api\/products/, (route) => route.abort('internetdisconnected'));
+            await page.goto('/catalog');
+            await expect(page.getByRole('status')).toHaveText('Could not load products');
+          });
+      - type: paragraph
+        text: 'continue with changes: rewrite the query and add a header on the way to the real server.'
+      - type: code
+        language: typescript
+        caption: 'Worked example 5 — continue with changes: rewrite the query and add a header'
+        code: |
+          test('continue with changes: rewrite the query and add a header', async ({ page }) => {
+            await page.route('**/api/products*', (route) => {
+              const url = new URL(route.request().url());
+              url.searchParams.set('q', 'shirt');
+              return route.continue({ url: url.toString(), headers: { ...route.request().headers(), 'x-test-run': 'pw' } });
+            });
+            await page.goto('/catalog');
+            await expect(page.getByTestId('catalog-item')).toHaveText([/Bug Hunter T-Shirt/]);
+          });
+      - type: paragraph
+        text: 'fetch then fulfill: take the real response and change one field (a free product) — the rest of the data stays
+          real.'
+      - type: code
+        language: typescript
+        caption: Worked example 6 — fetch and modify the real response
+        code: |
+          test('fetch and modify the real response', async ({ page }) => {
+            await page.route('**/api/products*', async (route) => {
+              const response = await route.fetch();
+              const products = await response.json();
+              products[0].price = 0;
+              await route.fulfill({ response, json: products });
+            });
+            await page.goto('/catalog');
+            await expect(page.getByTestId('catalog-item').first()).toContainText('£0.00');
+          });
+      - type: paragraph
+        text: Two handlers match; the last registered runs first and `fallback` passes control to the older one.
+      - type: code
+        language: typescript
+        caption: 'Worked example 7 — fallback: the last registered handler runs first'
+        code: |
+          test('fallback: the last registered handler runs first', async ({ page }) => {
+            const seen: string[] = [];
+            await page.route('**/api/**', (route) => { seen.push('general'); return route.continue(); });
+            await page.route('**/api/products*', (route) => { seen.push('specific'); return route.fallback(); });
+            await page.goto('/catalog');
+            await expect(page.getByRole('status')).toHaveText('3 products');
+            expect(seen).toEqual(['specific', 'general']);
+          });
+      - type: paragraph
+        text: '`context.route` applies to every page of the context, including pages opened later.'
+      - type: code
+        language: typescript
+        caption: Worked example 8 — context.route covers every page of the context
+        code: |
+          test('context.route covers every page of the context', async ({ context }) => {
+            await context.route('**/api/products*', (route) => route.fulfill({ json: [] }));
+            const page = await context.newPage();
+            await page.goto('/catalog');
+            await expect(page.getByRole('status')).toHaveText('No products found');
+          });
+      - type: paragraph
+        text: 'Two endpoints of the widgets `/network` page mocked differently: one fulfilled, one aborted.'
+      - type: code
+        language: typescript
+        caption: Worked example 9 — mock two endpoints of one page independently
+        code: |
+          test('mock two endpoints of one page independently', async ({ page }) => {
+            await page.route('**/api/price', (route) => route.fulfill({ json: { price: '£1.00' } }));
+            await page.route('**/api/stock', (route) => route.abort());
+            await page.goto('http://localhost:3453/network');
+            await expect(page.locator('#price')).toHaveText('£1.00');
+            await expect(page.locator('#stock')).toHaveText('unavailable');
+          });
+      - type: paragraph
+        text: 'The complete file, ready to run:'
+      - type: code
+        language: typescript
+        caption: tests/route-mocking.spec.ts
+        code: |
+          import { test, expect } from '@playwright/test';
+
+          test('fulfill: a fake body for an empty state', async ({ page }) => {
+            await page.route('**/api/products*', (route) => route.fulfill({ json: [] }));
+            await page.goto('/catalog');
+            await expect(page.getByRole('status')).toHaveText('No products found');
+          });
+
+          test('fulfill: status, headers and a body you cannot create in the test data', async ({ page }) => {
+            await page.route('**/api/products*', (route) =>
+              route.fulfill({ status: 200, json: [{ id: 9, name: 'Mocked Lamp', price: 99 }], headers: { 'x-mocked': 'yes' } }));
+            await page.goto('/catalog');
+            await expect(page.getByTestId('catalog-item')).toHaveText(['Mocked Lamp £99.00']);
+          });
+
+          test('an error on the first call only, then the real server', async ({ page }) => {
+            let calls = 0;
+            await page.route('**/api/products*', async (route) => {
+              calls += 1;
+              if (calls === 1) return route.fulfill({ status: 503, body: 'down for maintenance' });
+              return route.continue();
+            });
+            await page.goto('/catalog');
+            await expect(page.getByRole('status')).toHaveText('Could not load products');
+            await page.getByRole('button', { name: 'Retry' }).click();
+            await expect(page.getByRole('status')).toHaveText('3 products');
+          });
+
+          test('abort: network failure', async ({ page }) => {
+            await page.route(/\/api\/products/, (route) => route.abort('internetdisconnected'));
+            await page.goto('/catalog');
+            await expect(page.getByRole('status')).toHaveText('Could not load products');
+          });
+
+          test('continue with changes: rewrite the query and add a header', async ({ page }) => {
+            await page.route('**/api/products*', (route) => {
+              const url = new URL(route.request().url());
+              url.searchParams.set('q', 'shirt');
+              return route.continue({ url: url.toString(), headers: { ...route.request().headers(), 'x-test-run': 'pw' } });
+            });
+            await page.goto('/catalog');
+            await expect(page.getByTestId('catalog-item')).toHaveText([/Bug Hunter T-Shirt/]);
+          });
+
+          test('fetch and modify the real response', async ({ page }) => {
+            await page.route('**/api/products*', async (route) => {
+              const response = await route.fetch();
+              const products = await response.json();
+              products[0].price = 0;
+              await route.fulfill({ response, json: products });
+            });
+            await page.goto('/catalog');
+            await expect(page.getByTestId('catalog-item').first()).toContainText('£0.00');
+          });
+
+          test('fallback: the last registered handler runs first', async ({ page }) => {
+            const seen: string[] = [];
+            await page.route('**/api/**', (route) => { seen.push('general'); return route.continue(); });
+            await page.route('**/api/products*', (route) => { seen.push('specific'); return route.fallback(); });
+            await page.goto('/catalog');
+            await expect(page.getByRole('status')).toHaveText('3 products');
+            expect(seen).toEqual(['specific', 'general']);
+          });
+
+          test('context.route covers every page of the context', async ({ context }) => {
+            await context.route('**/api/products*', (route) => route.fulfill({ json: [] }));
+            const page = await context.newPage();
+            await page.goto('/catalog');
+            await expect(page.getByRole('status')).toHaveText('No products found');
+          });
+
+          test('mock two endpoints of one page independently', async ({ page }) => {
+            await page.route('**/api/price', (route) => route.fulfill({ json: { price: '£1.00' } }));
+            await page.route('**/api/stock', (route) => route.abort());
+            await page.goto('http://localhost:3453/network');
+            await expect(page.locator('#price')).toHaveText('£1.00');
+            await expect(page.locator('#stock')).toHaveText('unavailable');
+          });
+      - type: table
+        caption: When a tester uses these
+        headers:
+        - Tool
+        - When a tester uses it
+        - Typical failure
+        rows:
+        - - fulfill
+          - Empty/edge states, unavailable data
+          - Mock shape drifts from the real API
+        - - fulfill 5xx
+          - Error messages, retry logic
+          - Failing every call when only the first should fail
+        - - abort
+          - Offline, timeouts, blocking trackers
+          - Pattern so broad it aborts the page itself
+        - - continue
+          - Feature flags, A/B headers
+          - Dropping original headers
+        - - fetch + fulfill
+          - Boundary values in real data
+          - Forgetting `response` → status and headers lost
+        - - fallback
+          - Base mocks plus test overrides
+          - Expecting first-registered to win
+    common_mistakes:
+      blocks:
+      - type: list
+        items:
+        - Mocking the very behaviour under test.
+        - Routes registered after `goto` for requests made during load.
+        - Global mocks in fixtures that silently affect unrelated tests.
+    exercises_beginner:
+      blocks:
+      - type: exercise
+        prompt: Make `/catalog` show "Could not load products" with a 500.
+        solution: '`page.route(''**/api/products*'', r => r.fulfill({ status: 500 }))` before goto.'
+      - type: exercise
+        prompt: Block all images on the widgets `/network` page.
+        solution: '`page.route(''**/*.png'', r => r.abort())`.'
+    topic_assessment:
+      blocks:
+      - type: qa
+        items:
+        - q: Which handler runs first when two match?
+          a: The one registered last.
+        - q: Which call keeps the real response but lets you edit it?
+          a: '`route.fetch()` then `route.fulfill({ response, json })`.'
+        - q: Does page.route cover popups?
+          a: No; use context.route.
+  intermediate:
+    internals:
+      blocks:
+      - type: paragraph
+        text: 'With routing enabled the browser pauses each matching request and asks Playwright. Page routes are consulted
+          before context routes, newest first. Routing turns off the HTTP cache for that page. Service workers can answer
+          requests before routing sees them; `serviceWorkers: ''block''` in `use` prevents that.'
+    practical_implementation:
+      blocks:
+      - type: steps
+        items:
+        - title: Keep mocks small
+          text: Only the fields the UI uses.
+        - title: Contract-check the mock
+          text: An API test validates the real response shape the mock imitates.
+        - title: Clean up
+          text: '`page.unrouteAll({ behavior: ''ignoreErrors'' })` in teardown of long tests.'
+    scenarios:
+      blocks:
+      - type: qa
+        items:
+        - q: The pricing service is down every afternoon on the test environment.
+          a: Mock it for UI tests of the product page; keep a separate small API test against the real service.
+    common_mistakes:
+      blocks:
+      - type: list
+        items:
+        - Asserting on the mocked response body — you test your own mock.
+    exercises_intermediate:
+      blocks:
+      - type: exercise
+        prompt: Mock only `q=error` with a 500 and let every other search reach the server.
+        solution: 'Handler: if URL contains `q=error` → `fulfill({ status: 500 })`, else `route.continue()` (or `fallback`).'

@@ -1,0 +1,168 @@
+slug: rest-assured-file-download
+title: 'REST Assured: File Download and Binary Responses'
+summary: How to download files with REST Assured, read bytes or streams, check Content-Type, Content-Disposition and checksums, and save large files without loading them into memory.
+baseDifficulty: intermediate
+estMinutes: 30
+technologies:
+- api-testing
+- java
+techVersionNote: REST Assured 7.0.0 (json-path-gpath, xml-path-gpath), Jackson 2.23.0, JUnit 6.1.3, Java 17+. Written for the API labs; not yet run (audit pending).
+provenance:
+  authorKind: ai
+  model: claude-opus-5-5
+  promptVersion: deep-api-2
+prerequisites:
+- slug: api-practice-labs-setup
+  strength: required
+- slug: rest-assured-api-testing
+  strength: recommended
+objectives:
+  beginner:
+  - Download a file as bytes and as a stream.
+  - Assert Content-Type, Content-Disposition and checksum.
+  - Test missing and unauthorised downloads.
+references:
+- url: https://github.com/rest-assured/rest-assured/wiki/Usage
+  title: REST Assured — Usage guide
+  publisher: REST Assured
+  isOfficial: true
+- url: https://developer.mozilla.org/en-US/docs/Web/HTTP/Headers
+  title: MDN — HTTP headers
+  publisher: Mozilla
+  isOfficial: false
+levels:
+  beginner:
+    what_is:
+      blocks:
+      - type: paragraph
+        text: 'Download endpoints return **binary bodies**: PDFs, images, CSV exports, ZIPs. Testing them means checking the headers (`Content-Type`, `Content-Disposition` with the file name, `Content-Length`) and the **content** — usually by comparing a checksum, the size or the first bytes (a PDF starts with `%PDF`). REST Assured gives you the body as `byte[]` or as an `InputStream`.'
+    why_exists:
+      blocks:
+      - type: heading
+        text: When a tester uses this
+      - type: list
+        items:
+        - Report and invoice exports.
+        - Document management systems.
+        - Checking that the right file is served to the right user.
+        - Large exports (stream them to disk).
+    simple_explanation:
+      blocks:
+      - type: table
+        caption: Reading binary bodies
+        headers:
+        - Code
+        - Use
+        rows:
+        - - '`extract().asByteArray()`'
+          - Small files; checksum in memory
+        - - '`extract().asInputStream()`'
+          - Large files; stream to disk
+        - - '`header("Content-Disposition", ...)`'
+          - File name the browser will use
+        - - '`header("Content-Length", ...)`'
+          - Expected size
+    practical_implementation:
+      blocks:
+      - type: paragraph
+        text: 'Start the API lab first (`node api-lab.mjs`, port 3461) — see *API Practice Labs: Setup*. Upload a file first, then download it from `/files/{id}`.'
+      - type: code
+        language: java
+        caption: src/test/java/com/example/api/FileDownloadTest.java
+        code: |
+          package com.example.api;
+
+          import static io.restassured.RestAssured.*;
+          import static org.hamcrest.Matchers.*;
+          import static org.junit.jupiter.api.Assertions.*;
+
+          import io.restassured.response.Response;
+          import java.io.InputStream;
+          import java.nio.charset.StandardCharsets;
+          import java.nio.file.Files;
+          import java.nio.file.Path;
+          import java.nio.file.StandardCopyOption;
+          import java.security.MessageDigest;
+          import java.util.HexFormat;
+          import org.junit.jupiter.api.Test;
+
+          class FileDownloadTest extends LabTest {
+
+              static final byte[] DATA = "id,name\n1,Desk lamp\n".getBytes(StandardCharsets.UTF_8);
+
+              static String upload() {
+                  return given().multiPart("file", "export.csv", DATA, "text/csv")
+                      .post("/files").then().statusCode(201).extract().header("Location");
+              }
+
+              static String sha256(byte[] d) throws Exception {
+                  return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(d));
+              }
+
+              @Test // Example 1: headers of a download
+              void downloadHeaders() {
+                  get(upload()).then().statusCode(200)
+                      .contentType("text/csv")
+                      .header("Content-Disposition", "attachment; filename=\"export.csv\"");
+              }
+
+              @Test // Example 2: bytes and checksum
+              void bytesMatch() throws Exception {
+                  Response r = get(upload());
+                  byte[] body = r.asByteArray();
+                  assertArrayEquals(DATA, body);
+                  assertEquals(sha256(body), r.header("X-Checksum-SHA256"));
+              }
+
+              @Test // Example 3: stream a (potentially large) file to disk
+              void streamToDisk() throws Exception {
+                  Path target = Files.createTempFile("download", ".csv");
+                  try (InputStream in = get(upload()).then().statusCode(200).extract().asInputStream()) {
+                      Files.copy(in, target, StandardCopyOption.REPLACE_EXISTING);
+                  }
+                  assertEquals(DATA.length, Files.size(target));
+              }
+
+              @Test // Example 4: missing file
+              void missingFile() {
+                  get("/files/999").then().statusCode(404).contentType("application/problem+json");
+              }
+          }
+    common_mistakes:
+      blocks:
+      - type: list
+        items:
+        - '**Using `asString()` on binary data.** It decodes bytes as text and corrupts them; use `asByteArray()`.'
+        - '**Loading huge files into memory.** Stream with `asInputStream()`.'
+        - '**Not checking Content-Disposition.** Wrong names (or names with user input) cause confusion and header-injection risks.'
+        - '**Not testing access control.** User A must not download user B''s file by changing the id.'
+    exercises_beginner:
+      blocks:
+      - type: exercise
+        prompt: Write a check that a downloaded PDF really is a PDF (starts with `%PDF`).
+        solution: |
+          ```java
+          byte[] body = get("/reports/2026-12.pdf").asByteArray();
+          assertEquals("%PDF", new String(body, 0, 4, StandardCharsets.US_ASCII));
+          ```
+          (The lab has no PDF endpoint; this is the pattern for a real API.)
+    interview_questions:
+      blocks:
+      - type: qa
+        items:
+        - q: How do you verify a downloaded file's content?
+          a: Compare its checksum or bytes with the expected file, check size, and check type-specific markers (magic bytes).
+        - q: 'What does Content-Disposition: attachment do?'
+          a: Tells browsers to save the response as a file, with the given filename, rather than display it.
+        - q: How do you avoid memory problems with large downloads in tests?
+          a: Read the body as a stream and write it to disk or hash it incrementally.
+    topic_assessment:
+      blocks:
+      - type: qa
+        items:
+        - q: Method to get the body as bytes?
+          a: '`asByteArray()`.'
+        - q: Header that names the downloaded file?
+          a: Content-Disposition.
+        - q: Why not asString() for binary files?
+          a: Text decoding corrupts binary data.

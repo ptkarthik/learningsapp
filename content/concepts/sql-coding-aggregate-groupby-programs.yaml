@@ -1,0 +1,843 @@
+slug: sql-coding-aggregate-groupby-programs
+title: 'SQL Coding Programs: Aggregates, GROUP BY and HAVING'
+summary: Complete, runnable SQL queries on COUNT, SUM, AVG, MIN, MAX, COUNT(DISTINCT), GROUP BY on one or more columns, HAVING, conditional aggregation, pivots, GROUP_CONCAT/STRING_AGG and ROLLUP-style totals — each with its own setup, the real result table and MySQL/PostgreSQL notes.
+baseDifficulty: intermediate
+estMinutes: 41
+technologies:
+- sql
+techVersionNote: Queries run on SQLite 3.45; notes cover MySQL 8 and PostgreSQL 16+. Written content-first; answers not yet audited.
+provenance:
+  authorKind: ai
+  model: claude-opus-5-5
+  promptVersion: iq-1
+prerequisites:
+- slug: sql-joins-and-aggregation
+  strength: recommended
+objectives:
+  beginner:
+  - Answer the fresher-level questions on this topic clearly, with a small example.
+  intermediate:
+  - Answer 2–5-year-experience questions, including output and coding questions.
+  advanced:
+  - 'Handle senior and scenario questions: trade-offs, internals and design.'
+references:
+- url: https://www.sqlite.org/lang.html
+  title: SQL As Understood By SQLite
+  publisher: SQLite
+  isOfficial: true
+- url: https://www.postgresql.org/docs/current/sql.html
+  title: The SQL Language (PostgreSQL documentation)
+  publisher: PostgreSQL Global Development Group
+  isOfficial: true
+- url: https://dev.mysql.com/doc/refman/8.4/en/sql-statements.html
+  title: 'MySQL 8.4 Reference Manual: SQL Statements'
+  publisher: Oracle
+  isOfficial: true
+levels:
+  beginner:
+    simple_explanation:
+      blocks:
+      - type: heading
+        text: How to use this bank
+      - type: list
+        items:
+        - ★ marks the most-asked queries.
+        - Every non-aggregated column in SELECT must be in GROUP BY (MySQL with ONLY_FULL_GROUP_BY and PostgreSQL enforce it; SQLite does not).
+        - WHERE filters rows before grouping, HAVING filters groups after.
+        - COUNT(*) counts rows; COUNT(col) skips NULLs.
+    interview_questions:
+      blocks:
+      - type: heading
+        text: Basic aggregates
+      - type: qa
+        items:
+        - q: '★ Query: COUNT, SUM, AVG, MIN, MAX in one query'
+          a: |
+            Aggregate functions collapse many rows into one summary row.
+            ```sql
+            CREATE TABLE employees (id INTEGER PRIMARY KEY, name TEXT, dept TEXT, salary INTEGER);
+            INSERT INTO employees VALUES (1,'Asha','QA',60000),(2,'Ravi','Dev',75000),(3,'Meera','QA',52000),(4,'John','Ops',48000),(5,'Lina','Dev',90000);
+            SELECT COUNT(*) AS headcount, SUM(salary) AS total, AVG(salary) AS average,
+                   MIN(salary) AS lowest, MAX(salary) AS highest
+            FROM employees;
+            ```
+            Output:
+            ```text
+            headcount | total  | average | lowest | highest
+            ----------+--------+---------+--------+--------
+            5         | 325000 | 65000.0 | 48000  | 90000
+            (1 row)
+            ```
+            Same in MySQL and PostgreSQL. PostgreSQL AVG of integers returns NUMERIC (65000.000000…); MySQL returns DECIMAL 65000.0000.
+        - q: '★ Query: COUNT(*) vs COUNT(column) vs COUNT(DISTINCT column)'
+          a: |
+            COUNT(*) counts rows, COUNT(col) skips NULLs, COUNT(DISTINCT col) counts unique non-NULL values.
+            ```sql
+            CREATE TABLE employees (id INTEGER PRIMARY KEY, name TEXT, dept TEXT, manager_id INTEGER);
+            INSERT INTO employees VALUES (1,'Asha','QA',NULL),(2,'Ravi','Dev',1),(3,'Meera','QA',1),(4,'John',NULL,2);
+            SELECT COUNT(*) AS all_rows, COUNT(dept) AS with_dept, COUNT(DISTINCT dept) AS distinct_depts,
+                   COUNT(manager_id) AS with_manager
+            FROM employees;
+            ```
+            Output:
+            ```text
+            all_rows | with_dept | distinct_depts | with_manager
+            ---------+-----------+----------------+-------------
+            4        | 3         | 2              | 3
+            (1 row)
+            ```
+            Same everywhere — one of the most asked basics.
+        - q: 'Query: Aggregates on an empty set'
+          a: |
+            COUNT returns 0, but SUM/AVG/MIN/MAX return NULL when no rows match.
+            ```sql
+            CREATE TABLE payments (id INTEGER PRIMARY KEY, amount INTEGER);
+            SELECT COUNT(*) AS cnt, SUM(amount) AS total, AVG(amount) AS avg_amt, MAX(amount) AS max_amt FROM payments;
+            SELECT COALESCE(SUM(amount), 0) AS total_safe FROM payments;
+            ```
+            Output:
+            ```text
+            cnt | total | avg_amt | max_amt
+            ----+-------+---------+--------
+            0   | NULL  | NULL    | NULL
+            (1 row)
+
+            total_safe
+            ----------
+            0
+            (1 row)
+            ```
+            Same everywhere. Wrap SUM in COALESCE when the code expects a number.
+        - q: 'Query: AVG rounded to 2 decimals'
+          a: |
+            ROUND controls the decimals shown.
+            ```sql
+            CREATE TABLE ratings (id INTEGER PRIMARY KEY, stars INTEGER);
+            INSERT INTO ratings VALUES (1,5),(2,4),(3,4),(4,3),(5,5),(6,2);
+            SELECT ROUND(AVG(stars), 2) AS avg_stars FROM ratings;
+            ```
+            Output:
+            ```text
+            avg_stars
+            ---------
+            3.83
+            (1 row)
+            ```
+            PostgreSQL: `ROUND(AVG(stars)::numeric, 2)` if the argument is double precision; AVG of integers is already numeric.
+        - q: 'Query: Integer average trap'
+          a: |
+            AVG works in floating point in SQLite, but dividing SUM by COUNT with integers truncates.
+            ```sql
+            CREATE TABLE scores (v INTEGER);
+            INSERT INTO scores VALUES (1),(2),(2);
+            SELECT AVG(v) AS avg_fn, SUM(v) / COUNT(*) AS int_division, SUM(v) * 1.0 / COUNT(*) AS real_division FROM scores;
+            ```
+            Output:
+            ```text
+            avg_fn             | int_division | real_division
+            -------------------+--------------+-------------------
+            1.6666666666666667 | 1            | 1.6666666666666667
+            (1 row)
+            ```
+            PostgreSQL also truncates integer/integer; MySQL `/` always returns a decimal.
+        - q: 'Query: MIN and MAX on text and dates'
+          a: |
+            MIN/MAX work on any sortable type.
+            ```sql
+            CREATE TABLE releases (version TEXT, released TEXT);
+            INSERT INTO releases VALUES ('1.2','2026-01-10'),('1.10','2026-05-02'),('1.9','2026-03-15');
+            SELECT MIN(released) AS first_release, MAX(released) AS last_release, MAX(version) AS max_version_text FROM releases;
+            ```
+            Output:
+            ```text
+            first_release | last_release | max_version_text
+            --------------+--------------+-----------------
+            2026-01-10    | 2026-05-02   | 1.9
+            (1 row)
+            ```
+            '1.9' > '1.10' as text — version strings need splitting into numbers before comparison.
+      - type: heading
+        text: GROUP BY
+      - type: qa
+        items:
+        - q: '★ Query: Count employees per department'
+          a: |
+            GROUP BY produces one row per distinct value.
+            ```sql
+            CREATE TABLE employees (id INTEGER PRIMARY KEY, name TEXT, dept TEXT, salary INTEGER);
+            INSERT INTO employees VALUES (1,'Asha','QA',60000),(2,'Ravi','Dev',75000),(3,'Meera','QA',52000),(4,'John','Ops',48000),(5,'Lina','Dev',90000),(6,'Om','QA',61000);
+            SELECT dept, COUNT(*) AS headcount FROM employees GROUP BY dept ORDER BY headcount DESC, dept;
+            ```
+            Output:
+            ```text
+            dept | headcount
+            -----+----------
+            QA   | 3
+            Dev  | 2
+            Ops  | 1
+            (3 rows)
+            ```
+            Same everywhere.
+        - q: '★ Query: Total and average salary per department'
+          a: |
+            Several aggregates per group in one pass.
+            ```sql
+            CREATE TABLE employees (id INTEGER PRIMARY KEY, name TEXT, dept TEXT, salary INTEGER);
+            INSERT INTO employees VALUES (1,'Asha','QA',60000),(2,'Ravi','Dev',75000),(3,'Meera','QA',52000),(4,'John','Ops',48000),(5,'Lina','Dev',90000);
+            SELECT dept, SUM(salary) AS total, ROUND(AVG(salary), 1) AS avg_salary, MAX(salary) AS top
+            FROM employees GROUP BY dept ORDER BY dept;
+            ```
+            Output:
+            ```text
+            dept | total  | avg_salary | top
+            -----+--------+------------+------
+            Dev  | 165000 | 82500.0    | 90000
+            Ops  | 48000  | 48000.0    | 48000
+            QA   | 112000 | 56000.0    | 60000
+            (3 rows)
+            ```
+            Same everywhere.
+        - q: 'Query: GROUP BY two columns'
+          a: |
+            Each unique combination becomes a group.
+            ```sql
+            CREATE TABLE sales (region TEXT, product TEXT, qty INTEGER);
+            INSERT INTO sales VALUES ('N','pen',10),('N','pen',5),('N','book',2),('S','pen',7),('S','book',3),('S','book',4);
+            SELECT region, product, SUM(qty) AS total_qty FROM sales GROUP BY region, product ORDER BY region, product;
+            ```
+            Output:
+            ```text
+            region | product | total_qty
+            -------+---------+----------
+            N      | book    | 2
+            N      | pen     | 15
+            S      | book    | 7
+            S      | pen     | 7
+            (4 rows)
+            ```
+            Same everywhere.
+        - q: 'Query: GROUP BY an expression (year of a date)'
+          a: |
+            You can group by a computed value.
+            ```sql
+            CREATE TABLE orders (id INTEGER PRIMARY KEY, order_date TEXT, amount INTEGER);
+            INSERT INTO orders VALUES (1,'2025-11-02',100),(2,'2025-12-20',200),(3,'2026-01-03',50),(4,'2026-02-14',75);
+            SELECT strftime('%Y', order_date) AS yr, COUNT(*) AS orders, SUM(amount) AS revenue
+            FROM orders GROUP BY yr ORDER BY yr;
+            ```
+            Output:
+            ```text
+            yr   | orders | revenue
+            -----+--------+--------
+            2025 | 2      | 300
+            2026 | 2      | 125
+            (2 rows)
+            ```
+            MySQL: `YEAR(order_date)`. PostgreSQL: `EXTRACT(YEAR FROM order_date)` or `date_trunc('year', ...)`.
+        - q: 'Query: Monthly totals'
+          a: |
+            Group by year-month to build a monthly report.
+            ```sql
+            CREATE TABLE orders (id INTEGER PRIMARY KEY, order_date TEXT, amount INTEGER);
+            INSERT INTO orders VALUES (1,'2026-01-05',100),(2,'2026-01-20',40),(3,'2026-02-01',70),(4,'2026-03-11',30),(5,'2026-03-30',90);
+            SELECT strftime('%Y-%m', order_date) AS month, SUM(amount) AS revenue
+            FROM orders GROUP BY month ORDER BY month;
+            ```
+            Output:
+            ```text
+            month   | revenue
+            --------+--------
+            2026-01 | 140
+            2026-02 | 70
+            2026-03 | 120
+            (3 rows)
+            ```
+            MySQL: `DATE_FORMAT(order_date,'%Y-%m')`. PostgreSQL: `to_char(order_date,'YYYY-MM')`.
+        - q: '★ Query: Non-aggregated column not in GROUP BY'
+          a: |
+            Standard SQL rejects a bare column that is neither grouped nor aggregated; SQLite allows it and picks a value from the group.
+            ```sql
+            CREATE TABLE employees (id INTEGER PRIMARY KEY, name TEXT, dept TEXT, salary INTEGER);
+            INSERT INTO employees VALUES (1,'Asha','QA',60000),(2,'Meera','QA',52000),(3,'Ravi','Dev',75000);
+            -- SQLite special case: with MAX(), the bare column comes from the max row
+            SELECT dept, name, MAX(salary) AS top FROM employees GROUP BY dept ORDER BY dept;
+            ```
+            Output:
+            ```text
+            dept | name | top
+            -----+------+------
+            Dev  | Ravi | 75000
+            QA   | Asha | 60000
+            (2 rows)
+            ```
+            PostgreSQL: error "column name must appear in the GROUP BY clause". MySQL 8 (ONLY_FULL_GROUP_BY): error 1055. Portable answer: a window function or a join back to the MAX.
+      - type: heading
+        text: HAVING
+      - type: qa
+        items:
+        - q: '★ Query: Departments with more than 2 employees'
+          a: |
+            HAVING filters groups using aggregates.
+            ```sql
+            CREATE TABLE employees (id INTEGER PRIMARY KEY, name TEXT, dept TEXT);
+            INSERT INTO employees VALUES (1,'Asha','QA'),(2,'Ravi','Dev'),(3,'Meera','QA'),(4,'John','Ops'),(5,'Lina','Dev'),(6,'Om','QA');
+            SELECT dept, COUNT(*) AS headcount FROM employees GROUP BY dept HAVING COUNT(*) > 2;
+            ```
+            Output:
+            ```text
+            dept | headcount
+            -----+----------
+            QA   | 3
+            (1 row)
+            ```
+            Same everywhere. MySQL and SQLite also accept the alias in HAVING (`HAVING headcount > 2`); PostgreSQL does not.
+        - q: '★ Query: WHERE vs HAVING together'
+          a: |
+            WHERE removes rows first, HAVING removes groups afterwards.
+            ```sql
+            CREATE TABLE employees (id INTEGER PRIMARY KEY, name TEXT, dept TEXT, salary INTEGER);
+            INSERT INTO employees VALUES (1,'Asha','QA',60000),(2,'Ravi','Dev',75000),(3,'Meera','QA',52000),(4,'John','Ops',48000),(5,'Lina','Dev',90000),(6,'Om','QA',61000);
+            SELECT dept, AVG(salary) AS avg_sal
+            FROM employees
+            WHERE salary > 50000
+            GROUP BY dept
+            HAVING AVG(salary) > 60000
+            ORDER BY dept;
+            ```
+            Output:
+            ```text
+            dept | avg_sal
+            -----+--------
+            Dev  | 82500.0
+            (1 row)
+            ```
+            Same everywhere. Put row-level filters in WHERE — it shrinks the data before grouping.
+        - q: 'Query: Customers whose total spend exceeds 500'
+          a: |
+            Classic HAVING on SUM.
+            ```sql
+            CREATE TABLE orders (id INTEGER PRIMARY KEY, customer TEXT, amount INTEGER);
+            INSERT INTO orders VALUES (1,'Ann',300),(2,'Ann',250),(3,'Bob',100),(4,'Cid',700),(5,'Bob',150);
+            SELECT customer, SUM(amount) AS spent FROM orders GROUP BY customer HAVING SUM(amount) > 500 ORDER BY spent DESC;
+            ```
+            Output:
+            ```text
+            customer | spent
+            ---------+------
+            Cid      | 700
+            Ann      | 550
+            (2 rows)
+            ```
+            Same everywhere.
+        - q: 'Query: HAVING without GROUP BY'
+          a: |
+            With no GROUP BY the whole table is one group.
+            ```sql
+            CREATE TABLE test_runs (id INTEGER PRIMARY KEY, status TEXT);
+            INSERT INTO test_runs VALUES (1,'PASS'),(2,'FAIL'),(3,'PASS');
+            SELECT COUNT(*) AS failures FROM test_runs WHERE status = 'FAIL' HAVING COUNT(*) > 0;
+            ```
+            Output:
+            ```text
+            failures
+            --------
+            1
+            (1 row)
+            ```
+            Works in PostgreSQL and MySQL too; returns no row when the condition is false.
+  intermediate:
+    interview_questions:
+      blocks:
+      - type: heading
+        text: Conditional aggregation and pivots
+      - type: qa
+        items:
+        - q: '★ Query: Count pass and fail per suite (conditional aggregation)'
+          a: |
+            SUM(CASE …) counts rows that meet a condition inside each group.
+            ```sql
+            CREATE TABLE results (suite TEXT, test TEXT, status TEXT);
+            INSERT INTO results VALUES ('login','t1','PASS'),('login','t2','FAIL'),('login','t3','PASS'),('cart','t4','PASS'),('cart','t5','SKIP'),('cart','t6','FAIL'),('cart','t7','FAIL');
+            SELECT suite,
+                   SUM(CASE WHEN status='PASS' THEN 1 ELSE 0 END) AS passed,
+                   SUM(CASE WHEN status='FAIL' THEN 1 ELSE 0 END) AS failed,
+                   SUM(CASE WHEN status='SKIP' THEN 1 ELSE 0 END) AS skipped,
+                   COUNT(*) AS total
+            FROM results GROUP BY suite ORDER BY suite;
+            ```
+            Output:
+            ```text
+            suite | passed | failed | skipped | total
+            ------+--------+--------+---------+------
+            cart  | 1      | 2      | 1       | 4
+            login | 2      | 1      | 0       | 3
+            (2 rows)
+            ```
+            PostgreSQL also has `COUNT(*) FILTER (WHERE status='PASS')`; SQLite 3.30+ supports FILTER too. MySQL can use `SUM(status='PASS')`.
+        - q: 'Query: Pass rate percentage per suite'
+          a: |
+            Divide conditional counts by the total; multiply by 100.0 to avoid integer division.
+            ```sql
+            CREATE TABLE results (suite TEXT, status TEXT);
+            INSERT INTO results VALUES ('login','PASS'),('login','FAIL'),('login','PASS'),('cart','PASS'),('cart','FAIL'),('cart','FAIL'),('cart','PASS'),('api','PASS');
+            SELECT suite, ROUND(100.0 * SUM(CASE WHEN status='PASS' THEN 1 ELSE 0 END) / COUNT(*), 1) AS pass_pct
+            FROM results GROUP BY suite ORDER BY pass_pct DESC;
+            ```
+            Output:
+            ```text
+            suite | pass_pct
+            ------+---------
+            api   | 100.0
+            login | 66.7
+            cart  | 50.0
+            (3 rows)
+            ```
+            Same in MySQL/PostgreSQL.
+        - q: 'Query: FILTER clause'
+          a: |
+            FILTER is the standard way to write conditional aggregates.
+            ```sql
+            CREATE TABLE orders (id INTEGER PRIMARY KEY, status TEXT, amount INTEGER);
+            INSERT INTO orders VALUES (1,'PAID',100),(2,'PAID',250),(3,'REFUNDED',80),(4,'PENDING',40);
+            SELECT COUNT(*) FILTER (WHERE status='PAID') AS paid_orders,
+                   SUM(amount) FILTER (WHERE status='PAID') AS paid_amount,
+                   SUM(amount) FILTER (WHERE status='REFUNDED') AS refunded
+            FROM orders;
+            ```
+            Output:
+            ```text
+            paid_orders | paid_amount | refunded
+            ------------+-------------+---------
+            2           | 350         | 80
+            (1 row)
+            ```
+            PostgreSQL and SQLite 3.30+ support FILTER; MySQL does not — use SUM(CASE …).
+        - q: '★ Query: Pivot rows to columns (sales per quarter)'
+          a: |
+            Conditional aggregation turns row values into columns.
+            ```sql
+            CREATE TABLE sales (product TEXT, quarter TEXT, amount INTEGER);
+            INSERT INTO sales VALUES ('pen','Q1',10),('pen','Q2',15),('pen','Q3',12),('book','Q1',30),('book','Q3',25),('book','Q4',40);
+            SELECT product,
+                   SUM(CASE WHEN quarter='Q1' THEN amount ELSE 0 END) AS q1,
+                   SUM(CASE WHEN quarter='Q2' THEN amount ELSE 0 END) AS q2,
+                   SUM(CASE WHEN quarter='Q3' THEN amount ELSE 0 END) AS q3,
+                   SUM(CASE WHEN quarter='Q4' THEN amount ELSE 0 END) AS q4
+            FROM sales GROUP BY product ORDER BY product;
+            ```
+            Output:
+            ```text
+            product | q1 | q2 | q3 | q4
+            --------+----+----+----+---
+            book    | 30 | 0  | 25 | 40
+            pen     | 10 | 15 | 12 | 0
+            (2 rows)
+            ```
+            SQL Server/Oracle have a PIVOT keyword; PostgreSQL has crosstab() in the tablefunc extension. CASE works everywhere.
+        - q: 'Query: Unpivot columns to rows'
+          a: |
+            UNION ALL turns columns back into rows.
+            ```sql
+            CREATE TABLE quarterly (product TEXT, q1 INTEGER, q2 INTEGER);
+            INSERT INTO quarterly VALUES ('pen',10,15),('book',30,0);
+            SELECT product, 'Q1' AS quarter, q1 AS amount FROM quarterly
+            UNION ALL
+            SELECT product, 'Q2', q2 FROM quarterly
+            ORDER BY product, quarter;
+            ```
+            Output:
+            ```text
+            product | quarter | amount
+            --------+---------+-------
+            book    | Q1      | 30
+            book    | Q2      | 0
+            pen     | Q1      | 10
+            pen     | Q2      | 15
+            (4 rows)
+            ```
+            PostgreSQL can also use `CROSS JOIN LATERAL (VALUES ('Q1', q1), ('Q2', q2))`.
+        - q: 'Query: Count of distinct values per group'
+          a: |
+            COUNT(DISTINCT) inside a GROUP BY.
+            ```sql
+            CREATE TABLE logins (user TEXT, device TEXT);
+            INSERT INTO logins VALUES ('ann','web'),('ann','web'),('ann','ios'),('bob','android'),('bob','android');
+            SELECT user, COUNT(*) AS logins, COUNT(DISTINCT device) AS devices FROM logins GROUP BY user ORDER BY user;
+            ```
+            Output:
+            ```text
+            user | logins | devices
+            -----+--------+--------
+            ann  | 3      | 2
+            bob  | 2      | 1
+            (2 rows)
+            ```
+            Same everywhere.
+      - type: heading
+        text: String aggregation
+      - type: qa
+        items:
+        - q: '★ Query: Comma-separated list per group (GROUP_CONCAT)'
+          a: |
+            Concatenate the values of each group into one string.
+            ```sql
+            CREATE TABLE employees (id INTEGER PRIMARY KEY, name TEXT, dept TEXT);
+            INSERT INTO employees VALUES (1,'Asha','QA'),(2,'Ravi','Dev'),(3,'Meera','QA'),(4,'Lina','Dev'),(5,'Om','QA');
+            SELECT dept, GROUP_CONCAT(name, ', ') AS members
+            FROM (SELECT * FROM employees ORDER BY name) GROUP BY dept ORDER BY dept;
+            ```
+            Output:
+            ```text
+            dept | members
+            -----+----------------
+            Dev  | Lina, Ravi
+            QA   | Asha, Meera, Om
+            (2 rows)
+            ```
+            MySQL: `GROUP_CONCAT(name ORDER BY name SEPARATOR ', ')`. PostgreSQL: `STRING_AGG(name, ', ' ORDER BY name)`. SQLite 3.44+ also accepts `string_agg` and ORDER BY inside the call.
+        - q: 'Query: Ordered string_agg (SQLite 3.44+)'
+          a: |
+            ORDER BY inside the aggregate makes the list order deterministic.
+            ```sql
+            CREATE TABLE tags (post_id INTEGER, tag TEXT);
+            INSERT INTO tags VALUES (1,'sql'),(1,'api'),(1,'qa'),(2,'docker'),(2,'ci');
+            SELECT post_id, string_agg(tag, '|' ORDER BY tag) AS tags FROM tags GROUP BY post_id;
+            ```
+            Output:
+            ```text
+            post_id | tags
+            --------+-----------
+            1       | api|qa|sql
+            2       | ci|docker
+            (2 rows)
+            ```
+            Same syntax in PostgreSQL. MySQL uses GROUP_CONCAT with ORDER BY and SEPARATOR.
+        - q: 'Query: Distinct values in GROUP_CONCAT'
+          a: |
+            DISTINCT removes repeats inside the aggregated string.
+            ```sql
+            CREATE TABLE visits (user TEXT, page TEXT);
+            INSERT INTO visits VALUES ('ann','home'),('ann','cart'),('ann','home'),('bob','home');
+            SELECT user, GROUP_CONCAT(DISTINCT page) AS pages FROM visits GROUP BY user ORDER BY user;
+            ```
+            Output:
+            ```text
+            user | pages
+            -----+----------
+            ann  | home,cart
+            bob  | home
+            (2 rows)
+            ```
+            SQLite's DISTINCT form only allows the default comma separator. PostgreSQL: `STRING_AGG(DISTINCT page, ',')`.
+      - type: heading
+        text: Totals and subtotals
+      - type: qa
+        items:
+        - q: '★ Query: Grand total row with UNION ALL'
+          a: |
+            Add a total line under a grouped report.
+            ```sql
+            CREATE TABLE sales (region TEXT, amount INTEGER);
+            INSERT INTO sales VALUES ('N',100),('S',250),('N',50),('E',75);
+            SELECT region, SUM(amount) AS total FROM sales GROUP BY region
+            UNION ALL
+            SELECT 'ALL', SUM(amount) FROM sales;
+            ```
+            Output:
+            ```text
+            region | total
+            -------+------
+            E      | 75
+            N      | 150
+            S      | 250
+            ALL    | 475
+            (4 rows)
+            ```
+            MySQL: `GROUP BY region WITH ROLLUP`. PostgreSQL: `GROUP BY ROLLUP(region)`. SQLite has no ROLLUP.
+        - q: 'Query: Subtotals per region and product'
+          a: |
+            Emulate ROLLUP(region, product) with UNION ALL.
+            ```sql
+            CREATE TABLE sales (region TEXT, product TEXT, amount INTEGER);
+            INSERT INTO sales VALUES ('N','pen',10),('N','book',20),('S','pen',5),('S','pen',15);
+            SELECT region, product, SUM(amount) AS total FROM sales GROUP BY region, product
+            UNION ALL
+            SELECT region, 'subtotal', SUM(amount) FROM sales GROUP BY region
+            UNION ALL
+            SELECT 'ALL', 'grand total', SUM(amount) FROM sales
+            ORDER BY region, product;
+            ```
+            Output:
+            ```text
+            region | product     | total
+            -------+-------------+------
+            ALL    | grand total | 50
+            N      | book        | 20
+            N      | pen         | 10
+            N      | subtotal    | 30
+            S      | pen         | 20
+            S      | subtotal    | 20
+            (6 rows)
+            ```
+            PostgreSQL: `GROUP BY ROLLUP (region, product)` or `GROUPING SETS ((region, product), (region), ())`; `GROUPING()` tells subtotal rows apart.
+        - q: 'Query: Percentage of total per group'
+          a: |
+            Divide each group's sum by the overall sum from a scalar subquery.
+            ```sql
+            CREATE TABLE sales (region TEXT, amount INTEGER);
+            INSERT INTO sales VALUES ('N',100),('S',300),('E',100);
+            SELECT region, SUM(amount) AS total,
+                   ROUND(100.0 * SUM(amount) / (SELECT SUM(amount) FROM sales), 1) AS pct
+            FROM sales GROUP BY region ORDER BY pct DESC, region;
+            ```
+            Output:
+            ```text
+            region | total | pct
+            -------+-------+-----
+            S      | 300   | 60.0
+            E      | 100   | 20.0
+            N      | 100   | 20.0
+            (3 rows)
+            ```
+            With window functions: `100.0 * SUM(amount) / SUM(SUM(amount)) OVER ()`.
+        - q: 'Query: Percentage of total with a window over an aggregate'
+          a: |
+            A window function can wrap an aggregate: SUM(SUM(x)) OVER ().
+            ```sql
+            CREATE TABLE sales (region TEXT, amount INTEGER);
+            INSERT INTO sales VALUES ('N',100),('S',300),('E',100);
+            SELECT region, SUM(amount) AS total,
+                   ROUND(100.0 * SUM(amount) / SUM(SUM(amount)) OVER (), 1) AS pct
+            FROM sales GROUP BY region ORDER BY region;
+            ```
+            Output:
+            ```text
+            region | total | pct
+            -------+-------+-----
+            E      | 100   | 20.0
+            N      | 100   | 20.0
+            S      | 300   | 60.0
+            (3 rows)
+            ```
+            Works in PostgreSQL and MySQL 8 too.
+  advanced:
+    interview_questions:
+      blocks:
+      - type: heading
+        text: Harder grouping questions
+      - type: qa
+        items:
+        - q: '★ Query: Find duplicate emails (GROUP BY + HAVING)'
+          a: |
+            Group by the value and keep groups with more than one row.
+            ```sql
+            CREATE TABLE users (id INTEGER PRIMARY KEY, email TEXT);
+            INSERT INTO users VALUES (1,'a@x.com'),(2,'b@x.com'),(3,'a@x.com'),(4,'c@x.com'),(5,'b@x.com'),(6,'a@x.com');
+            SELECT email, COUNT(*) AS cnt FROM users GROUP BY email HAVING COUNT(*) > 1 ORDER BY cnt DESC;
+            ```
+            Output:
+            ```text
+            email   | cnt
+            --------+----
+            a@x.com | 3
+            b@x.com | 2
+            (2 rows)
+            ```
+            Same everywhere. Add `LOWER(TRIM(email))` to catch case/space variants.
+        - q: 'Query: Departments where every employee earns above 50000'
+          a: |
+            `MIN(x) > value` checks a condition for every row in the group.
+            ```sql
+            CREATE TABLE employees (id INTEGER PRIMARY KEY, dept TEXT, salary INTEGER);
+            INSERT INTO employees VALUES (1,'QA',60000),(2,'QA',52000),(3,'Dev',75000),(4,'Dev',45000),(5,'Ops',51000);
+            SELECT dept FROM employees GROUP BY dept HAVING MIN(salary) > 50000 ORDER BY dept;
+            ```
+            Output:
+            ```text
+            dept
+            ----
+            Ops
+            QA
+            (2 rows)
+            ```
+            Same everywhere. `MAX(x) < v` = "all below", `SUM(CASE…)=0` = "none match".
+        - q: 'Query: Groups where all rows have the same status'
+          a: |
+            COUNT(DISTINCT status) = 1 means one status for the whole group.
+            ```sql
+            CREATE TABLE builds (pipeline TEXT, status TEXT);
+            INSERT INTO builds VALUES ('api','PASS'),('api','PASS'),('ui','PASS'),('ui','FAIL'),('db','FAIL');
+            SELECT pipeline, MIN(status) AS status FROM builds GROUP BY pipeline HAVING COUNT(DISTINCT status) = 1 ORDER BY pipeline;
+            ```
+            Output:
+            ```text
+            pipeline | status
+            ---------+-------
+            api      | PASS
+            db       | FAIL
+            (2 rows)
+            ```
+            Same everywhere.
+        - q: 'Query: Customers who bought both products A and B'
+          a: |
+            Filter to the two products, then require both distinct values.
+            ```sql
+            CREATE TABLE purchases (customer TEXT, product TEXT);
+            INSERT INTO purchases VALUES ('ann','A'),('ann','B'),('bob','A'),('bob','A'),('cid','B'),('dee','A'),('dee','B'),('dee','C');
+            SELECT customer FROM purchases WHERE product IN ('A','B')
+            GROUP BY customer HAVING COUNT(DISTINCT product) = 2 ORDER BY customer;
+            ```
+            Output:
+            ```text
+            customer
+            --------
+            ann
+            dee
+            (2 rows)
+            ```
+            Same everywhere — a "relational division" pattern.
+        - q: 'Query: Customers who bought A but never B'
+          a: |
+            Conditional sums: at least one A and zero B.
+            ```sql
+            CREATE TABLE purchases (customer TEXT, product TEXT);
+            INSERT INTO purchases VALUES ('ann','A'),('ann','B'),('bob','A'),('cid','B'),('dee','A'),('dee','C');
+            SELECT customer FROM purchases GROUP BY customer
+            HAVING SUM(product='A') > 0 AND SUM(product='B') = 0 ORDER BY customer;
+            ```
+            Output:
+            ```text
+            customer
+            --------
+            bob
+            dee
+            (2 rows)
+            ```
+            `SUM(product='A')` works in SQLite and MySQL (boolean = 0/1). PostgreSQL needs `SUM(CASE WHEN product='A' THEN 1 ELSE 0 END)` or `bool_or(product='A')`.
+        - q: 'Query: Max of a count (department with the most employees)'
+          a: |
+            Group, order by the count and take the first; handle ties with a subquery.
+            ```sql
+            CREATE TABLE employees (id INTEGER PRIMARY KEY, dept TEXT);
+            INSERT INTO employees VALUES (1,'QA'),(2,'Dev'),(3,'QA'),(4,'Ops'),(5,'Dev'),(6,'QA'),(7,'Dev');
+            SELECT dept, COUNT(*) AS cnt FROM employees GROUP BY dept
+            HAVING COUNT(*) = (SELECT MAX(c) FROM (SELECT COUNT(*) AS c FROM employees GROUP BY dept));
+            ```
+            Output:
+            ```text
+            dept | cnt
+            -----+----
+            Dev  | 3
+            QA   | 3
+            (2 rows)
+            ```
+            `ORDER BY cnt DESC LIMIT 1` would hide the tie between QA and Dev. PostgreSQL needs an alias on the inner derived table (`AS t`); MySQL too.
+        - q: 'Query: Second-level aggregate (average of department totals)'
+          a: |
+            Aggregate an aggregate with a derived table.
+            ```sql
+            CREATE TABLE employees (id INTEGER PRIMARY KEY, dept TEXT, salary INTEGER);
+            INSERT INTO employees VALUES (1,'QA',60000),(2,'QA',50000),(3,'Dev',90000),(4,'Ops',40000);
+            SELECT AVG(dept_total) AS avg_dept_payroll FROM (SELECT dept, SUM(salary) AS dept_total FROM employees GROUP BY dept) AS t;
+            ```
+            Output:
+            ```text
+            avg_dept_payroll
+            ----------------
+            80000.0
+            (1 row)
+            ```
+            Same in MySQL/PostgreSQL. Nested aggregates like `AVG(SUM(x))` are not allowed directly.
+        - q: 'Query: Median with window functions'
+          a: |
+            SQLite has no MEDIAN; average the middle row(s) using ROW_NUMBER and COUNT.
+            ```sql
+            CREATE TABLE t (v INTEGER);
+            INSERT INTO t VALUES (7),(1),(3),(9),(4),(6);
+            SELECT AVG(v) AS median FROM (
+              SELECT v, ROW_NUMBER() OVER (ORDER BY v) AS rn, COUNT(*) OVER () AS n FROM t
+            ) WHERE rn IN ((n + 1) / 2, (n + 2) / 2);
+            ```
+            Output:
+            ```text
+            median
+            ------
+            5.0
+            (1 row)
+            ```
+            PostgreSQL: `PERCENTILE_CONT(0.5) WITHIN GROUP (ORDER BY v)`. MySQL has no median function — use this pattern.
+        - q: 'Query: Mode (most frequent value)'
+          a: |
+            Group, count, and take the largest count.
+            ```sql
+            CREATE TABLE answers (choice TEXT);
+            INSERT INTO answers VALUES ('B'),('A'),('B'),('C'),('B'),('A');
+            SELECT choice, COUNT(*) AS freq FROM answers GROUP BY choice ORDER BY freq DESC, choice LIMIT 1;
+            ```
+            Output:
+            ```text
+            choice | freq
+            -------+-----
+            B      | 3
+            (1 row)
+            ```
+            PostgreSQL also has `MODE() WITHIN GROUP (ORDER BY choice)`.
+        - q: 'Query: Histogram buckets'
+          a: |
+            Integer-divide to place values into buckets of 10.
+            ```sql
+            CREATE TABLE response_times (ms INTEGER);
+            INSERT INTO response_times VALUES (3),(8),(12),(15),(19),(22),(41),(44),(47);
+            SELECT (ms / 10) * 10 AS bucket_start, COUNT(*) AS cnt FROM response_times GROUP BY bucket_start ORDER BY bucket_start;
+            ```
+            Output:
+            ```text
+            bucket_start | cnt
+            -------------+----
+            0            | 2
+            10           | 3
+            20           | 1
+            40           | 3
+            (4 rows)
+            ```
+            MySQL `/` returns decimals — use `FLOOR(ms/10)*10` or `ms DIV 10 * 10`. PostgreSQL also has `width_bucket()`.
+        - q: 'Query: Total by bucket with CASE ranges'
+          a: |
+            Named buckets with CASE inside GROUP BY.
+            ```sql
+            CREATE TABLE employees (name TEXT, age INTEGER);
+            INSERT INTO employees VALUES ('a',22),('b',27),('c',34),('d',39),('e',45),('f',52),('g',24);
+            SELECT CASE WHEN age < 30 THEN 'under 30' WHEN age < 40 THEN '30-39' ELSE '40+' END AS band, COUNT(*) AS cnt
+            FROM employees GROUP BY band ORDER BY MIN(age);
+            ```
+            Output:
+            ```text
+            band     | cnt
+            ---------+----
+            under 30 | 3
+            30-39    | 2
+            40+      | 2
+            (3 rows)
+            ```
+            PostgreSQL rejects grouping by the alias when it clashes with a column name; repeating the CASE in GROUP BY is portable.
+        - q: 'Query: Latest row per group using MAX and a join'
+          a: |
+            Find each customer's most recent order with a join to the per-group MAX.
+            ```sql
+            CREATE TABLE orders (id INTEGER PRIMARY KEY, customer TEXT, order_date TEXT, amount INTEGER);
+            INSERT INTO orders VALUES (1,'ann','2026-01-01',10),(2,'ann','2026-02-01',20),(3,'bob','2026-01-15',30),(4,'bob','2026-01-10',40);
+            SELECT o.customer, o.order_date, o.amount
+            FROM orders o
+            JOIN (SELECT customer, MAX(order_date) AS last_date FROM orders GROUP BY customer) m
+              ON m.customer = o.customer AND m.last_date = o.order_date
+            ORDER BY o.customer;
+            ```
+            Output:
+            ```text
+            customer | order_date | amount
+            ---------+------------+-------
+            ann      | 2026-02-01 | 20
+            bob      | 2026-01-15 | 30
+            (2 rows)
+            ```
+            Portable to every database. Window version: ROW_NUMBER() OVER (PARTITION BY customer ORDER BY order_date DESC) = 1.

@@ -1,0 +1,346 @@
+slug: jmeter-samplers
+title: 'JMeter: Samplers — HTTP Request in Depth (and the Others)'
+summary: Samplers make the requests JMeter measures. Configure the HTTP Request sampler for GET, POST with a raw JSON body,
+  query strings, path variables, files and redirects; know the JDBC, JSR223 and Debug samplers.
+baseDifficulty: intermediate
+estMinutes: 30
+technologies:
+- performance-testing
+- java
+techVersionNote: JMeter 5.6.3 (Java 21, eclipse-temurin:21-jre) in Docker 29.10.1, non-GUI mode against the practice API;
+  plans run on 2026-12-07.
+provenance:
+  authorKind: ai
+  model: claude-opus-5-5
+  promptVersion: deep-devops-1
+prerequisites:
+- slug: load-testing-with-jmeter
+  strength: recommended
+- slug: jmeter-thread-groups
+  strength: recommended
+objectives:
+  beginner:
+  - Configure HTTP Request samplers.
+  - Send JSON bodies and query parameters.
+  intermediate:
+  - Pick the right sampler type.
+  - Name samplers for useful reports.
+references:
+- url: https://jmeter.apache.org/usermanual/component_reference.html#HTTP_Request
+  title: HTTP Request
+  publisher: Apache JMeter
+  isOfficial: true
+- url: https://jmeter.apache.org/usermanual/component_reference.html#JDBC_Request
+  title: JDBC Request
+  publisher: Apache JMeter
+  isOfficial: true
+- url: https://jmeter.apache.org/usermanual/build-web-test-plan.html
+  title: Building a Web Test Plan
+  publisher: Apache JMeter
+  isOfficial: true
+levels:
+  beginner:
+    what_is:
+      blocks:
+      - type: paragraph
+        text: 'A **sampler** sends one request and records one **sample**: elapsed time, latency, connect time, bytes, response
+          code and success. Everything else in JMeter (timers, assertions, extractors) attaches to samplers.'
+    why_exists:
+      blocks:
+      - type: paragraph
+        text: Samplers are the measured unit; their names become the rows of every report.
+      - type: callout
+        tone: tip
+        text: Modelling each API call or page request of a user journey, and occasionally a JDBC query to check the database
+          side.
+        title: When a tester uses this
+    analogy:
+      blocks:
+      - type: paragraph
+        text: A sampler is one question asked at a counter with a stopwatch running from the moment you speak until you have
+          the full answer.
+    simple_explanation:
+      blocks:
+      - type: table
+        headers:
+        - Sampler
+        - Use
+        rows:
+        - - HTTP Request
+          - REST APIs, web pages, file uploads — 95% of tests
+        - - JDBC Request
+          - SQL against a database (needs a JDBC Connection Configuration)
+        - - JSR223 Sampler
+          - Custom Groovy code measured as a sample
+        - - Debug Sampler
+          - Dumps variables/properties — for debugging, remove before load
+        - - Flow Control Action
+          - Pause, stop thread, start next iteration — not measured
+        - - TCP, JMS, SMTP, LDAP, FTP
+          - Other protocols
+    practical_implementation:
+      blocks:
+      - type: paragraph
+        text: All examples use one test plan, `books-journey.jmx`, against the practice books API from the API testing lessons
+          (running in a container named `ddo-api` on port 3480, on a Docker network `ddo-perf`). JMeter itself runs from a
+          small image so every reader gets the same version.
+      - type: heading
+        text: Worked example 1 — GET with query string and path variable
+      - type: paragraph
+        text: Server name and port come from HTTP Request Defaults (see the config elements lesson), so each sampler only
+          sets path and method.
+      - type: code
+        language: xml
+        caption: GET /books?author=${author}
+        code: |
+          <HTTPSamplerProxy guiclass="HttpTestSampleGui" testclass="HTTPSamplerProxy" testname="GET /books?author=">
+            <stringProp name="HTTPSampler.path">/books?author=${author}</stringProp>
+            <stringProp name="HTTPSampler.method">GET</stringProp>
+            <elementProp name="HTTPsampler.Arguments" elementType="Arguments" guiclass="HTTPArgumentsPanel" testclass="Arguments">
+              <collectionProp name="Arguments.arguments"/>
+            </elementProp>
+          </HTTPSamplerProxy>
+      - type: code
+        language: xml
+        caption: Path variable from an earlier extractor
+        code: |
+          <HTTPSamplerProxy guiclass="HttpTestSampleGui" testclass="HTTPSamplerProxy" testname="GET /books/:id">
+            <stringProp name="HTTPSampler.path">/books/${bookId}</stringProp>
+            <stringProp name="HTTPSampler.method">GET</stringProp>
+            <elementProp name="HTTPsampler.Arguments" elementType="Arguments" guiclass="HTTPArgumentsPanel" testclass="Arguments">
+              <collectionProp name="Arguments.arguments"/>
+            </elementProp>
+          </HTTPSamplerProxy>
+      - type: paragraph
+        text: Note the sampler **name** is `GET /books/:id`, not the real URL. All requests for different ids aggregate into
+          one report row — exactly what you want.
+      - type: heading
+        text: Worked example 2 — POST with a raw JSON body
+      - type: code
+        language: xml
+        caption: 'Body Data tab: postBodyRaw = true'
+        code: |
+          <HTTPSamplerProxy guiclass="HttpTestSampleGui" testclass="HTTPSamplerProxy" testname="POST /auth/login">
+            <stringProp name="HTTPSampler.path">/auth/login</stringProp>
+            <stringProp name="HTTPSampler.method">POST</stringProp>
+            <boolProp name="HTTPSampler.postBodyRaw">true</boolProp>
+            <elementProp name="HTTPsampler.Arguments" elementType="Arguments">
+              <collectionProp name="Arguments.arguments">
+                <elementProp name="" elementType="HTTPArgument">
+                  <boolProp name="HTTPArgument.always_encode">false</boolProp>
+                  <stringProp name="Argument.value">{"username":"${username}","password":"${password}"}</stringProp>
+                  <stringProp name="Argument.metadata">=</stringProp>
+                </elementProp>
+              </collectionProp>
+            </elementProp>
+          </HTTPSamplerProxy>
+      - type: paragraph
+        text: The Content-Type header comes from a Header Manager. Without it the API gets `text/plain` and typically answers
+          400 or 415.
+      - type: heading
+        text: Worked example 3 — methods without a body
+      - type: code
+        language: xml
+        caption: DELETE using the id created earlier
+        code: |
+          <HTTPSamplerProxy guiclass="HttpTestSampleGui" testclass="HTTPSamplerProxy" testname="DELETE /books/:id">
+            <stringProp name="HTTPSampler.path">/books/${createdId}</stringProp>
+            <stringProp name="HTTPSampler.method">DELETE</stringProp>
+            <elementProp name="HTTPsampler.Arguments" elementType="Arguments" guiclass="HTTPArgumentsPanel" testclass="Arguments">
+              <collectionProp name="Arguments.arguments"/>
+            </elementProp>
+          </HTTPSamplerProxy>
+      - type: code
+        language: bash
+        caption: Run the plan in non-GUI mode, write results and the HTML dashboard
+        code: |
+          docker build -t ddo-jmeter:5.6.3 .
+          docker run --rm --network ddo-perf -v "$PWD:/work" ddo-jmeter:5.6.3 \
+            -n -t books-journey.jmx -Jhost=ddo-api -Jport=3480 -Jusers=3 -Jloops=4 \
+            -l results.jtl -e -o report
+      - type: code
+        language: text
+        caption: Last summariser line of the run
+        code: |
+          summary =     91 in 00:00:04 =   21.6/s Avg:     3 Min:     1 Max:   105 Err:     0 (0.00%)
+      - type: table
+        headers:
+        - Label
+        - Samples
+        - Passed
+        - Avg ms
+        rows:
+        - - '`POST /reset`'
+          - '1'
+          - '1'
+          - '105'
+        - - '`POST /auth/login`'
+          - '3'
+          - '3'
+          - '8'
+        - - '`GET /books`'
+          - '12'
+          - '12'
+          - '3'
+        - - '`GET /books/:id`'
+          - '12'
+          - '12'
+          - '2'
+        - - '`Browse books`'
+          - '12'
+          - '12'
+          - '5'
+        - - '`GET /books?author=`'
+          - '24'
+          - '24'
+          - '2'
+        - - '`GET /books page`'
+          - '24'
+          - '24'
+          - '2'
+        - - '`POST /books`'
+          - '4'
+          - '4'
+          - '3'
+        - - '`DELETE /books/:id`'
+          - '4'
+          - '4'
+          - '2'
+        - - '`GET /health`'
+          - '6'
+          - '6'
+          - '2'
+        - - '`GET /books (after)`'
+          - '1'
+          - '1'
+          - '3'
+        caption: Per-label results from results.jtl (computed from the file)
+      - type: heading
+        text: Other HTTP Request options
+      - type: table
+        headers:
+        - Option
+        - When
+        rows:
+        - - Follow redirects / Redirect automatically
+          - Follow keeps each hop as a sub-result; automatically hides them
+        - - Use KeepAlive
+          - On (browser-like). Off only to test connection setup cost
+        - - Retrieve all embedded resources + parallel downloads
+          - 'Web pages: fetch images/CSS/JS like a browser'
+        - - Files Upload tab
+          - 'Multipart uploads: path, parameter name, MIME type'
+        - - Implementation HttpClient4
+          - Default; Java is the alternative
+        - - Timeouts (connect/response)
+          - Always set in load tests so hung requests fail instead of blocking threads
+    common_mistakes:
+      blocks:
+      - type: list
+        items:
+        - Leaving the real URL with ids as the sampler name — the report gets thousands of rows of one sample each.
+        - Typing JSON into Parameters instead of Body Data, so JMeter form-encodes it.
+        - Forgetting Content-Type for JSON.
+        - Leaving a Debug Sampler in the load test; it counts in throughput and error statistics.
+        - 'No timeouts: one hung request ties up a thread for minutes.'
+    exercises_beginner:
+      blocks:
+      - type: exercise
+        prompt: Add a sampler for `PUT /books/{id}` updating the title. What do you set?
+        solution: Method PUT, path `/books/${bookId}`, Body Data `{"title":"New title"}`, name `PUT /books/:id`; Content-Type
+          application/json via the Header Manager; an assertion on 200.
+      - type: exercise
+        prompt: Your API search uses `?author=Martin Fowler`. What happens to the space?
+        solution: In the path field you must encode it (`Martin%20Fowler`); or add it in the Parameters table with "URL Encode?"
+          ticked and JMeter encodes it.
+    interview_questions:
+      blocks:
+      - type: qa
+        items:
+        - q: What does a sample record?
+          a: Label, start time, elapsed (full response), latency (time to first byte), connect time, response code/message,
+            success flag, bytes sent/received, thread name, and failure message.
+        - q: Elapsed vs latency vs connect time?
+          a: 'Connect: TCP/TLS setup. Latency: request sent until first byte. Elapsed: until the last byte. Elapsed ≥ latency
+            ≥ connect.'
+        - q: How do you test file upload in JMeter?
+          a: HTTP Request with POST, "Use multipart/form-data", Files Upload tab with file path, parameter name and MIME type;
+            parameterise the path from CSV for different files.
+    topic_assessment:
+      blocks:
+      - type: qa
+        items:
+        - q: Where does a JSON request body go?
+          a: 'Body Data tab (raw body), with Content-Type: application/json set in a Header Manager.'
+        - q: Why name a sampler `GET /books/:id`?
+          a: So all ids aggregate into one report row.
+        - q: Which sampler runs SQL?
+          a: JDBC Request, with a JDBC Connection Configuration element.
+  intermediate:
+    internals:
+      blocks:
+      - type: paragraph
+        text: The HTTP sampler uses Apache HttpClient 4 by default. Connections are pooled per thread, which is why KeepAlive
+          and "Same user on each iteration" change connect-time numbers. JMeter measures from just before writing the request
+          until the last byte is read; response parsing for embedded resources is extra time recorded as sub-samples.
+      - type: paragraph
+        text: Sub-samples (redirect hops, embedded resources) appear as `label-0`, `label-1` in results. The dashboard can
+          include or exclude them.
+    practical_implementation:
+      blocks:
+      - type: heading
+        text: JDBC Request (not run here)
+      - type: code
+        language: text
+        caption: Typical setup
+        code: |
+          JDBC Connection Configuration: Variable Name = shopDb
+            Database URL = jdbc:postgresql://db:5432/shop
+            Driver class = org.postgresql.Driver   (put the driver jar in lib/)
+          JDBC Request: Variable Name = shopDb, Query Type = Select Statement
+            SELECT count(*) FROM orders WHERE customer_id = ?
+            Parameter values = ${customerId}, Parameter types = INTEGER
+      - type: callout
+        tone: warning
+        text: Not run in this lesson. Load-testing a database directly is rarely what testers need; it is more useful as a
+          check after an API load test (e.g. no duplicate orders).
+      - type: heading
+        text: Recording instead of writing
+      - type: paragraph
+        text: 'For web flows, the HTTP(S) Test Script Recorder (or a HAR import tool) can create samplers from browser traffic.
+          Recorded scripts always need cleanup: remove static resources and third-party calls, rename samplers, add correlation
+          and parameterisation.'
+    scenarios:
+      blocks:
+      - type: steps
+        items:
+        - title: Response time includes redirect
+          text: A login returns 302 → 200. With "Follow redirects" the parent sample's time includes both; look at sub-samples
+            to split them.
+        - title: 400 from a JSON POST that works in Postman
+          text: 'Compare headers: usually Content-Type missing, or JSON typed into Parameters so it was form-encoded.'
+        - title: Huge report with one row per URL
+          text: Samplers named after the dynamic URL. Rename to a template label.
+    common_mistakes:
+      blocks:
+      - type: list
+        items:
+        - Recording and replaying without removing hard-coded session ids or CSRF tokens.
+        - Retrieving embedded resources for an API test.
+        - Using JSR223 Sampler for logic that is not a real request, inflating throughput.
+    exercises_intermediate:
+      blocks:
+      - type: exercise
+        prompt: Model a page load that fetches HTML plus its images in parallel. Which settings?
+        solution: HTTP Request with "Retrieve All Embedded Resources", "Parallel downloads" = 6, a URL exclude pattern for
+          third-party domains, and a Cache Manager to model repeat visits.
+    interview_questions:
+      blocks:
+      - type: qa
+        items:
+        - q: How do you avoid measuring think time inside a transaction?
+          a: Timers run before samplers; in a Transaction Controller untick "Include duration of timer and pre-post processors
+            in generated sample" (the default).
+        - q: When would you use the JSR223 Sampler?
+          a: For a non-HTTP action that must be timed (e.g. a custom protocol client) — not for test data preparation, which
+            belongs in pre-processors or setUp.

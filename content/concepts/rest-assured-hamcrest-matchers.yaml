@@ -1,0 +1,191 @@
+slug: rest-assured-hamcrest-matchers
+title: 'REST Assured: Hamcrest Matchers for Body, Header and Status Assertions'
+summary: The Hamcrest matchers testers use daily with REST Assured — equality, numbers, strings, collections, maps, nulls, combinations — with the number-type traps and how to write a custom matcher.
+baseDifficulty: intermediate
+estMinutes: 30
+technologies:
+- api-testing
+- java
+techVersionNote: REST Assured 7.0.0 (json-path-gpath, xml-path-gpath), Jackson 2.23.0, JUnit 6.1.3, Java 17+. Written for the API labs; not yet run (audit pending).
+provenance:
+  authorKind: ai
+  model: claude-opus-5-5
+  promptVersion: deep-api-2
+prerequisites:
+- slug: api-practice-labs-setup
+  strength: required
+- slug: rest-assured-api-testing
+  strength: recommended
+objectives:
+  beginner:
+  - Choose the right Hamcrest matcher for each check.
+  - Compare numbers safely.
+  - Combine matchers and write a simple custom one.
+references:
+- url: https://hamcrest.org/JavaHamcrest/tutorial
+  title: Java Hamcrest tutorial
+  publisher: Hamcrest
+  isOfficial: true
+- url: https://github.com/rest-assured/rest-assured/wiki/Usage
+  title: REST Assured — Usage guide
+  publisher: REST Assured
+  isOfficial: true
+levels:
+  beginner:
+    what_is:
+      blocks:
+      - type: paragraph
+        text: 'REST Assured''s `then().body(path, matcher)` takes a **Hamcrest matcher**: an object that decides whether a value is acceptable and explains why not. `equalTo("Desk lamp")`, `greaterThan(0)`, `hasItem("office")`, `everyItem(...)`. The failure message names the path, the expected and the actual value, which makes failures quick to understand.'
+    why_exists:
+      blocks:
+      - type: heading
+        text: When a tester uses this
+      - type: list
+        items:
+        - Every body, header and status assertion in REST Assured.
+        - 'List checks: contains, order, every item.'
+        - Flexible checks on generated values (ids, dates, tokens).
+    simple_explanation:
+      blocks:
+      - type: table
+        caption: Matchers by need
+        headers:
+        - Need
+        - Matchers
+        rows:
+        - - Exact
+          - '`equalTo`, `is`, `not`'
+        - - Null / present
+          - '`nullValue`, `notNullValue`'
+        - - Numbers
+          - '`greaterThan`, `lessThanOrEqualTo`, `closeTo` (double), `comparesEqualTo` (BigDecimal)'
+        - - Strings
+          - '`containsString`, `startsWith`, `endsWith`, `matchesPattern`, `equalToIgnoringCase`, `emptyString`, `blankOrNullString`'
+        - - Lists
+          - '`hasItem`, `hasItems`, `contains` (exact, in order), `containsInAnyOrder`, `hasSize`, `empty`, `everyItem`'
+        - - Maps
+          - '`hasKey`, `hasEntry`, `aMapWithSize`'
+        - - Combine
+          - '`allOf`, `anyOf`, `both(...).and(...)`, `either(...).or(...)`'
+        - - Types
+          - '`instanceOf`, `isA`'
+      - type: callout
+        tone: warning
+        text: 'JSON numbers: `24.5` is read as Float, `59` as Integer, large integers as Long. `equalTo(24.5)` (a Double) fails against Float 24.5f. Use `equalTo(24.5f)`, `closeTo` after configuring doubles, or configure BigDecimal.'
+    practical_implementation:
+      blocks:
+      - type: paragraph
+        text: 'Start the API lab first (`node api-lab.mjs`, port 3461) — see *API Practice Labs: Setup*.'
+      - type: code
+        language: java
+        caption: src/test/java/com/example/api/HamcrestTest.java
+        code: |
+          package com.example.api;
+
+          import static io.restassured.RestAssured.*;
+          import static org.hamcrest.Matchers.*;
+          import static org.junit.jupiter.api.Assertions.*;
+
+          import io.restassured.config.JsonConfig;
+          import io.restassured.path.json.config.JsonPathConfig;
+          import java.math.BigDecimal;
+          import org.hamcrest.Description;
+          import org.hamcrest.Matcher;
+          import org.hamcrest.TypeSafeMatcher;
+          import org.junit.jupiter.api.Test;
+
+          class HamcrestTest extends LabTest {
+
+              @Test // Example 1: strings and nulls
+              void stringsAndNulls() {
+                  get("/products/2").then()
+                      .body("name", startsWith("USB"))
+                      .body("name", matchesPattern("[A-Za-z- ]+"))
+                      .body("category", equalToIgnoringCase("ELECTRONICS"))
+                      .body("description", nullValue());
+              }
+
+              @Test // Example 2: numbers, including the Float trap
+              void numbers() {
+                  get("/products/1").then()
+                      .body("price", equalTo(24.5f))                  // Float
+                      .body("stock", both(greaterThan(0)).and(lessThan(100)));
+              }
+
+              @Test // Example 3: BigDecimal instead of Float
+              void bigDecimal() {
+                  given().config(config().jsonConfig(JsonConfig.jsonConfig().numberReturnType(JsonPathConfig.NumberReturnType.BIG_DECIMAL)))
+                      .get("/products/2").then().body("price", comparesEqualTo(new BigDecimal("9.99")));
+              }
+
+              @Test // Example 4: collections
+              void collections() {
+                  given().queryParam("size", 10).get("/products").then()
+                      .body("items", hasSize(6))
+                      .body("items.category", hasItems("home", "office"))
+                      .body("items.id", contains(1, 2, 3, 4, 5, 6))
+                      .body("items.name", containsInAnyOrder("Stapler", "Notebook", "Desk lamp", "Headphones", "Plant pot", "USB-C cable"))
+                      .body("items.stock", everyItem(greaterThanOrEqualTo(0)));
+              }
+
+              @Test // Example 5: maps and combinations
+              void mapsAndCombinations() {
+                  get("/products/1").then()
+                      .body("$", hasKey("id"))
+                      .body("$", hasEntry("category", "home"))
+                      .body("$", not(hasKey("version")))                 // internal fields must not leak
+                      .body("category", anyOf(is("home"), is("office"), is("electronics")));
+              }
+
+              // Example 6: a custom matcher for a business rule
+              static Matcher<String> isSku() {
+                  return new TypeSafeMatcher<>() {
+                      @Override protected boolean matchesSafely(String s) { return s.matches("[A-Z]{2}-\\d{4}"); }
+                      @Override public void describeTo(Description d) { d.appendText("a SKU like AB-1234"); }
+                  };
+              }
+
+              @Test
+              void customMatcher() {
+                  given().contentType("application/json").body("{\"sku\":\"AB-1234\"}").post("/echo")
+                      .then().body("body.sku", isSku());
+              }
+          }
+    common_mistakes:
+      blocks:
+      - type: list
+        items:
+        - '**`equalTo(24.5)` on a JSON decimal.** Double versus Float — fails with a confusing message.'
+        - '**`contains` when order does not matter.** Use `containsInAnyOrder`.'
+        - '**`hasItems` when you mean exactly these items.** `hasItems` allows extra items.'
+        - '**Many small `body()` calls for one object.** Fine, but group related checks so failure output reads well.'
+    exercises_beginner:
+      blocks:
+      - type: exercise
+        prompt: Assert that the list of products has no duplicate ids.
+        solution: |
+          ```java
+          List<Integer> ids = given().queryParam("size", 10).get("/products").path("items.id");
+          assertEquals(ids.size(), new HashSet<>(ids).size());
+          ```
+          Or inside the path: `.body("items.id.unique().size()", equalTo(6))`.
+    interview_questions:
+      blocks:
+      - type: qa
+        items:
+        - q: contains versus hasItems?
+          a: contains requires exactly those items in that order; hasItems requires at least those items in any order.
+        - q: Why does equalTo(24.5) fail for a JSON 24.5?
+          a: REST Assured reads JSON decimals as Float by default; 24.5 in Java is a Double, and Float(24.5) does not equal Double(24.5).
+        - q: When would you write a custom matcher?
+          a: For a reusable business rule (SKU format, ISO date, currency) so many tests share one clear check with a good failure message.
+    topic_assessment:
+      blocks:
+      - type: qa
+        items:
+        - q: Matcher for 'every item in a list'?
+          a: '`everyItem(...)`.'
+        - q: Matcher that ignores order?
+          a: '`containsInAnyOrder`.'
+        - q: Matcher for BigDecimal equality ignoring scale?
+          a: '`comparesEqualTo`.'

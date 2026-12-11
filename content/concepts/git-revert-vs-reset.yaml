@@ -1,0 +1,206 @@
+slug: git-revert-vs-reset
+title: 'Git: Revert vs Reset (soft, mixed, hard)'
+summary: Undo commits safely with git revert on shared branches, and move a branch with git reset --soft, --mixed and --hard
+  on your own work — with exactly what each does to the staging area and files.
+baseDifficulty: intermediate
+estMinutes: 30
+technologies:
+- git
+techVersionNote: Git 2.45.2. Every command was run in a scratch repository on 2026-12-07; commit hashes will differ on your
+  machine.
+provenance:
+  authorKind: ai
+  model: claude-opus-5-5
+  promptVersion: deep-devops-1
+prerequisites:
+- slug: git-basics
+  strength: recommended
+objectives:
+  beginner:
+  - Revert a pushed commit.
+  - Use reset --soft, --mixed and --hard and predict the result.
+  intermediate:
+  - Choose between revert and reset based on who has the commit.
+  - Revert a merge commit.
+references:
+- url: https://git-scm.com/docs/git-revert
+  title: git-revert
+  publisher: git-scm.com
+  isOfficial: true
+- url: https://git-scm.com/docs/git-reset
+  title: git-reset
+  publisher: git-scm.com
+  isOfficial: true
+- url: https://git-scm.com/book/en/v2/Git-Tools-Reset-Demystified
+  title: 'Pro Git: Reset Demystified'
+  publisher: git-scm.com
+  isOfficial: true
+levels:
+  beginner:
+    what_is:
+      blocks:
+      - type: paragraph
+        text: '**Revert** adds a new commit that undoes an earlier one; history is kept. **Reset** moves the current branch
+          to another commit; commits after it disappear from the branch, and depending on the mode your staging area and files
+          change too.'
+    why_exists:
+      blocks:
+      - type: paragraph
+        text: A change that broke the test suite on main must be undone without rewriting history everyone shares — revert.
+          Your own last three local commits that were a dead end — reset.
+      - type: callout
+        tone: tip
+        text: Reverting the commit that bisect found broke checkout so main is green again; resetting your local branch to
+          `origin/main` after a failed experiment.
+        title: When a tester uses this
+    analogy:
+      blocks:
+      - type: paragraph
+        text: Revert is publishing a correction notice in the next edition. Reset is tearing out the last pages of your private
+          draft.
+    simple_explanation:
+      blocks:
+      - type: table
+        headers:
+        - Mode
+        - Branch moves
+        - Staging area
+        - Files on disk
+        rows:
+        - - '`reset --soft X`'
+          - 'yes'
+          - keeps the changes (staged)
+          - unchanged
+        - - '`reset --mixed X` (default)'
+          - 'yes'
+          - reset to X (changes unstaged)
+          - unchanged
+        - - '`reset --hard X`'
+          - 'yes'
+          - reset to X
+          - reset to X — edits lost
+        - - '`revert C`'
+          - new commit added
+          - —
+          - C's change undone
+    practical_implementation:
+      blocks:
+      - type: heading
+        text: Worked example 1 — the three reset modes
+      - type: code
+        language: bash
+        caption: Undo the last commit three different ways
+        code: |
+          git log --oneline -1
+          git reset -q --soft HEAD~1;  git status --short     # commit undone, change staged
+          git reset -q --mixed HEAD;   git status --short     # change unstaged
+          git reset -q --hard HEAD;    git status --short; echo "(change gone)"
+      - type: code
+        language: text
+        caption: Output
+        code: |
+          6db317f Run on edge
+          M  config.py
+           M config.py
+          (change gone)
+      - type: paragraph
+        text: 'Notice the column: `M ` (left) = staged, ` M` (right) = unstaged.'
+      - type: heading
+        text: Worked example 2 — revert a published commit
+      - type: code
+        language: bash
+        caption: Undo with a new commit
+        code: |
+          git revert --no-edit HEAD > /dev/null && git log --oneline -2
+      - type: code
+        language: text
+        caption: Output
+        code: |
+          2f43cd1 Revert "Run on edge"
+          6db317f Run on edge
+      - type: heading
+        text: Worked example 3 — throw away local work and match the server
+      - type: code
+        language: bash
+        caption: Reset to the remote branch
+        code: |
+          git fetch
+          git reset --hard origin/main      # local commits and edits on this branch are discarded
+      - type: callout
+        tone: warning
+        text: '`reset --hard` deletes uncommitted edits with no undo. Committed work can still be found in the reflog; uncommitted
+          changes cannot.'
+    common_mistakes:
+      blocks:
+      - type: list
+        items:
+        - '`reset --hard` on main after pushing, then force-pushing — teammates'' history breaks.'
+        - Using `reset --hard` to "unstage" and losing edits; use `git restore --staged`.
+        - Reverting a revert without understanding it brings the original change back.
+    exercises_beginner:
+      blocks:
+      - type: exercise
+        prompt: Squash your last three local commits into one.
+        solution: '`git reset --soft HEAD~3` then `git commit -m "..."`.'
+      - type: exercise
+        prompt: Commit `abc123` on main broke login tests. Undo it.
+        solution: '`git revert abc123`, push through a PR.'
+    interview_questions:
+      blocks:
+      - type: qa
+        items:
+        - q: Revert or reset for a bad commit on main?
+          a: Revert — it adds a commit and keeps shared history intact. Reset rewrites history.
+        - q: What is the default reset mode?
+          a: '`--mixed`.'
+    topic_assessment:
+      blocks:
+      - type: qa
+        items:
+        - q: Which reset mode keeps changes staged?
+          a: '`--soft`.'
+        - q: Can you recover a commit removed by reset --hard?
+          a: Yes, from `git reflog`, until it is garbage-collected.
+  intermediate:
+    internals:
+      blocks:
+      - type: paragraph
+        text: Reset writes the target hash into the branch ref (all modes), then copies the commit's tree into the index (mixed,
+          hard) and the working tree (hard). The old tip is saved in `ORIG_HEAD` and the reflog. Revert computes the reverse
+          diff of the commit and applies it with a three-way merge, so it can conflict like any merge. Reverting a merge needs
+          `-m 1` to say which parent's line is the main one; later re-merging that branch will not bring the reverted changes
+          back unless you revert the revert.
+    practical_implementation:
+      blocks:
+      - type: steps
+        items:
+        - title: Shared branch
+          text: Always `git revert`; open a PR so CI confirms the suite is green again.
+        - title: Own branch
+          text: '`reset --soft` to restructure commits, `reset --hard origin/x` to start over.'
+        - title: Single file
+          text: '`git restore --source=HEAD~2 path` instead of resetting the whole branch.'
+    scenarios:
+      blocks:
+      - type: qa
+        items:
+        - q: A merged PR broke the regression suite and the author is away.
+          a: '`git revert -m 1 <merge-hash>` via a PR; when the fix is ready the author must revert the revert, then add the
+            fix.'
+    common_mistakes:
+      blocks:
+      - type: list
+        items:
+        - Reverting a merge without `-m`.
+        - Restoring one file with reset instead of `git restore --source`.
+    exercises_intermediate:
+      blocks:
+      - type: exercise
+        prompt: Restore `tests/test_cart.py` to how it was two commits ago without touching other files.
+        solution: '`git restore --source=HEAD~2 tests/test_cart.py`, then commit.'
+    interview_questions:
+      blocks:
+      - type: qa
+        items:
+        - q: Why does re-merging a reverted branch not restore its changes?
+          a: Git sees those commits as already merged; the revert commit cancels them. You must revert the revert.

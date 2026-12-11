@@ -1,0 +1,662 @@
+slug: cucumber-hooks-tags-di-and-parallel
+title: Cucumber — Hooks, Tag Expressions, Dependency Injection, Parallel Runs and Reports
+summary: Run a Cucumber JVM suite like a framework owner — every hook type with order and tag conditions, the Scenario object, tag expressions and other filters, sharing state with PicoContainer and Spring, parallel scenarios with exclusive resources, report plugins, dry runs, snippets and re-running failed scenarios.
+baseDifficulty: advanced
+estMinutes: 60
+technologies: [java]
+techVersionNote: Written for Cucumber JVM 8.1.0 (cucumber-bom) with cucumber-picocontainer and cucumber-spring on Spring 7.1.0, JUnit Platform 6.1.3, Surefire 3.6.1, JDK 21. Examples not yet run.
+provenance:
+  authorKind: ai
+  model: claude-opus-5-5
+  promptVersion: deep-java-stack-1
+prerequisites:
+  - { slug: cucumber-gherkin-data-tables-and-parameter-types, strength: required }
+  - { slug: java-concurrency-for-testers, strength: recommended }
+objectives:
+  beginner:
+    - Use Before, After, BeforeStep, AfterStep, BeforeAll and AfterAll hooks with order and tag conditions.
+    - Use the Scenario object to read tags and status, attach screenshots and write log lines into reports.
+    - Select scenarios with tag expressions, names and line numbers.
+  intermediate:
+    - Share state between step classes with PicoContainer constructor injection or Spring with @ScenarioScope.
+    - Run scenarios in parallel safely, including exclusive resources for scenarios that cannot overlap.
+    - Produce HTML, JSON, JUnit XML and message reports, do dry runs, and re-run only failed scenarios.
+references:
+  - url: https://cucumber.io/docs/cucumber/api/
+    title: Cucumber — API reference (hooks, tags)
+    publisher: Cucumber
+    isOfficial: true
+  - url: https://github.com/cucumber/cucumber-jvm/tree/main/cucumber-junit-platform-engine
+    title: Cucumber JUnit Platform Engine (configuration options)
+    publisher: Cucumber
+    isOfficial: true
+  - url: https://github.com/cucumber/cucumber-jvm/tree/main/cucumber-picocontainer
+    title: cucumber-picocontainer
+    publisher: Cucumber
+    isOfficial: true
+  - url: https://github.com/cucumber/cucumber-jvm/tree/main/cucumber-spring
+    title: cucumber-spring
+    publisher: Cucumber
+    isOfficial: true
+  - url: https://cucumber.io/docs/cucumber/reporting/
+    title: Cucumber — Reporting
+    publisher: Cucumber
+    isOfficial: true
+
+levels:
+  beginner:
+    what_is:
+      blocks:
+        - type: paragraph
+          text: >-
+            Gherkin and step definitions describe *what* a scenario does. Everything around it — opening and closing a
+            browser, cleaning test data, sharing a logged-in user between step classes, choosing which scenarios run,
+            running them in parallel and producing reports — is configured with **hooks**, **tags**, **dependency
+            injection** and **Cucumber properties**. This lesson covers all of them for Cucumber JVM on the JUnit
+            Platform.
+        - type: table
+          caption: Hook annotations (io.cucumber.java)
+          headers: [Hook, Runs, Notes]
+          rows:
+            - ['`@BeforeAll` / `@AfterAll`', 'Once before / after all scenarios', '`public static void`; no tags, no Scenario parameter']
+            - ['`@Before`', 'Before each scenario (before Background)', 'Optional `Scenario` parameter; `value` = tag expression; `order` (default 10000, lower first)']
+            - ['`@After`', 'After each scenario, also when it failed', 'Runs in **reverse** order: higher `order` first']
+            - ['`@BeforeStep` / `@AfterStep`', 'Around every step', 'Screenshots after each step, timing']
+        - type: paragraph
+          text: >-
+            `@Before`, `@After`, `@BeforeStep` and `@AfterStep` also accept `name = "…"` (shown in reports). A hook
+            failing in `@Before` skips the scenario's steps; `@After` hooks still run.
+    why_exists:
+      blocks:
+        - type: paragraph
+          text: >-
+            A suite of 400 scenarios needs one place to start the browser, one place to capture evidence on failure,
+            a way to run only `@smoke` on pull requests, and enough speed that the nightly run finishes. Without hooks
+            and DI, every step class grows its own static driver and its own clean-up — which breaks as soon as
+            scenarios run in parallel.
+    analogy:
+      blocks:
+        - type: paragraph
+          text: >-
+            A scenario is a **flight**. `@BeforeAll` opens the airport in the morning, `@Before` is boarding and the
+            safety check, steps are the flight, `@AfterStep` is the black box recording every manoeuvre, and `@After`
+            is cleaning the cabin — whether the flight went well or not. Tags are the **destinations on the departure
+            board**, dependency injection is the **crew** that stays together for one flight, and parallel execution is
+            several runways.
+    simple_explanation:
+      blocks:
+        - type: heading
+          text: Tag expressions
+        - type: table
+          caption: Tag expression syntax
+          headers: [Expression, Selects]
+          rows:
+            - ['`@smoke`', 'Scenarios tagged smoke (tags inherit from Feature, Rule and Examples)']
+            - ['`not @wip`', 'Everything except wip']
+            - ['`@smoke and @api`', 'Both tags']
+            - ['`@ui or @api`', 'Either tag']
+            - ['`(@ui or @api) and not (@slow or @flaky)`', 'Parentheses group']
+            - ['`@ticket\(123\)`', 'Escaped brackets inside a tag']
+        - type: code
+          language: text
+          caption: Selecting scenarios from the command line
+          code: |
+            mvn test -Dcucumber.filter.tags="@smoke and not @wip"
+            mvn test -Dcucumber.filter.name="^Lending"                 # regex on scenario names
+            mvn test -Dcucumber.features="classpath:features/loans.feature:12"   # one scenario by line
+        - type: heading
+          text: The Scenario object
+        - type: list
+          items:
+            - '`getName()`, `getId()`, `getUri()`, `getLine()` — which scenario is running.'
+            - '`getSourceTagNames()` — its tags, e.g. to decide on a browser.'
+            - '`getStatus()`, `isFailed()` — in `@After`/`@AfterStep`.'
+            - '`attach(bytes, "image/png", "screenshot")` — evidence in HTML/JSON/message reports.'
+            - '`log("text")` — a text line in the report for this scenario.'
+    practical_implementation:
+      blocks:
+        - type: paragraph
+          text: >-
+            The project specifies an in-memory order service. A `World` object holds per-scenario state and is
+            injected by PicoContainer into every step class and the hooks.
+        - type: code
+          language: xml
+          caption: pom.xml
+          code: |
+            <?xml version="1.0" encoding="UTF-8"?>
+            <project xmlns="http://maven.apache.org/POM/4.0.0"
+                     xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+                     xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
+              <modelVersion>4.0.0</modelVersion>
+              <groupId>com.example</groupId>
+              <artifactId>cucumber-hooks-di</artifactId>
+              <version>1.0-SNAPSHOT</version>
+
+              <properties>
+                <maven.compiler.release>17</maven.compiler.release>
+                <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
+              </properties>
+
+              <dependencyManagement>
+                <dependencies>
+                  <dependency>
+                    <groupId>io.cucumber</groupId>
+                    <artifactId>cucumber-bom</artifactId>
+                    <version>8.1.0</version>
+                    <type>pom</type>
+                    <scope>import</scope>
+                  </dependency>
+                  <dependency>
+                    <groupId>org.junit</groupId>
+                    <artifactId>junit-bom</artifactId>
+                    <version>6.1.3</version>
+                    <type>pom</type>
+                    <scope>import</scope>
+                  </dependency>
+                </dependencies>
+              </dependencyManagement>
+
+              <dependencies>
+                <dependency>
+                  <groupId>io.cucumber</groupId>
+                  <artifactId>cucumber-java</artifactId>
+                  <scope>test</scope>
+                </dependency>
+                <dependency>
+                  <groupId>io.cucumber</groupId>
+                  <artifactId>cucumber-picocontainer</artifactId>
+                  <scope>test</scope>
+                </dependency>
+                <dependency>
+                  <groupId>io.cucumber</groupId>
+                  <artifactId>cucumber-junit-platform-engine</artifactId>
+                  <scope>test</scope>
+                </dependency>
+                <dependency>
+                  <groupId>org.junit.platform</groupId>
+                  <artifactId>junit-platform-suite</artifactId>
+                  <scope>test</scope>
+                </dependency>
+                <dependency>
+                  <groupId>org.junit.jupiter</groupId>
+                  <artifactId>junit-jupiter-api</artifactId>
+                  <scope>test</scope>
+                </dependency>
+                <!-- needed by the json/html report plugins in Cucumber 8 -->
+                <dependency>
+                  <groupId>com.fasterxml.jackson.core</groupId>
+                  <artifactId>jackson-databind</artifactId>
+                  <version>2.23.0</version>
+                  <scope>test</scope>
+                </dependency>
+                <dependency>
+                  <groupId>com.fasterxml.jackson.datatype</groupId>
+                  <artifactId>jackson-datatype-jdk8</artifactId>
+                  <version>2.23.0</version>
+                  <scope>test</scope>
+                </dependency>
+              </dependencies>
+
+              <build>
+                <plugins>
+                  <plugin>
+                    <groupId>org.apache.maven.plugins</groupId>
+                    <artifactId>maven-compiler-plugin</artifactId>
+                    <version>3.16.0</version>
+                  </plugin>
+                  <plugin>
+                    <groupId>org.apache.maven.plugins</groupId>
+                    <artifactId>maven-surefire-plugin</artifactId>
+                    <version>3.6.1</version>
+                  </plugin>
+                </plugins>
+              </build>
+            </project>
+        - type: code
+          language: java
+          caption: src/main/java/com/example/orders/OrderService.java
+          code: |
+            package com.example.orders;
+
+            import java.util.LinkedHashMap;
+            import java.util.Map;
+            import java.util.concurrent.atomic.AtomicInteger;
+
+            /** In-memory orders with a shared stock - the shared stock is why some scenarios must not overlap. */
+            public class OrderService {
+                private static final Map<String, Integer> STOCK = new LinkedHashMap<>();
+                private static final AtomicInteger NEXT_ID = new AtomicInteger(1000);
+
+                public static synchronized void resetStock(String sku, int quantity) {
+                    STOCK.put(sku, quantity);
+                }
+
+                public static synchronized int stock(String sku) {
+                    return STOCK.getOrDefault(sku, 0);
+                }
+
+                public synchronized String place(String customer, String sku, int quantity) {
+                    int left = stock(sku);
+                    if (quantity > left) {
+                        throw new IllegalStateException("Out of stock: " + sku);
+                    }
+                    STOCK.put(sku, left - quantity);
+                    return customer + "-" + NEXT_ID.incrementAndGet();
+                }
+            }
+        - type: code
+          language: java
+          caption: src/test/java/com/example/orders/RunCucumberTest.java
+          code: |
+            package com.example.orders;
+
+            import org.junit.platform.suite.api.IncludeEngines;
+            import org.junit.platform.suite.api.SelectPackages;
+            import org.junit.platform.suite.api.Suite;
+
+            /** Settings live in src/test/resources/junit-platform.properties. */
+            @Suite
+            @IncludeEngines("cucumber")
+            @SelectPackages("features")
+            public class RunCucumberTest { }
+        - type: code
+          language: properties
+          caption: src/test/resources/junit-platform.properties
+          code: |
+            cucumber.glue=com.example.orders.steps
+            cucumber.plugin=pretty, summary, \
+              html:target/cucumber/report.html, \
+              json:target/cucumber/report.json, \
+              junit:target/cucumber/junit.xml, \
+              rerun:target/cucumber/rerun.txt
+            cucumber.publish.quiet=true
+            cucumber.snippet-type=camelcase
+
+            # Parallel scenarios on 4 threads
+            cucumber.execution.parallel.enabled=true
+            cucumber.execution.parallel.config.strategy=fixed
+            cucumber.execution.parallel.config.fixed.parallelism=4
+            cucumber.execution.parallel.config.fixed.max-pool-size=4
+
+            # Scenarios tagged @stock never run at the same time as each other
+            cucumber.execution.exclusive-resources.stock.read-write=STOCK
+        - type: code
+          language: java
+          caption: src/test/java/com/example/orders/steps/World.java
+          code: |
+            package com.example.orders.steps;
+
+            import com.example.orders.OrderService;
+
+            import java.util.ArrayList;
+            import java.util.List;
+
+            /**
+             * Per-scenario state. PicoContainer creates ONE World per scenario and passes the same
+             * instance to every step class and hook class that asks for it in its constructor.
+             */
+            public class World {
+                public final OrderService orders = new OrderService();
+                public final List<String> placedOrders = new ArrayList<>();
+                public String customer;
+                public Exception lastError;
+            }
+        - type: code
+          language: java
+          caption: src/test/java/com/example/orders/steps/Hooks.java
+          code: |
+            package com.example.orders.steps;
+
+            import com.example.orders.OrderService;
+            import io.cucumber.java.After;
+            import io.cucumber.java.AfterAll;
+            import io.cucumber.java.AfterStep;
+            import io.cucumber.java.Before;
+            import io.cucumber.java.BeforeAll;
+            import io.cucumber.java.Scenario;
+
+            import java.nio.charset.StandardCharsets;
+
+            public class Hooks {
+                private final World world;
+
+                public Hooks(World world) {   // injected by PicoContainer
+                    this.world = world;
+                }
+
+                @BeforeAll
+                public static void startSuite() {
+                    System.out.println("BeforeAll: suite starts on " + Thread.currentThread().getName());
+                }
+
+                @Before(order = 1, name = "default customer")
+                public void defaultCustomer(Scenario scenario) {
+                    world.customer = "guest";
+                    scenario.log("customer=" + world.customer);
+                }
+
+                // Only for scenarios tagged @stock; order 2 runs after order 1
+                @Before(value = "@stock", order = 2)
+                public void fillStock() {
+                    OrderService.resetStock("BOOK-1", 3);
+                }
+
+                @AfterStep
+                public void evidenceOnFailedStep(Scenario scenario) {
+                    if (scenario.isFailed()) {
+                        String text = "orders so far: " + world.placedOrders;
+                        scenario.attach(text.getBytes(StandardCharsets.UTF_8), "text/plain", "state");
+                    }
+                }
+
+                // After hooks run in reverse order: order 20 runs before order 10
+                @After(order = 20)
+                public void reportStatus(Scenario scenario) {
+                    System.out.printf("After: %s -> %s %s on %s%n", scenario.getName(), scenario.getStatus(),
+                            scenario.getSourceTagNames(), Thread.currentThread().getName());
+                }
+
+                @After(order = 10)
+                public void cleanUp() {
+                    world.placedOrders.clear();
+                }
+
+                @AfterAll
+                public static void endSuite() {
+                    System.out.println("AfterAll: suite finished");
+                }
+            }
+        - type: code
+          language: java
+          caption: src/test/java/com/example/orders/steps/OrderSteps.java
+          code: |
+            package com.example.orders.steps;
+
+            import com.example.orders.OrderService;
+            import io.cucumber.java.en.Given;
+            import io.cucumber.java.en.Then;
+            import io.cucumber.java.en.When;
+
+            import static org.junit.jupiter.api.Assertions.assertEquals;
+            import static org.junit.jupiter.api.Assertions.assertNull;
+
+            public class OrderSteps {
+                private final World world;
+
+                public OrderSteps(World world) {
+                    this.world = world;
+                }
+
+                @Given("I am logged in as {word}")
+                public void loggedInAs(String customer) {
+                    world.customer = customer;
+                }
+
+                @When("I order {int} x {word}")
+                public void order(int quantity, String sku) {
+                    try {
+                        world.placedOrders.add(world.orders.place(world.customer, sku, quantity));
+                    } catch (IllegalStateException e) {
+                        world.lastError = e;
+                    }
+                }
+
+                @Then("the order is accepted")
+                public void accepted() {
+                    assertNull(world.lastError);
+                    assertEquals(1, world.placedOrders.size());
+                }
+
+                @Then("the order is refused with {string}")
+                public void refused(String message) {
+                    assertEquals(message, world.lastError.getMessage());
+                }
+
+                @Then("{int} x {word} are left in stock")
+                public void left(int quantity, String sku) {
+                    assertEquals(quantity, OrderService.stock(sku));
+                }
+            }
+        - type: code
+          language: java
+          caption: src/test/java/com/example/orders/steps/AccountSteps.java
+          code: |
+            package com.example.orders.steps;
+
+            import io.cucumber.java.en.Then;
+
+            import static org.junit.jupiter.api.Assertions.assertTrue;
+
+            /** A second step class sees the same World - that is what DI is for. */
+            public class AccountSteps {
+                private final World world;
+
+                public AccountSteps(World world) {
+                    this.world = world;
+                }
+
+                @Then("my order number starts with my name")
+                public void orderNumberStartsWithName() {
+                    assertTrue(world.placedOrders.get(0).startsWith(world.customer + "-"));
+                }
+            }
+        - type: code
+          language: gherkin
+          caption: src/test/resources/features/orders.feature
+          code: |
+            Feature: Placing orders
+
+              @smoke
+              Scenario: A guest orders a gift card
+                When I order 1 x GIFT-CARD
+                Then the order is refused with "Out of stock: GIFT-CARD"
+
+              @stock
+              Scenario: Ordering reduces stock
+                Given I am logged in as ana
+                When I order 2 x BOOK-1
+                Then the order is accepted
+                And my order number starts with my name
+                And 1 x BOOK-1 are left in stock
+
+              @stock @smoke
+              Scenario: Ordering more than the stock
+                Given I am logged in as ben
+                When I order 5 x BOOK-1
+                Then the order is refused with "Out of stock: BOOK-1"
+                And 3 x BOOK-1 are left in stock
+        - type: paragraph
+          text: >-
+            Both `@stock` scenarios reset and change the same static stock. With parallel execution enabled they would
+            interfere — the exclusive-resources setting (intermediate section) makes Cucumber run them one after the
+            other while other scenarios still run in parallel.
+    common_mistakes:
+      blocks:
+        - type: list
+          items:
+            - '**Static fields for scenario state.** They leak between scenarios and break in parallel. Use an injected World object.'
+            - '**Expecting `@After(order = 1)` to run first.** After hooks run from the highest order to the lowest. Put the screenshot hook (needs the browser) at a higher order than the hook that quits the browser.'
+            - '**Glue that includes hooks of another project.** `cucumber.glue` is a package prefix — `com.example` also loads `com.example.legacy.Hooks`.'
+            - '**Unquoted tag expressions in the shell.** `-Dcucumber.filter.tags=@smoke and not @wip` is split into several arguments.'
+            - '**Heavy work in `@BeforeStep`.** It runs for every step of every scenario.'
+    exercises_beginner:
+      blocks:
+        - type: exercise
+          prompt: Write a @Before hook that runs only for scenarios tagged @admin and sets world.customer to "admin", after the default-customer hook.
+          solution: |
+            ```java
+            @Before(value = "@admin", order = 3)
+            public void adminCustomer() {
+                world.customer = "admin";
+            }
+            ```
+            Any order above 1 runs after `defaultCustomer`.
+        - type: exercise
+          prompt: Write the tag expression for "smoke or api scenarios, but not wip and not those for ticket 42 (tagged @bug(42))".
+          solution: '`(@smoke or @api) and not (@wip or @bug\(42\))`'
+        - type: exercise
+          prompt: Attach a plain-text log of all placed orders to every failed scenario (not every failed step).
+          solution: |
+            ```java
+            @After(order = 30)
+            public void attachOrders(Scenario scenario) {
+                if (scenario.isFailed()) {
+                    scenario.attach(String.join("\n", world.placedOrders)
+                            .getBytes(StandardCharsets.UTF_8), "text/plain", "orders");
+                }
+            }
+            ```
+    topic_assessment:
+      blocks:
+        - type: qa
+          items:
+            - q: In which order do @After(order = 10) and @After(order = 20) run?
+              a: 'Order 20 first, then order 10 — After hooks run in reverse order.'
+            - q: Can a @BeforeAll hook take a Scenario parameter or a tag expression?
+              a: No. It is a static method that runs once for the whole run.
+            - q: Which property selects scenarios by tag in the JUnit Platform engine?
+              a: '`cucumber.filter.tags`.'
+  intermediate:
+    internals:
+      blocks:
+        - type: heading
+          text: Dependency injection options
+        - type: table
+          caption: Choosing a DI container
+          headers: [Module, How state is shared, Good for]
+          rows:
+            - ['`cucumber-picocontainer`', 'Constructor injection; a new instance of every glue class and its dependencies per scenario. Objects implementing `Startable`/`Disposable` get start/stop calls.', 'Most test frameworks — no configuration at all.']
+            - ['`cucumber-spring`', 'A Spring application context; one class with `@CucumberContextConfiguration` + Spring test annotations. Step classes are scenario-scoped beans; your own beans need `@ScenarioScope` to be per scenario.', 'Teams already using Spring (Boot) for clients, config and data access.']
+            - ['`cucumber-guice`, `cucumber-openejb`, `cucumber-cdi2`, `cucumber-jakarta-cdi`', 'Other containers', 'Existing Guice/CDI setups.']
+        - type: paragraph
+          text: >-
+            Only one DI module may be on the class path. Without any, Cucumber creates glue classes with their
+            no-argument constructors and they cannot share state except through statics.
+        - type: heading
+          text: Parallel execution
+        - type: list
+          items:
+            - '`cucumber.execution.parallel.enabled=true` runs **scenarios** (pickles) in parallel on the JUnit Platform''s fork-join pool; `strategy` `dynamic` (factor × cores), `fixed` (parallelism) or `custom`.'
+            - 'Each scenario still gets its own glue instances and World on its own thread — so injected state is safe, statics and singletons are not.'
+            - '`cucumber.execution.exclusive-resources.<tag-without-@>.read-write=NAME` (or `.read`) maps a tag to a lock: scenarios holding the same read-write lock never overlap.'
+            - 'A WebDriver per scenario thread: create it in a `@Before` hook stored in the World (or a ThreadLocal), quit it in `@After`.'
+            - 'Run-level limits still apply: thread count must match grid capacity and test-data isolation.'
+        - type: heading
+          text: Report and run options
+        - type: table
+          caption: Useful cucumber.* properties
+          headers: [Property, Purpose]
+          rows:
+            - ['`cucumber.plugin`', '`pretty`, `progress`, `summary`, `html:file`, `json:file`, `junit:file`, `message:file.ndjson`, `rerun:file`, `timeline:dir`, `usage:file`, `testng:file`, `teamcity`']
+            - ['`cucumber.execution.dry-run=true`', 'Match every step without executing it — finds undefined and ambiguous steps in seconds.']
+            - ['`cucumber.snippet-type`', '`underscore` or `camelcase` method names in printed snippets.']
+            - ['`cucumber.filter.tags` / `cucumber.filter.name`', 'Select scenarios.']
+            - ['`cucumber.features`', 'Override the selected features — paths, `file.feature:line` entries, comma-separated.']
+            - ['`cucumber.object-factory`', 'Choose the DI object factory explicitly.']
+            - ['`cucumber.junit-platform.naming-strategy`', '`short` or `long`; `long` gives unique names, which Surefire''s rerun feature needs.']
+            - ['`cucumber.publish.enabled` / `.quiet`', 'Publish to reports.cucumber.io / suppress the banner.']
+    practical_implementation:
+      blocks:
+        - type: heading
+          text: Re-running only failed scenarios
+        - type: paragraph
+          text: >-
+            The `rerun` plugin writes the location (`uri:line`) of every failed scenario to `target/cucumber/rerun.txt`.
+            A second CI step can feed those locations back through `cucumber.features`. Alternatively, Surefire's own
+            rerun works with the Cucumber engine when the long naming strategy is used.
+        - type: code
+          language: text
+          caption: Two ways to re-run failures (CI shell)
+          code: |
+            # 1) Rerun file: run once, then only the failures
+            mvn test || true
+            if [ -s target/cucumber/rerun.txt ]; then
+              mvn test -Dcucumber.features="$(tr '\n' ',' < target/cucumber/rerun.txt)"
+            fi
+
+            # 2) Surefire reruns failing scenarios in the same run, reports passes on rerun as flakes
+            mvn test -Dsurefire.rerunFailingTestsCount=1 -Dcucumber.junit-platform.naming-strategy=long
+        - type: heading
+          text: Dry run before the real run
+        - type: code
+          language: text
+          caption: Find undefined and ambiguous steps fast
+          code: |
+            mvn test -Dcucumber.execution.dry-run=true -Dcucumber.plugin=summary
+        - type: heading
+          text: The same World with Spring
+        - type: code
+          language: java
+          caption: Spring configuration for Cucumber (snippet; replace cucumber-picocontainer with cucumber-spring and spring-test)
+          code: |
+            @CucumberContextConfiguration
+            @SpringJUnitConfig(TestConfig.class)
+            public class CucumberSpringConfig { }
+
+            @Configuration
+            @ComponentScan("com.example.orders.steps")
+            class TestConfig {
+                @Bean
+                OrderService orderService() { return new OrderService(); }
+            }
+
+            @Component
+            @ScenarioScope            // a fresh World for every scenario
+            public class World { ... }
+
+            public class OrderSteps {
+                private final World world;
+                public OrderSteps(World world) { this.world = world; }   // constructor injection
+            }
+        - type: callout
+          tone: warning
+          text: >-
+            Without `@ScenarioScope` a Spring `@Component` is a singleton shared by all scenarios — and by all threads in
+            a parallel run. That is the most common cause of "scenarios pass alone and fail together" in Spring-based
+            Cucumber suites.
+        - type: heading
+          text: Cucumber with TestNG
+        - type: paragraph
+          text: >-
+            Older suites extend `AbstractTestNGCucumberTests` from `cucumber-testng`, with `@CucumberOptions` on the
+            runner and a `@DataProvider(parallel = true)` override for parallel scenarios. The module still exists in
+            8.1.0, but new projects should use the JUnit Platform engine shown here, which supports properties,
+            exclusive resources and IDE integration in one place.
+    scenarios:
+      blocks:
+        - type: qa
+          items:
+            - q: After enabling parallel execution, scenarios that create the same test user fail randomly.
+              a: Make test data unique per scenario (generated names stored in the World). Where a shared resource cannot be duplicated, tag those scenarios and map the tag to an exclusive read-write resource so they never overlap.
+            - q: The nightly run produces a 30 MB HTML report nobody opens; developers want failures in the pull request.
+              a: Publish the `junit` XML to the CI's test-report feature (failures appear inline), keep HTML as an artifact, and attach evidence only for failed steps/scenarios — not a screenshot after every step.
+            - q: A refactoring renamed many step texts. How do you check nothing is undefined before the 40-minute run?
+              a: Run with `cucumber.execution.dry-run=true` in an early CI stage; it fails within seconds on undefined or ambiguous steps.
+    common_mistakes:
+      blocks:
+        - type: list
+          items:
+            - '**Two DI modules on the class path** (e.g. picocontainer and spring). Cucumber stops with an error about more than one object factory.'
+            - '**Report plugins writing to the same file from several runners.** Each runner overwrites the other. Use one runner, or different file names.'
+            - '**Parallel scenarios plus a shared browser.** One `static WebDriver` used by four threads produces random failures. One driver per scenario, created in a hook.'
+            - '**Rerun loops without limit.** Re-running until green hides real defects. Re-run once, report flakes separately.'
+    exercises_intermediate:
+      blocks:
+        - type: exercise
+          prompt: Add a scenario tagged @stock that runs in parallel with the others. What guarantees that it does not run at the same time as "Ordering reduces stock"?
+          solution: 'The property `cucumber.execution.exclusive-resources.stock.read-write=STOCK`: every scenario tagged `@stock` takes the read-write lock `STOCK`, so at most one of them runs at a time. Scenarios without the tag are not affected.'
+        - type: exercise
+          prompt: Make the World class release a resource (for example a WebDriver) at the end of each scenario without writing an @After hook.
+          solution: |
+            ```java
+            public class World implements org.picocontainer.Disposable {
+                public WebDriver driver;
+                @Override public void dispose() {
+                    if (driver != null) driver.quit();
+                }
+            }
+            ```
+            PicoContainer (2.16, brought in by cucumber-picocontainer 8.1.0) calls `dispose()` when the scenario's objects are discarded. An `@After` hook is the alternative that works with every DI module.
+        - type: exercise
+          prompt: Configure the run so CI gets JUnit XML in target/cucumber-junit.xml and a message (ndjson) file for later report generation, but no console pretty output.
+          solution: '`cucumber.plugin=summary, junit:target/cucumber-junit.xml, message:target/cucumber-messages.ndjson`'

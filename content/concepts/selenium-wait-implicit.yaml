@@ -1,0 +1,308 @@
+slug: selenium-wait-implicit
+title: Selenium Implicit Wait — How It Works, What It Does Not Do, and Why Teams Avoid It
+summary: Set an implicit wait, see it retry findElement for late elements, see what it does not wait for (visibility, enabled
+  state), and measure how it slows down every check for an element's absence.
+baseDifficulty: intermediate
+estMinutes: 25
+technologies:
+- selenium
+- java
+- python
+techVersionNote: Selenium 4.54.0 (Java and Python), JUnit 6.1.3, Surefire 3.6.1, Java 21 (release 17), pytest 9.2.0, Chrome
+  158 headless.
+provenance:
+  authorKind: ai
+  model: claude-opus-5-5
+  promptVersion: deep-selenium-1
+prerequisites:
+- slug: selenium-waits
+  strength: recommended
+- slug: selenium-practice-widgets-site
+  strength: recommended
+objectives:
+  beginner:
+  - Set and reset an implicit wait and know what it waits for.
+  intermediate:
+  - Explain why implicit and explicit waits should not be mixed.
+references:
+- url: https://www.selenium.dev/documentation/webdriver/waits/#implicit-waits
+  title: Implicit waits
+  publisher: Selenium
+  isOfficial: true
+levels:
+  beginner:
+    what_is:
+      blocks:
+      - type: paragraph
+        text: 'An implicit wait is a session setting: `driver.manage().timeouts().implicitlyWait(Duration)` (Python `driver.implicitly_wait(seconds)`).
+          From then on, every `findElement` and `findElements` keeps searching until an element exists or the time is up.
+          The default is zero.'
+    why_exists:
+      blocks:
+      - type: paragraph
+        text: Pages build their content after the HTML arrives. Early WebDriver users needed a simple way to stop "element
+          not found" failures without writing waits everywhere. One line fixes many of them — and creates new problems, which
+          is why most teams now prefer explicit waits.
+    simple_explanation:
+      blocks:
+      - type: table
+        headers:
+        - Question
+        - Implicit wait
+        rows:
+        - - What does it wait for?
+          - The element to exist in the DOM (presence) — nothing else
+        - - Which calls?
+          - findElement and findElements, everywhere, for the whole session
+        - - Visible? Enabled? Text loaded?
+          - No — use explicit waits
+        - - Cost
+          - Every findElements that should be empty waits the full time
+        - - Mix with explicit waits?
+          - No — the Selenium documentation warns that mixing gives unpredictable wait times
+    practical_implementation:
+      blocks:
+      - type: callout
+        tone: note
+        text: 'Run the practice widgets site first (`node practice-widgets.mjs`, lesson selenium-practice-widgets-site). The
+          tests read its address from the `WIDGETS_URL` environment variable and default to http://localhost:3335. Java: `mvn
+          test -Dtest=ClassName`. Python: `pip install selenium pytest`, then `pytest tests/` from the project folder.'
+      - type: code
+        language: xml
+        caption: pom.xml
+        code: |
+          <?xml version="1.0" encoding="UTF-8"?>
+          <project xmlns="http://maven.apache.org/POM/4.0.0">
+            <modelVersion>4.0.0</modelVersion>
+            <groupId>com.example</groupId>
+            <artifactId>widget-tests</artifactId>
+            <version>1.0-SNAPSHOT</version>
+
+            <properties>
+              <maven.compiler.release>17</maven.compiler.release>
+              <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
+            </properties>
+
+            <dependencies>
+              <dependency>
+                <groupId>org.seleniumhq.selenium</groupId>
+                <artifactId>selenium-java</artifactId>
+                <version>4.54.0</version>
+                <scope>test</scope>
+              </dependency>
+              <dependency>
+                <groupId>org.junit.jupiter</groupId>
+                <artifactId>junit-jupiter</artifactId>
+                <version>6.1.3</version>
+                <scope>test</scope>
+              </dependency>
+            </dependencies>
+
+            <build>
+              <plugins>
+                <plugin>
+                  <groupId>org.apache.maven.plugins</groupId>
+                  <artifactId>maven-surefire-plugin</artifactId>
+                  <version>3.6.1</version>
+                </plugin>
+              </plugins>
+            </build>
+          </project>
+      - type: code
+        language: java
+        caption: src/test/java/com/example/widgets/WidgetsBase.java
+        code: |
+          package com.example.widgets;
+
+          import java.time.Duration;
+          import org.junit.jupiter.api.AfterEach;
+          import org.junit.jupiter.api.BeforeEach;
+          import org.openqa.selenium.WebDriver;
+          import org.openqa.selenium.chrome.ChromeDriver;
+          import org.openqa.selenium.chrome.ChromeOptions;
+          import org.openqa.selenium.support.ui.WebDriverWait;
+
+          /** Starts a headless Chrome for each test and points it at the practice widgets site. */
+          abstract class WidgetsBase {
+
+              static final String BASE_URL = System.getenv().getOrDefault("WIDGETS_URL", "http://localhost:3335");
+              WebDriver driver;
+              WebDriverWait wait;
+
+              ChromeOptions options() {
+                  return new ChromeOptions().addArguments("--headless=new", "--window-size=1280,900");
+              }
+
+              @BeforeEach
+              void startBrowser() {
+                  driver = new ChromeDriver(options());
+                  wait = new WebDriverWait(driver, Duration.ofSeconds(5));
+              }
+
+              @AfterEach
+              void quitBrowser() {
+                  if (driver != null) {
+                      driver.quit();
+                  }
+              }
+
+              void open(String path) {
+                  driver.get(BASE_URL + path);
+              }
+          }
+      - type: code
+        language: python
+        caption: tests/conftest.py
+        code: |
+          import os
+
+          import pytest
+          from selenium import webdriver
+          from selenium.webdriver.support.ui import WebDriverWait
+
+          BASE_URL = os.environ.get("WIDGETS_URL", "http://localhost:3335")
+
+
+          @pytest.fixture
+          def driver():
+              options = webdriver.ChromeOptions()
+              options.add_argument("--headless=new")
+              options.add_argument("--window-size=1280,900")
+              driver = webdriver.Chrome(options=options)
+              yield driver
+              driver.quit()
+
+
+          @pytest.fixture
+          def wait(driver):
+              return WebDriverWait(driver, 5)
+
+
+          @pytest.fixture
+          def open_page(driver):
+              return lambda path: driver.get(BASE_URL + path)
+      - type: code
+        language: java
+        caption: src/test/java/com/example/widgets/ImplicitWaitTest.java
+        code: |
+          package com.example.widgets;
+
+          import static org.junit.jupiter.api.Assertions.assertEquals;
+          import static org.junit.jupiter.api.Assertions.assertFalse;
+          import static org.junit.jupiter.api.Assertions.assertTrue;
+
+          import java.time.Duration;
+          import org.junit.jupiter.api.Test;
+          import org.openqa.selenium.By;
+          import org.openqa.selenium.WebElement;
+
+          class ImplicitWaitTest extends WidgetsBase {
+
+              @Test
+              void implicitWaitRetriesFindElementUntilTheElementExists() {
+                  driver.manage().timeouts().implicitlyWait(Duration.ofSeconds(5));
+                  open("/dynamic");
+
+                  // #delayed is added to the page after 2 s; findElement keeps looking for up to 5 s.
+                  assertEquals("I appeared after 2 s", driver.findElement(By.id("delayed")).getText());
+              }
+
+              @Test
+              void implicitWaitDoesNotWaitForVisibleOrEnabled() {
+                  driver.manage().timeouts().implicitlyWait(Duration.ofSeconds(5));
+                  open("/dynamic");
+
+                  WebElement late = driver.findElement(By.id("enable-later")); // exists at once, so no waiting at all
+                  assertFalse(late.isEnabled());                               // ...and it is still disabled
+              }
+
+              @Test
+              void implicitWaitMakesEveryAbsenceCheckSlow() {
+                  driver.manage().timeouts().implicitlyWait(Duration.ofSeconds(3));
+                  open("/forms");
+
+                  long start = System.nanoTime();
+                  assertTrue(driver.findElements(By.id("no-such-element")).isEmpty());
+                  long millis = Duration.ofNanos(System.nanoTime() - start).toMillis();
+
+                  assertTrue(millis >= 3000, "findElements waited " + millis + " ms before returning an empty list");
+              }
+
+              @Test
+              void readAndResetTheImplicitWait() {
+                  driver.manage().timeouts().implicitlyWait(Duration.ofSeconds(2));
+                  assertEquals(Duration.ofSeconds(2), driver.manage().timeouts().getImplicitWaitTimeout());
+
+                  driver.manage().timeouts().implicitlyWait(Duration.ZERO);    // back to the default: no implicit waiting
+                  assertEquals(Duration.ZERO, driver.manage().timeouts().getImplicitWaitTimeout());
+              }
+          }
+      - type: code
+        language: python
+        caption: tests/test_implicit_wait.py
+        code: |
+          import time
+
+          from selenium.webdriver.common.by import By
+
+
+          def test_implicit_wait_finds_a_late_element(driver, open_page):
+              driver.implicitly_wait(5)
+              open_page("/dynamic")
+              assert driver.find_element(By.ID, "delayed").text == "I appeared after 2 s"
+
+
+          def test_implicit_wait_slows_down_absence_checks(driver, open_page):
+              driver.implicitly_wait(3)
+              open_page("/forms")
+              start = time.monotonic()
+              assert driver.find_elements(By.ID, "no-such-element") == []
+              assert time.monotonic() - start >= 3
+      - type: callout
+        tone: tip
+        text: 'When a tester uses this: If you inherit a framework with an implicit wait, know that absence checks ("the error
+          message is not shown") each cost the full timeout, and that clicks can still fail on elements that exist but are
+          hidden or disabled. In new frameworks, leave it at zero and use explicit waits.'
+    common_mistakes:
+      blocks:
+      - type: list
+        items:
+        - '**Expecting an implicit wait to wait for visibility** — you get `ElementNotInteractableException` on a present
+          but hidden element.'
+        - '**Setting a long implicit wait and checking that something is absent** — each check takes the whole timeout.'
+        - '**Mixing implicit and explicit waits** — an explicit wait''s polling calls findElement, which itself waits implicitly;
+          timeouts add up unpredictably.'
+        - '**Setting it again in every test** — it is a session setting; set it once where the driver is created (or not at
+          all).'
+    exercises_beginner:
+      blocks:
+      - type: exercise
+        prompt: With a 5 s implicit wait, does `driver.findElement(By.id("enable-later")).click()` on /dynamic wait for the
+          button to be enabled?
+        solution: No. The button exists immediately, so findElement returns at once; the click on the disabled button does
+          nothing. Use `elementToBeClickable`.
+    topic_assessment:
+      blocks:
+      - type: qa
+        items:
+        - q: What is the default implicit wait?
+          a: Zero — findElement fails immediately when nothing matches.
+  intermediate:
+    internals:
+      blocks:
+      - type: paragraph
+        text: The implicit wait is the W3C `implicit` session timeout. The browser driver, not the Selenium client, retries
+          the element search until the timeout. Because it happens inside the driver, the client cannot add conditions such
+          as visibility, and every call — including those an explicit wait makes while polling — is affected.
+    scenarios:
+      blocks:
+      - type: paragraph
+        text: A suite with a 20 s implicit wait took 3 hours. Most of the time went into negative checks ("no error banner"),
+          each waiting 20 s. Removing the implicit wait and adding explicit waits where content really was late brought the
+          run under 40 minutes.
+    exercises_intermediate:
+      blocks:
+      - type: exercise
+        prompt: Rewrite the slow absence check without an implicit wait but still tolerant of late errors.
+        solution: Set the implicit wait to zero and use `new WebDriverWait(driver, Duration.ofSeconds(2)).until(ExpectedConditions.invisibilityOfElementLocated(By.id("error")))`
+          — it returns as soon as the element is absent or hidden.

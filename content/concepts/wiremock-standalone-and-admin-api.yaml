@@ -1,0 +1,196 @@
+slug: wiremock-standalone-and-admin-api
+title: 'WireMock: Standalone Server, JSON Mappings, Admin API and Recording'
+summary: How to run WireMock as a standalone server or Docker container for manual testers, front-end teams and other languages, define stubs as JSON mapping files, control it through the admin REST API, and record stubs from a real API.
+baseDifficulty: intermediate
+estMinutes: 30
+technologies:
+- api-testing
+- java
+techVersionNote: WireMock 3.13.2 (wiremock-standalone), JUnit 6.1.3, Jackson 2.23.0, Java 17+. Not yet run (audit pending).
+provenance:
+  authorKind: ai
+  model: claude-opus-5-5
+  promptVersion: deep-api-2
+prerequisites:
+- slug: wiremock-stubbing-and-request-matching
+  strength: required
+- slug: api-testing-fundamentals
+  strength: required
+objectives:
+  beginner:
+  - Run WireMock standalone with mapping files.
+  - Create and inspect stubs through the admin API.
+  - Record stubs from a real API.
+references:
+- url: https://wiremock.org/docs/standalone/
+  title: WireMock — Standalone
+  publisher: WireMock
+  isOfficial: true
+- url: https://wiremock.org/docs/standalone/admin-api-reference/
+  title: WireMock — Admin API reference
+  publisher: WireMock
+  isOfficial: true
+- url: https://wiremock.org/docs/
+  title: WireMock documentation
+  publisher: WireMock
+  isOfficial: true
+levels:
+  beginner:
+    what_is:
+      blocks:
+      - type: paragraph
+        text: WireMock does not have to live inside Java tests. The **standalone** JAR or the official Docker image runs it as a normal HTTP server. Stubs are JSON **mapping files** in a `mappings/` folder (bodies in `__files/`), and everything — stubs, requests received, scenarios — can be managed through the **admin API** under `/__admin`. That makes one mock usable by Postman collections, front-end developers, manual testers and test suites in any language.
+    why_exists:
+      blocks:
+      - type: heading
+        text: When a tester uses this
+      - type: list
+        items:
+        - Shared mock environments for teams.
+        - Manual and exploratory testing against controlled responses.
+        - Front-end or mobile work before the back-end is ready.
+        - Recording real traffic to seed realistic stubs.
+    simple_explanation:
+      blocks:
+      - type: table
+        caption: Admin API
+        headers:
+        - Request
+        - Purpose
+        rows:
+        - - '`POST /__admin/mappings`'
+          - Create a stub
+        - - '`GET /__admin/mappings`'
+          - List stubs
+        - - '`POST /__admin/mappings/reset`'
+          - Back to the mapping files
+        - - '`GET /__admin/requests`'
+          - Requests received
+        - - '`POST /__admin/requests/count`'
+          - Count matching requests (verification)
+        - - '`GET /__admin/requests/unmatched`'
+          - Unmatched requests
+        - - '`POST /__admin/recordings/start` / `stop`'
+          - Record from a real API
+        - - '`POST /__admin/scenarios/reset`'
+          - Reset scenario state
+    practical_implementation:
+      blocks:
+      - type: code
+        language: bash
+        caption: Run standalone (Java) or in Docker on port 3467 (Example 1)
+        code: |+
+          # Java: download wiremock-standalone-3.13.2.jar from Maven Central, then:
+          java -jar wiremock-standalone-3.13.2.jar --port 3467 --root-dir ./wiremock --global-response-templating
+
+          # Docker:
+          docker run --rm -p 3467:8080 -v "$PWD/wiremock:/home/wiremock" wiremock/wiremock:3.13.2 --global-response-templating
+
+      - type: code
+        language: json
+        caption: wiremock/mappings/get-rate.json (Example 2)
+        code: |+
+          {
+            "request": {
+              "method": "GET",
+              "urlPathPattern": "/v1/rates/[A-Z]{3}",
+              "headers": { "Accept": { "contains": "json" } }
+            },
+            "response": {
+              "status": 200,
+              "headers": { "Content-Type": "application/json" },
+              "jsonBody": { "currency": "{{request.pathSegments.[2]}}", "rate": 1.08, "asOf": "{{now format='yyyy-MM-dd'}}" }
+            }
+          }
+
+      - type: code
+        language: json
+        caption: wiremock/mappings/get-rate-unknown.json — a negative stub with higher priority (Example 3)
+        code: |+
+          {
+            "priority": 1,
+            "request": { "method": "GET", "urlPath": "/v1/rates/XXX" },
+            "response": { "status": 404, "jsonBody": { "error": "unknown currency" } }
+          }
+
+      - type: code
+        language: bash
+        caption: Use it and manage it with curl (Example 4)
+        code: |+
+          curl -s -H "Accept: application/json" localhost:3467/v1/rates/EUR
+          # {"currency":"EUR","rate":1.08,"asOf":"2026-12-07"}
+
+          # add a stub at runtime
+          curl -s -X POST localhost:3467/__admin/mappings -d '{
+            "request": {"method": "POST", "url": "/v1/charges"},
+            "response": {"status": 503, "headers": {"Retry-After": "1"}}
+          }'
+
+          # what did the system under test send?
+          curl -s localhost:3467/__admin/requests | head -c 600
+          curl -s -X POST localhost:3467/__admin/requests/count -d '{"method":"POST","url":"/v1/charges"}'
+          # {"count":1}
+
+          # back to the files
+          curl -s -X POST localhost:3467/__admin/mappings/reset
+
+      - type: code
+        language: bash
+        caption: Record stubs from a real API (Example 5)
+        code: |+
+          curl -s -X POST localhost:3467/__admin/recordings/start -d '{"targetBaseUrl": "http://localhost:3333"}'
+          curl -s localhost:3467/books/1          # goes through WireMock to the real books API and is recorded
+          curl -s -X POST localhost:3467/__admin/recordings/stop
+          ls wiremock/mappings                    # new mapping files, e.g. books_1-....json
+
+      - type: code
+        language: java
+        caption: Using the remote server from Java (Example 6)
+        code: |+
+          import static com.github.tomakehurst.wiremock.client.WireMock.*;
+
+          WireMock remote = new WireMock("localhost", 3467);
+          remote.register(get("/v1/health").willReturn(ok("up")));
+          // ... run the system under test ...
+          remote.verifyThat(exactly(1), getRequestedFor(urlEqualTo("/v1/health")));
+
+    common_mistakes:
+      blocks:
+      - type: list
+        items:
+        - '**Recorded stubs kept forever.** They copy tokens, personal data and timestamps — clean them before committing.'
+        - '**A shared mock server mutated by several test runs.** Reset it, or give each run its own instance.'
+        - '**Exposing the admin API publicly.** Anyone could change the mock; bind it to internal networks.'
+        - '**Mappings that drift from the real API.** Re-record or back them with contract tests.'
+    exercises_beginner:
+      blocks:
+      - type: exercise
+        prompt: 'Write a mapping file that returns 429 with `Retry-After: 30` for any request carrying header `X-Client-Id: noisy`.'
+        solution: |
+          ```json
+          {
+            "priority": 1,
+            "request": { "urlPattern": ".*", "headers": { "X-Client-Id": { "equalTo": "noisy" } } },
+            "response": { "status": 429, "headers": { "Retry-After": "30" } }
+          }
+          ```
+    interview_questions:
+      blocks:
+      - type: qa
+        items:
+        - q: Why run WireMock standalone?
+          a: So teams and tools in any language (Postman, front-end, manual testers) can share the same controllable mock.
+        - q: Where do mapping files go?
+          a: In `mappings/` under the root directory; response body files in `__files/`.
+        - q: What does recording do?
+          a: WireMock proxies requests to a real API and saves the responses as mapping files for later playback.
+    topic_assessment:
+      blocks:
+      - type: qa
+        items:
+        - q: Admin endpoint to list stubs?
+          a: '`GET /__admin/mappings`.'
+        - q: Admin endpoint for unmatched requests?
+          a: '`GET /__admin/requests/unmatched`.'
+        - q: Option to enable templating globally?
+          a: '`--global-response-templating`.'

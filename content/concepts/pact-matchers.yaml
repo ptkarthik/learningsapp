@@ -1,0 +1,212 @@
+slug: pact-matchers
+title: 'Pact: Matchers — Types, Regex, Arrays and Flexible Contracts'
+summary: 'How Pact matchers keep contracts strict about shape and loose about data: type matchers, regex, dates, numbers, eachLike/minArrayLike, header matching, and the tolerant-reader rules for what to include.'
+baseDifficulty: intermediate
+estMinutes: 35
+technologies:
+- api-testing
+- java
+techVersionNote: Pact JVM 4.7.7 (junit5 consumer/provider, Pact spec V4), JUnit 6.1.3 via junit-bom, Java 17+. Not yet run (audit pending).
+provenance:
+  authorKind: ai
+  model: claude-opus-5-5
+  promptVersion: deep-api-2
+prerequisites:
+- slug: pact-consumer-tests
+  strength: required
+- slug: wiremock-stubbing-and-request-matching
+  strength: recommended
+objectives:
+  beginner:
+  - Choose matchers instead of exact values.
+  - Describe arrays and nested objects.
+  - Match headers with regex.
+references:
+- url: https://docs.pact.io/getting_started/matching
+  title: Pact — Matching
+  publisher: Pact Foundation
+  isOfficial: true
+- url: https://docs.pact.io/implementation_guides/jvm/consumer/junit5
+  title: Pact JVM — JUnit 5 consumer
+  publisher: Pact Foundation
+  isOfficial: true
+levels:
+  beginner:
+    what_is:
+      blocks:
+      - type: paragraph
+        text: 'A contract with exact values ("title is Clean Code") only passes if the provider has exactly that data. **Matchers** describe the rule instead: "title is a string", "id is an integer", "date looks like yyyy-MM-dd", "items is a list of at least one element shaped like this". The example value is used by the mock server during consumer tests; the rule is what the provider must satisfy.'
+    why_exists:
+      blocks:
+      - type: heading
+        text: When a tester uses this
+      - type: list
+        items:
+        - Every response body in a pact.
+        - IDs, timestamps and generated values.
+        - Lists whose length varies.
+        - Headers with optional parameters (charset).
+    simple_explanation:
+      blocks:
+      - type: table
+        caption: PactDslJsonBody matchers
+        headers:
+        - Matcher
+        - Rule
+        rows:
+        - - '`stringType(name, example)`'
+          - Any string
+        - - '`integerType`, `decimalType`, `numberType`'
+          - Number kinds
+        - - '`booleanType`'
+          - true/false
+        - - '`stringMatcher(name, regex, example)`'
+          - Regex
+        - - '`date(name, format, example)`, `datetime(...)`'
+          - Date formats
+        - - '`uuid(name)`'
+          - UUID format
+        - - '`stringValue(name, value)`'
+          - Exact value (use rarely, e.g. enums that matter)
+        - - '`eachLike(name)` ... `closeObject().closeArray()`'
+          - Array, each element like the example
+        - - '`minArrayLike(name, n)`'
+          - At least n elements
+        - - '`object(name)` ... `closeObject()`'
+          - Nested object
+        - - '`nullValue(name)`'
+          - Explicit null
+      - type: callout
+        tone: note
+        text: 'Pact follows Postel''s law: the provider may return **extra fields** the consumer did not mention — they are ignored. Fields in the contract must be present and match.'
+    practical_implementation:
+      blocks:
+      - type: paragraph
+        text: 'The examples use the `shop-contract-tests` project from Pact: Consumer Tests (its `pom.xml` and `BooksClient`). The consumer is the shop; the provider is the practice books API (port 3333).'
+      - type: code
+        language: java
+        caption: src/test/java/com/example/shop/MatchersPactTest.java
+        code: |+
+          package com.example.shop;
+
+          import static org.junit.jupiter.api.Assertions.*;
+
+          import au.com.dius.pact.consumer.MockServer;
+          import au.com.dius.pact.consumer.dsl.PactDslJsonBody;
+          import au.com.dius.pact.consumer.dsl.PactDslWithProvider;
+          import au.com.dius.pact.consumer.junit5.PactConsumerTestExt;
+          import au.com.dius.pact.consumer.junit5.PactTestFor;
+          import au.com.dius.pact.core.model.V4Pact;
+          import au.com.dius.pact.core.model.annotations.Pact;
+          import java.net.URI;
+          import java.net.http.HttpClient;
+          import java.net.http.HttpRequest;
+          import java.net.http.HttpResponse;
+          import org.junit.jupiter.api.Test;
+          import org.junit.jupiter.api.extension.ExtendWith;
+
+          @ExtendWith(PactConsumerTestExt.class)
+          @PactTestFor(providerName = "books-api", port = "3467")
+          class MatchersPactTest {
+
+              @Pact(consumer = "shop-catalogue")
+              V4Pact bookList(PactDslWithProvider builder) {
+                  // Example 1: a page object with an array of at least one book
+                  PactDslJsonBody body = new PactDslJsonBody()
+                      .integerType("total", 3)
+                      .integerType("limit", 10)
+                      .integerType("offset", 0);
+                  body.minArrayLike("items", 1)
+                          .integerType("id", 1)                                   // Example 2: type matchers
+                          .stringType("title", "Clean Code")
+                          .stringMatcher("author", "[A-Z][\\w .'-]+", "Robert C. Martin")   // Example 3: regex
+                          .integerType("year", 2008)
+                          .booleanType("available", true)
+                      .closeObject().closeArray();
+
+                  return builder
+                      .given("several books exist")
+                      .uponReceiving("a request for the first page of books")
+                          .method("GET").path("/books").query("limit=10&offset=0")
+                      .willRespondWith()
+                          .status(200)
+                          .matchHeader("Content-Type", "application/json(;.*)?", "application/json")   // Example 4: header regex
+                          .body(body)
+                      .toPact(V4Pact.class);
+              }
+
+              @Test
+              void readsTheList(MockServer mock) throws Exception {
+                  var res = HttpClient.newHttpClient().send(
+                      HttpRequest.newBuilder(URI.create(mock.getUrl() + "/books?limit=10&offset=0")).build(),
+                      HttpResponse.BodyHandlers.ofString());
+                  assertEquals(200, res.statusCode());
+                  assertTrue(res.body().contains("Clean Code"));     // the example value is what the mock returns
+              }
+          }
+
+      - type: table
+        caption: 'Which matcher? (Example 5: decisions for common fields)'
+        headers:
+        - Field
+        - Matcher
+        - Why
+        rows:
+        - - '`id`'
+          - integerType
+          - Values differ per environment
+        - - '`createdAt`'
+          - datetime with the API's format
+          - Format matters, value does not
+        - - '`status` used in a switch'
+          - stringValue or regex of allowed values
+          - Unknown values would break the consumer
+        - - '`price`'
+          - decimalType / numberType
+          - Avoid exact money values
+        - - '`items`'
+          - minArrayLike(1) or eachLike
+          - Length varies
+        - - Field the consumer ignores
+          - Leave it out
+          - Do not constrain the provider
+    common_mistakes:
+      blocks:
+      - type: list
+        items:
+        - '**Exact values for generated data** (ids, dates) — verification fails on any other environment.'
+        - '**`eachLike` when the consumer needs at least one item.** An empty list would satisfy `eachLike`... use `minArrayLike(…, 1)` when emptiness breaks the consumer.'
+        - '**Regex that does not match its own example.** Pact rejects it; keep examples realistic.'
+        - '**Using `closeArray()` results incorrectly.** In the Java DSL, `closeArray()` returns a `DslPart`; build parent fields first or keep a reference to the parent body.'
+    exercises_beginner:
+      blocks:
+      - type: exercise
+        prompt: 'Write matchers for an order: `orderId` UUID, `placedAt` ISO date-time, `status` one of NEW/PAID/SHIPPED, `total` a decimal.'
+        solution: |
+          ```java
+          new PactDslJsonBody()
+              .uuid("orderId")
+              .datetime("placedAt", "yyyy-MM-dd'T'HH:mm:ssXXX")
+              .stringMatcher("status", "NEW|PAID|SHIPPED", "PAID")
+              .decimalType("total", 42.50);
+          ```
+    interview_questions:
+      blocks:
+      - type: qa
+        items:
+        - q: Why use type matchers instead of exact values?
+          a: The provider's data differs between environments and over time; the consumer only depends on the shape and types.
+        - q: Does a provider fail verification for returning extra fields?
+          a: No. Pact ignores fields the consumer did not specify (tolerant reader).
+        - q: eachLike versus minArrayLike?
+          a: eachLike describes an array whose elements match the example; minArrayLike adds a minimum length.
+    topic_assessment:
+      blocks:
+      - type: qa
+        items:
+        - q: Matcher for any string?
+          a: '`stringType`.'
+        - q: Matcher for a list with at least one element?
+          a: '`minArrayLike(name, 1)`.'
+        - q: Are extra provider fields a failure?
+          a: No.

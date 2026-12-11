@@ -1,0 +1,182 @@
+slug: postman-newman-cli-and-reporters
+title: 'Postman: Running Collections with Newman (CLI, Reporters and CI)'
+summary: How to run Postman collections from the command line with Newman, the options that matter, HTML/JUnit reporters, using Newman as a Node library, and wiring it into a CI pipeline.
+baseDifficulty: intermediate
+estMinutes: 30
+technologies:
+- api-testing
+- javascript
+techVersionNote: Postman v11 app, Newman 6.2.3 on Node.js 18+, collection format v2.1, practice books API. Not yet run (audit pending).
+provenance:
+  authorKind: ai
+  model: claude-opus-5-5
+  promptVersion: deep-api-2
+prerequisites:
+- slug: api-practice-labs-setup
+  strength: required
+- slug: postman-and-newman
+  strength: recommended
+objectives:
+  beginner:
+  - Run collections with environments and data files.
+  - Produce JUnit and HTML reports.
+  - Run Newman in CI and from Node scripts.
+references:
+- url: https://github.com/postmanlabs/newman
+  title: Newman — command-line collection runner
+  publisher: Postman
+  isOfficial: true
+- url: https://learning.postman.com/docs/collections/running-collections/working-with-data-files/
+  title: Postman — Run collections using data files
+  publisher: Postman
+  isOfficial: true
+levels:
+  beginner:
+    what_is:
+      blocks:
+      - type: paragraph
+        text: '**Newman** is Postman''s command-line collection runner. It runs an exported collection (JSON file) with an environment and optional data file, prints results, and returns a non-zero exit code when tests fail — which is what a CI pipeline needs. Reporters write results as JUnit XML (for CI dashboards) or HTML (for people).'
+    why_exists:
+      blocks:
+      - type: heading
+        text: When a tester uses this
+      - type: list
+        items:
+        - Running Postman suites in CI after every deployment.
+        - Scheduled smoke tests.
+        - Sharing results as reports.
+        - Running the same collection against several environments.
+    simple_explanation:
+      blocks:
+      - type: table
+        caption: Key options
+        headers:
+        - Option
+        - Meaning
+        rows:
+        - - '`-e env.json`'
+          - Environment
+        - - '`-g globals.json`'
+          - Globals
+        - - '`-d data.csv`'
+          - Data file
+        - - '`-n 3`'
+          - Iterations
+        - - '`--folder "Smoke"`'
+          - Run one folder
+        - - '`--bail`'
+          - Stop at the first failure
+        - - '`--timeout-request 5000`'
+          - Request timeout in ms
+        - - '`--env-var key=value`'
+          - Override an environment variable
+        - - '`-r cli,junit,htmlextra`'
+          - Reporters
+        - - '`--reporter-junit-export results.xml`'
+          - JUnit output file
+        - - '`--insecure`'
+          - Accept self-signed certificates (test only)
+    practical_implementation:
+      blocks:
+      - type: paragraph
+        text: Start the practice books API first (`node practice-api.mjs`, port 3333) — see API Testing Fundamentals. In Postman, create an environment `local` with `baseUrl` = `http://localhost:3333`, and use `{{baseUrl}}` in every request URL.
+      - type: code
+        language: bash
+        caption: Install and run (Example 1)
+        code: |+
+          npm install --save-dev newman newman-reporter-htmlextra
+          npx newman run books.postman_collection.json -e local.postman_environment.json
+
+      - type: code
+        language: bash
+        caption: Reports for CI and people (Example 2)
+        code: |+
+          npx newman run books.postman_collection.json -e local.postman_environment.json \
+            -r cli,junit,htmlextra \
+            --reporter-junit-export results/newman.xml \
+            --reporter-htmlextra-export results/newman.html
+
+      - type: code
+        language: bash
+        caption: Secrets from the CI environment, not from files (Example 3)
+        code: |+
+          npx newman run books.postman_collection.json -e staging.postman_environment.json \
+            --env-var "password=$BOOKS_PASSWORD" --timeout-request 5000 --bail
+
+      - type: code
+        language: javascript
+        caption: run-api-tests.js — Newman as a library (Example 4)
+        code: |+
+          // node run-api-tests.js  — runs the collection and exits with 1 on any failure
+          const newman = require("newman");
+
+          newman.run({
+            collection: require("./books.postman_collection.json"),
+            environment: require("./local.postman_environment.json"),
+            iterationData: "./books.csv",
+            reporters: ["cli", "junit"],
+            reporter: { junit: { export: "./results/newman.xml" } },
+            timeoutRequest: 5000
+          }, (err, summary) => {
+            if (err) { console.error(err); process.exit(1); }
+            const failures = summary.run.failures.length;
+            console.log(`assertions failed: ${failures}`);
+            process.exit(failures ? 1 : 0);
+          });
+
+      - type: code
+        language: yaml
+        caption: .github/workflows/api-tests.yml (Example 5)
+        code: |+
+          name: api-tests
+          on: [push]
+          jobs:
+            newman:
+              runs-on: ubuntu-latest
+              steps:
+                - uses: actions/checkout@v4
+                - uses: actions/setup-node@v4
+                  with: { node-version: 24 }
+                - run: npm ci
+                - run: node practice-api.mjs &
+                - run: npx newman run books.postman_collection.json -e local.postman_environment.json -r cli,junit --reporter-junit-export results/newman.xml
+                - uses: actions/upload-artifact@v4
+                  if: always()
+                  with: { name: newman-results, path: results/ }
+
+    common_mistakes:
+      blocks:
+      - type: list
+        items:
+        - '**Committing environments with real passwords.** Pass secrets with `--env-var` from CI secrets.'
+        - '**Ignoring the exit code** (e.g. `|| true`). CI must fail when tests fail.'
+        - '**Exporting the collection once and editing it in Postman forever.** Re-export and commit, or the CI runs an old version.'
+        - '**No timeout.** One hanging request blocks the pipeline.'
+    exercises_beginner:
+      blocks:
+      - type: exercise
+        prompt: Run only the `Smoke` folder against staging, two iterations, stopping on the first failure.
+        solution: |
+          ```bash
+          npx newman run books.postman_collection.json -e staging.postman_environment.json --folder "Smoke" -n 2 --bail
+          ```
+    interview_questions:
+      blocks:
+      - type: qa
+        items:
+        - q: How does Newman fail a CI build?
+          a: It exits with a non-zero code when any assertion or request fails.
+        - q: Which reporter suits CI dashboards?
+          a: JUnit XML; most CI systems display it.
+        - q: How do you keep secrets out of Postman files in CI?
+          a: Store them as CI secrets and pass them with `--env-var`.
+    topic_assessment:
+      blocks:
+      - type: qa
+        items:
+        - q: Option to stop at the first failure?
+          a: '`--bail`.'
+        - q: Option to set the environment file?
+          a: '`-e`.'
+        - q: Exit code when tests fail?
+          a: Non-zero (1).

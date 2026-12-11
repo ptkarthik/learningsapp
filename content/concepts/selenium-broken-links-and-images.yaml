@@ -1,0 +1,303 @@
+slug: selenium-broken-links-and-images
+title: Selenium Broken Links and Images — Collect Links, Check Status Codes, Detect Broken Images
+summary: 'Find links that lead to errors and images that fail to load: collect hrefs with Selenium, skip mailto and anchors,
+  check each URL with an HTTP client (following redirects), and use naturalWidth for images.'
+baseDifficulty: intermediate
+estMinutes: 25
+technologies:
+- selenium
+- java
+- python
+techVersionNote: Selenium 4.54.0 (Java and Python), JUnit 6.1.3, Surefire 3.6.1, Java 21 (release 17), pytest 9.2.0, Chrome
+  158 headless.
+provenance:
+  authorKind: ai
+  model: claude-opus-5-5
+  promptVersion: deep-selenium-1
+prerequisites:
+- slug: selenium-locators
+  strength: recommended
+- slug: selenium-practice-widgets-site
+  strength: recommended
+objectives:
+  beginner:
+  - Find broken links and images on a page.
+  intermediate:
+  - Design a link-check job that scales and handles redirects.
+references:
+- url: https://docs.oracle.com/en/java/javase/21/docs/api/java.net.http/java/net/http/HttpClient.html
+  title: java.net.http.HttpClient
+  publisher: Oracle
+  isOfficial: true
+- url: https://www.selenium.dev/documentation/webdriver/
+  title: WebDriver documentation
+  publisher: Selenium
+  isOfficial: true
+levels:
+  beginner:
+    what_is:
+      blocks:
+      - type: paragraph
+        text: A broken link answers with an HTTP error (4xx or 5xx) or cannot be reached; a broken image fails to load and
+          shows the browser's placeholder. Selenium collects the URLs from the page; an HTTP client checks them, because WebDriver
+          cannot see status codes.
+    why_exists:
+      blocks:
+      - type: paragraph
+        text: 'Content changes break links quietly: a renamed page, a deleted file, a server error behind one menu item. A
+          link-check test over key pages finds these in seconds without clicking each link.'
+    simple_explanation:
+      blocks:
+      - type: table
+        headers:
+        - Step
+        - How
+        rows:
+        - - Collect
+          - '`findElements(By.cssSelector("a[href]"))`, read the absolute URL with `getDomProperty("href")`'
+        - - Filter
+          - 'Skip mailto:, tel:, javascript: and same-page anchors (#)'
+        - - Check
+          - HTTP GET (or HEAD) with redirects followed; status ≥ 400 is broken
+        - - Images
+          - '`executeScript("return arguments[0].complete && arguments[0].naturalWidth === 0", img)`'
+    practical_implementation:
+      blocks:
+      - type: callout
+        tone: note
+        text: 'Run the practice widgets site first (`node practice-widgets.mjs`, lesson selenium-practice-widgets-site). The
+          tests read its address from the `WIDGETS_URL` environment variable and default to http://localhost:3335. Java: `mvn
+          test -Dtest=ClassName`. Python: `pip install selenium pytest`, then `pytest tests/` from the project folder.'
+      - type: code
+        language: xml
+        caption: pom.xml
+        code: |
+          <?xml version="1.0" encoding="UTF-8"?>
+          <project xmlns="http://maven.apache.org/POM/4.0.0">
+            <modelVersion>4.0.0</modelVersion>
+            <groupId>com.example</groupId>
+            <artifactId>widget-tests</artifactId>
+            <version>1.0-SNAPSHOT</version>
+
+            <properties>
+              <maven.compiler.release>17</maven.compiler.release>
+              <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
+            </properties>
+
+            <dependencies>
+              <dependency>
+                <groupId>org.seleniumhq.selenium</groupId>
+                <artifactId>selenium-java</artifactId>
+                <version>4.54.0</version>
+                <scope>test</scope>
+              </dependency>
+              <dependency>
+                <groupId>org.junit.jupiter</groupId>
+                <artifactId>junit-jupiter</artifactId>
+                <version>6.1.3</version>
+                <scope>test</scope>
+              </dependency>
+            </dependencies>
+
+            <build>
+              <plugins>
+                <plugin>
+                  <groupId>org.apache.maven.plugins</groupId>
+                  <artifactId>maven-surefire-plugin</artifactId>
+                  <version>3.6.1</version>
+                </plugin>
+              </plugins>
+            </build>
+          </project>
+      - type: code
+        language: java
+        caption: src/test/java/com/example/widgets/WidgetsBase.java
+        code: |
+          package com.example.widgets;
+
+          import java.time.Duration;
+          import org.junit.jupiter.api.AfterEach;
+          import org.junit.jupiter.api.BeforeEach;
+          import org.openqa.selenium.WebDriver;
+          import org.openqa.selenium.chrome.ChromeDriver;
+          import org.openqa.selenium.chrome.ChromeOptions;
+          import org.openqa.selenium.support.ui.WebDriverWait;
+
+          /** Starts a headless Chrome for each test and points it at the practice widgets site. */
+          abstract class WidgetsBase {
+
+              static final String BASE_URL = System.getenv().getOrDefault("WIDGETS_URL", "http://localhost:3335");
+              WebDriver driver;
+              WebDriverWait wait;
+
+              ChromeOptions options() {
+                  return new ChromeOptions().addArguments("--headless=new", "--window-size=1280,900");
+              }
+
+              @BeforeEach
+              void startBrowser() {
+                  driver = new ChromeDriver(options());
+                  wait = new WebDriverWait(driver, Duration.ofSeconds(5));
+              }
+
+              @AfterEach
+              void quitBrowser() {
+                  if (driver != null) {
+                      driver.quit();
+                  }
+              }
+
+              void open(String path) {
+                  driver.get(BASE_URL + path);
+              }
+          }
+      - type: code
+        language: python
+        caption: tests/conftest.py
+        code: |
+          import os
+
+          import pytest
+          from selenium import webdriver
+          from selenium.webdriver.support.ui import WebDriverWait
+
+          BASE_URL = os.environ.get("WIDGETS_URL", "http://localhost:3335")
+
+
+          @pytest.fixture
+          def driver():
+              options = webdriver.ChromeOptions()
+              options.add_argument("--headless=new")
+              options.add_argument("--window-size=1280,900")
+              driver = webdriver.Chrome(options=options)
+              yield driver
+              driver.quit()
+
+
+          @pytest.fixture
+          def wait(driver):
+              return WebDriverWait(driver, 5)
+
+
+          @pytest.fixture
+          def open_page(driver):
+              return lambda path: driver.get(BASE_URL + path)
+      - type: code
+        language: java
+        caption: src/test/java/com/example/widgets/BrokenLinksTest.java
+        code: |
+          package com.example.widgets;
+
+          import static org.junit.jupiter.api.Assertions.assertEquals;
+
+          import java.net.URI;
+          import java.net.http.HttpClient;
+          import java.net.http.HttpRequest;
+          import java.net.http.HttpResponse;
+          import java.time.Duration;
+          import java.util.ArrayList;
+          import java.util.List;
+          import org.junit.jupiter.api.Test;
+          import org.openqa.selenium.By;
+          import org.openqa.selenium.JavascriptExecutor;
+          import org.openqa.selenium.WebElement;
+
+          class BrokenLinksTest extends WidgetsBase {
+
+              @Test
+              void findBrokenLinksAndImages() throws Exception {
+                  open("/broken-links");
+                  HttpClient http = HttpClient.newBuilder().followRedirects(HttpClient.Redirect.NORMAL)
+                      .connectTimeout(Duration.ofSeconds(5)).build();
+                  List<String> broken = new ArrayList<>();
+                  for (WebElement link : driver.findElements(By.cssSelector("#links a[href]"))) {
+                      String href = link.getDomProperty("href");                          // absolute URL
+                      if (!href.startsWith("http") || href.contains("#")) {
+                          continue;                                                       // mailto:, anchors
+                      }
+                      int status = http.send(HttpRequest.newBuilder(URI.create(href)).GET().build(),
+                          HttpResponse.BodyHandlers.discarding()).statusCode();
+                      if (status >= 400) {
+                          broken.add(status + " " + URI.create(href).getPath());
+                      }
+                  }
+                  assertEquals(List.of("404 /missing-page", "500 /server-error"), broken);
+
+                  List<String> brokenImages = driver.findElements(By.tagName("img")).stream()
+                      .filter(img -> (Boolean) ((JavascriptExecutor) driver).executeScript(
+                          "return arguments[0].complete && arguments[0].naturalWidth === 0;", img))
+                      .map(img -> img.getDomAttribute("src")).toList();
+                  assertEquals(List.of("/img/missing.png"), brokenImages);
+              }
+          }
+      - type: code
+        language: python
+        caption: tests/test_broken_links.py
+        code: |
+          import urllib.error
+          import urllib.request
+
+          from selenium.webdriver.common.by import By
+
+
+          def status_of(url):
+              try:
+                  with urllib.request.urlopen(url, timeout=5) as response:  # follows redirects
+                      return response.status
+              except urllib.error.HTTPError as error:
+                  return error.code
+
+
+          def test_broken_links_and_images(driver, open_page):
+              open_page("/broken-links")
+              hrefs = [a.get_property("href") for a in driver.find_elements(By.CSS_SELECTOR, "#links a[href]")]
+              broken = [h for h in hrefs if h.startswith("http") and "#" not in h and status_of(h) >= 400]
+              assert [h.rsplit("/", 1)[1] for h in broken] == ["missing-page", "server-error"]
+
+              images = driver.find_elements(By.TAG_NAME, "img")
+              broken_images = [img.get_dom_attribute("src") for img in images
+                               if driver.execute_script("return arguments[0].complete && arguments[0].naturalWidth === 0;", img)]
+              assert broken_images == ["/img/missing.png"]
+      - type: callout
+        tone: tip
+        text: 'When a tester uses this: Run link checks on a schedule against key pages (home, navigation, footer, help) rather
+          than in every UI test. Report the page, link text and status together. Some servers reject HEAD requests; fall back
+          to GET.'
+    common_mistakes:
+      blocks:
+      - type: list
+        items:
+        - '**Clicking every link** — slow and changes the page you are reading.'
+        - '**Using getDomAttribute("href")** — gives relative paths like /table; use the property for absolute URLs.'
+        - '**Treating redirects (301/302) as broken** — follow them and judge the final status.'
+        - '**Checking external sites in CI** — they rate-limit or block bots; keep external checks separate.'
+        - '**Checking images with isDisplayed()** — a broken image is still displayed.'
+    exercises_beginner:
+      blocks:
+      - type: exercise
+        prompt: Why is /old-page not reported as broken?
+        solution: It answers 301 to /table; the client follows the redirect and gets 200.
+    topic_assessment:
+      blocks:
+      - type: qa
+        items:
+        - q: Why can't WebDriver itself tell you a link's status code?
+          a: The WebDriver protocol exposes the page, not HTTP responses; use an HTTP client or BiDi network events.
+  intermediate:
+    internals:
+      blocks:
+      - type: paragraph
+        text: '`img.complete` becomes true when loading has finished, successfully or not; `naturalWidth` is 0 when the image
+          could not be decoded. The pair distinguishes "still loading" from "failed". With BiDi network events you can also
+          collect the status of every request the page itself makes.'
+    scenarios:
+      blocks:
+      - type: paragraph
+        text: After a CMS migration, 14 help articles linked to old URLs that returned 404. A nightly link check over the
+          help centre's index pages found them all before customers did.
+    exercises_intermediate:
+      blocks:
+      - type: exercise
+        prompt: Make the Java check run requests in parallel.
+        solution: Use `HttpClient.sendAsync` for each URL, collect the CompletableFutures and join them; keep the result in
+          a list of (url, status) pairs, and limit concurrency if the server is small.

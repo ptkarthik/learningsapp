@@ -1,0 +1,326 @@
+slug: playwright-attribute-and-accessibility-assertions
+title: Playwright Attribute, Class, CSS and Accessibility Assertions
+summary: toHaveAttribute, toHaveId, toHaveJSProperty, toHaveClass, toContainClass, toHaveCSS, toHaveRole, toHaveAccessibleName,
+  toHaveAccessibleDescription and toHaveAccessibleErrorMessage — what each reads and when a tester needs it.
+baseDifficulty: intermediate
+estMinutes: 30
+technologies:
+- playwright
+- typescript
+techVersionNote: '@playwright/test 1.65.2 with bundled Chromium, Node.js 24, Windows 11; practice web (port 3450) and practice
+  widgets (port 3453) started by webServer. Examples run.'
+provenance:
+  authorKind: ai
+  model: claude-opus-5-5
+  promptVersion: deep-playwright-2
+prerequisites:
+- slug: playwright-assertions-and-waiting
+  strength: recommended
+objectives:
+  beginner:
+  - Assert attributes, ids and classes.
+  - Assert role and accessible name.
+  intermediate:
+  - Tell attributes from DOM properties.
+  - Assert computed CSS and accessible descriptions and errors.
+references:
+- url: https://playwright.dev/docs/test-assertions
+  title: Assertions
+  publisher: Playwright
+  isOfficial: true
+- url: https://playwright.dev/docs/api/class-locatorassertions
+  title: LocatorAssertions
+  publisher: Playwright
+  isOfficial: true
+- url: https://www.w3.org/TR/accname-1.2/
+  title: Accessible Name and Description Computation
+  publisher: W3C
+  isOfficial: true
+levels:
+  beginner:
+    what_is:
+      blocks:
+      - type: paragraph
+        text: 'These assertions check how an element is built and announced: HTML attributes, live DOM properties, classes,
+          computed CSS, and the accessibility information a screen reader uses (role, name, description, error message).'
+    why_exists:
+      blocks:
+      - type: paragraph
+        text: Requirements like "the link opens help", "invalid fields are marked", "the primary button is blue", "the icon
+          button is announced as Close" are about attributes, styles and accessibility, not text.
+    analogy:
+      blocks:
+      - type: paragraph
+        text: Reading a product's label (attributes), testing it (properties), looking at its colour (CSS) and listening to
+          how the shop assistant describes it (accessibility).
+    simple_explanation:
+      blocks:
+      - type: table
+        headers:
+        - Assertion
+        - Reads
+        rows:
+        - - '`toHaveAttribute(''maxlength'', ''20'')`'
+          - HTML attribute as written (value optional)
+        - - '`toHaveId(''username'')`'
+          - The id
+        - - '`toHaveJSProperty(''value'', ''asha'')`'
+          - Live DOM property
+        - - '`toHaveClass(''flash error'')`'
+          - Whole class attribute (or RegExp, or array for several elements)
+        - - '`toContainClass(''error'')`'
+          - One or more classes, order ignored
+        - - '`toHaveCSS(''width'', ''120px'')`'
+          - Computed style
+        - - '`toHaveRole(''button'')`'
+          - ARIA role
+        - - '`toHaveAccessibleName(''Close dialog'')`'
+          - Accessible name
+        - - '`toHaveAccessibleDescription`, `toHaveAccessibleErrorMessage`'
+          - '`aria-describedby`, `aria-errormessage`'
+    practical_implementation:
+      blocks:
+      - type: paragraph
+        text: 'Setup for every example in this lesson: one npm project with `@playwright/test`, the practice web shop (`practice-web.mjs`,
+          from the Selenium introduction lesson) and the practice widgets site (`practice-widgets.mjs`, published with the
+          Selenium deep-dive lessons) next to this config. `webServer` starts both. Install with `npm install` and `npx playwright
+          install chromium`, run with `npx playwright test`.'
+      - type: code
+        language: json
+        caption: package.json
+        code: |
+          {
+            "name": "playwright-deep-practice",
+            "private": true,
+            "scripts": {
+              "test": "playwright test"
+            },
+            "devDependencies": {
+              "@playwright/test": "1.65.2",
+              "@types/node": "26.6.11"
+            }
+          }
+      - type: code
+        language: typescript
+        caption: playwright.config.ts
+        code: |
+          import { defineConfig, devices } from '@playwright/test';
+
+          export default defineConfig({
+            testDir: './tests',
+            fullyParallel: true,
+            reporter: 'list',
+            use: { baseURL: 'http://localhost:3450', trace: 'retain-on-failure' },
+            webServer: [
+              { command: 'node practice-web.mjs', url: 'http://localhost:3450', env: { PORT: '3450' }, reuseExistingServer: !process.env.CI },
+              { command: 'node practice-widgets.mjs', url: 'http://localhost:3453', env: { PORT: '3453' }, reuseExistingServer: !process.env.CI },
+            ],
+            projects: [{ name: 'chromium', use: { ...devices['Desktop Chrome'] } }],
+          });
+      - type: paragraph
+        text: Attribute versus property. After typing, the `value` **attribute** still says "initial" (the default from the
+          HTML) while the `value` **property** holds what was typed — the classic trap.
+      - type: code
+        language: typescript
+        caption: Worked example 1 — attribute, id and JS property
+        code: |
+          test('attribute, id and JS property', async ({ page }) => {
+            await page.goto(`${W}/forms`);
+            const user = page.getByLabel('Username');
+            await expect(user).toHaveAttribute('maxlength', '20');
+            await expect(user).toHaveAttribute('data-qa');          // present, any value
+            await expect(user).toHaveId('username');
+            await user.fill('asha');
+            await expect(user).toHaveAttribute('value', 'initial'); // the attribute keeps the original...
+            await expect(user).toHaveJSProperty('value', 'asha');   // ...the property has what was typed
+          });
+      - type: paragraph
+        text: 'Classes: whole attribute, a RegExp, and `toContainClass` for one class regardless of others. `not.toContainClass`
+          proves the success style is absent.'
+      - type: code
+        language: typescript
+        caption: 'Worked example 2 — class: whole attribute, pattern, single class'
+        code: |
+          test('class: whole attribute, pattern, single class', async ({ page }) => {
+            await page.goto('/login?error=1');
+            const flash = page.getByRole('alert');
+            await expect(flash).toHaveClass('flash error');
+            await expect(flash).toHaveClass(/\berror\b/);
+            await expect(flash).toContainClass('error');
+            await expect(flash).not.toContainClass('success');
+          });
+      - type: paragraph
+        text: 'Computed CSS: colours come back as `rgb(…)`, sizes in px; a hidden banner has `display: none`.'
+      - type: code
+        language: typescript
+        caption: Worked example 3 — computed CSS
+        code: |
+          test('computed CSS', async ({ page }) => {
+            await page.goto(`${W}/forms`);
+            const save = page.getByRole('button', { name: 'Save' });
+            await expect(save).toHaveCSS('background-color', 'rgb(0, 102, 204)');
+            await expect(save).toHaveCSS('width', '120px');
+            await expect(page.locator('#status-banner')).toHaveCSS('display', 'none');
+          });
+      - type: paragraph
+        text: 'Role and name: the "X" button is announced as "Close dialog"; the status banner has the `alert` role.'
+      - type: code
+        language: typescript
+        caption: Worked example 4 — role and accessible name
+        code: |
+          test('role and accessible name', async ({ page }) => {
+            await page.goto(`${W}/forms`);
+            await expect(page.locator('#close-dialog')).toHaveRole('button');
+            await expect(page.locator('#close-dialog')).toHaveAccessibleName('Close dialog');
+            await expect(page.locator('#status-banner')).toHaveRole('alert');
+            await expect(page.locator('#help-link')).toHaveAccessibleName('Help');
+          });
+      - type: paragraph
+        text: 'Description and error message: the info icon is described by the tooltip text through `aria-describedby`; an
+          invalid postcode field points at its error with `aria-errormessage` (set up with `setContent` because the practice
+          sites have no such field).'
+      - type: code
+        language: typescript
+        caption: Worked example 5 — accessible description and error message
+        code: |
+          test('accessible description and error message', async ({ page }) => {
+            await page.goto(`${W}/tooltip`);
+            await expect(page.locator('#info-icon')).toHaveAccessibleDescription('Your password must have 12 characters');
+            await page.setContent(`
+              <label>Postcode <input id="pc" aria-invalid="true" aria-errormessage="pc-err"></label>
+              <p id="pc-err">Enter a valid postcode</p>`);
+            await expect(page.getByLabel('Postcode')).toHaveAccessibleErrorMessage('Enter a valid postcode');
+          });
+      - type: paragraph
+        text: 'The complete file, ready to run:'
+      - type: code
+        language: typescript
+        caption: tests/attribute-and-accessibility-assertions.spec.ts
+        code: |
+          import { test, expect } from '@playwright/test';
+
+          const W = 'http://localhost:3453';
+
+          test('attribute, id and JS property', async ({ page }) => {
+            await page.goto(`${W}/forms`);
+            const user = page.getByLabel('Username');
+            await expect(user).toHaveAttribute('maxlength', '20');
+            await expect(user).toHaveAttribute('data-qa');          // present, any value
+            await expect(user).toHaveId('username');
+            await user.fill('asha');
+            await expect(user).toHaveAttribute('value', 'initial'); // the attribute keeps the original...
+            await expect(user).toHaveJSProperty('value', 'asha');   // ...the property has what was typed
+          });
+
+          test('class: whole attribute, pattern, single class', async ({ page }) => {
+            await page.goto('/login?error=1');
+            const flash = page.getByRole('alert');
+            await expect(flash).toHaveClass('flash error');
+            await expect(flash).toHaveClass(/\berror\b/);
+            await expect(flash).toContainClass('error');
+            await expect(flash).not.toContainClass('success');
+          });
+
+          test('computed CSS', async ({ page }) => {
+            await page.goto(`${W}/forms`);
+            const save = page.getByRole('button', { name: 'Save' });
+            await expect(save).toHaveCSS('background-color', 'rgb(0, 102, 204)');
+            await expect(save).toHaveCSS('width', '120px');
+            await expect(page.locator('#status-banner')).toHaveCSS('display', 'none');
+          });
+
+          test('role and accessible name', async ({ page }) => {
+            await page.goto(`${W}/forms`);
+            await expect(page.locator('#close-dialog')).toHaveRole('button');
+            await expect(page.locator('#close-dialog')).toHaveAccessibleName('Close dialog');
+            await expect(page.locator('#status-banner')).toHaveRole('alert');
+            await expect(page.locator('#help-link')).toHaveAccessibleName('Help');
+          });
+
+          test('accessible description and error message', async ({ page }) => {
+            await page.goto(`${W}/tooltip`);
+            await expect(page.locator('#info-icon')).toHaveAccessibleDescription('Your password must have 12 characters');
+            await page.setContent(`
+              <label>Postcode <input id="pc" aria-invalid="true" aria-errormessage="pc-err"></label>
+              <p id="pc-err">Enter a valid postcode</p>`);
+            await expect(page.getByLabel('Postcode')).toHaveAccessibleErrorMessage('Enter a valid postcode');
+          });
+      - type: table
+        caption: When a tester uses these
+        headers:
+        - Assertion
+        - When a tester uses it
+        - Typical failure
+        rows:
+        - - toHaveAttribute
+          - Links, maxlength, aria-* flags
+          - Checking `value` or `checked` attributes for live state
+        - - toHaveJSProperty
+          - Live value, checked, custom element props
+          - Property names differ from attributes (`readOnly`)
+        - - toHaveClass / toContainClass
+          - Error and state styling
+          - Whole-attribute match breaks when a class is added
+        - - toHaveCSS
+          - Brand colours, visibility rules
+          - Expecting named colours; computed values are normalised
+        - - accessibility assertions
+          - Icon buttons, errors, tooltips
+          - Missing ARIA wiring — report it
+    common_mistakes:
+      blocks:
+      - type: list
+        items:
+        - Using toHaveClass for one class among many — use toContainClass.
+        - Testing design with toHaveCSS everywhere — use visual comparison for layout, CSS assertions for rules.
+        - Checking aria attributes by hand instead of the computed accessible name.
+    exercises_beginner:
+      blocks:
+      - type: exercise
+        prompt: Assert the Help link opens `/forms?help=1` and has a title.
+        solution: '`toHaveAttribute(''href'', ''/forms?help=1'')` and `toHaveAttribute(''title'', ''Opens help'')`.'
+      - type: exercise
+        prompt: Assert the Save button is 36px high.
+        solution: '`await expect(page.getByRole(''button'', { name: ''Save'' })).toHaveCSS(''height'', ''36px'');`'
+    topic_assessment:
+      blocks:
+      - type: qa
+        items:
+        - q: 'Attribute or property: which changes when a user types?'
+          a: The `value` property.
+        - q: Which assertion ignores other classes?
+          a: '`toContainClass`.'
+        - q: In what format does toHaveCSS report colours?
+          a: '`rgb(r, g, b)` (or rgba).'
+  intermediate:
+    internals:
+      blocks:
+      - type: paragraph
+        text: 'toHaveCSS reads `getComputedStyle`, so values are resolved (colours to rgb, lengths to px). Accessible name
+          and description follow the W3C computation: aria-labelledby, aria-label, native label, content, then title. These
+          are evaluated at assertion time and retried like every web-first assertion.'
+    practical_implementation:
+      blocks:
+      - type: steps
+        items:
+        - title: Accessibility smoke checks
+          text: 'For each icon button: `toHaveRole(''button'')` and `toHaveAccessibleName(…)`.'
+        - title: Error wiring
+          text: 'Invalid fields: `toHaveAttribute(''aria-invalid'', ''true'')` and `toHaveAccessibleErrorMessage(…)`.'
+    scenarios:
+      blocks:
+      - type: qa
+        items:
+        - q: A redesign changes the primary colour and 40 toHaveCSS checks fail.
+          a: Keep colours in one place (a theme constant) or replace per-element CSS checks with a few visual comparisons.
+    common_mistakes:
+      blocks:
+      - type: list
+        items:
+        - Assuming toHaveAttribute without a value checks it is non-empty — it checks presence only.
+    exercises_intermediate:
+      blocks:
+      - type: exercise
+        prompt: Assert the Username field is limited to 20 characters both by attribute and by behaviour.
+        solution: toHaveAttribute('maxlength', '20'); then pressSequentially 25 characters and toHaveValue with only the first
+          20.

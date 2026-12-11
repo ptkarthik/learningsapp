@@ -1,0 +1,988 @@
+slug: api-practice-labs-setup
+title: 'API Practice Labs: Setup (API Lab, Auth Lab, Protocols Lab and the Test Project)'
+summary: 'Set up the three practice servers and the Maven test project that every one-topic API lesson in this track uses: the API lab (methods, headers, files, sessions, limits), the auth lab (API keys, Basic, Digest, OAuth 2.0) and the protocols lab (GraphQL, SOAP, WebSocket).'
+baseDifficulty: beginner
+estMinutes: 30
+technologies:
+- api-testing
+- java
+- javascript
+techVersionNote: Node.js 18+ for the labs (graphql 17.1.0 for the protocols lab); REST Assured 7.0.0, Jackson 2.23.0, JUnit 6.1.3 on Java 17+. Not yet run (audit pending).
+provenance:
+  authorKind: ai
+  model: claude-opus-5-5
+  promptVersion: deep-api-2
+prerequisites:
+- slug: api-testing-fundamentals
+  strength: required
+- slug: java-for-testers-setup
+  strength: recommended
+objectives:
+  beginner:
+  - Start the three practice servers and check they answer.
+  - Create the Maven test project with the base test classes.
+  intermediate:
+  - Know which lab and port each later lesson uses, and how to reset data between tests.
+references:
+- url: https://rest-assured.io/docs/usage/setup/
+  title: REST Assured — Setup and path engines
+  publisher: REST Assured
+  isOfficial: true
+- url: https://docs.junit.org/current/user-guide/
+  title: JUnit User Guide
+  publisher: JUnit
+  isOfficial: true
+- url: https://www.rfc-editor.org/rfc/rfc9110
+  title: RFC 9110 — HTTP Semantics
+  publisher: IETF
+  isOfficial: true
+levels:
+  beginner:
+    what_is:
+      blocks:
+      - type: paragraph
+        text: 'Every lesson in this API track is about one topic, and every example in it runs against a small practice server that you start on your own machine. Three servers cover everything: the **API lab** (port 3461) for HTTP methods, status codes, headers, files, cookies, paging and limits; the **auth lab** (port 3463) for API keys, Basic, Digest and OAuth 2.0; and the **protocols lab** (port 3464) for GraphQL, SOAP and WebSockets. The practice books API from API Testing Fundamentals (port 3333) is used for JWT bearer tokens, Postman and Pact.'
+      - type: table
+        caption: The practice systems
+        headers:
+        - Server
+        - Port
+        - Start with
+        - Used for
+        rows:
+        - - api-lab.mjs
+          - '3461'
+          - '`node api-lab.mjs`'
+          - HTTP, REST Assured basics, files, sessions, negative cases
+        - - auth-lab.mjs
+          - '3463'
+          - '`node auth-lab.mjs`'
+          - API keys, Basic, Digest, OAuth 2.0
+        - - protocols-lab.mjs
+          - '3464'
+          - '`npm install` then `node protocols-lab.mjs`'
+          - GraphQL, SOAP, WebSocket
+        - - practice-api.mjs
+          - '3333'
+          - '`node practice-api.mjs`'
+          - JWT bearer tokens, Postman, Pact
+    why_exists:
+      blocks:
+      - type: heading
+        text: When a tester uses this
+      - type: list
+        items:
+        - 'Before any lesson in this track: start the lab the lesson names.'
+        - 'When a test fails strangely: call `POST /reset` (the base classes do it before every test) so data from an earlier run is gone.'
+        - 'When you want to practise on your own: the labs behave like real APIs, including the error cases.'
+    simple_explanation:
+      blocks:
+      - type: heading
+        text: Step 1 — the API lab
+      - type: paragraph
+        text: Save this file as `api-lab.mjs` and run `node api-lab.mjs`. It needs only Node.js 18 or later and keeps data in memory. Errors use the Problem Details format (`application/problem+json`).
+      - type: code
+        language: javascript
+        caption: api-lab.mjs
+        code: |
+          // api-lab.mjs — a practice API for deeper HTTP testing: every method, ETags, redirects,
+          // cookies, forms, multipart upload/download, content negotiation, rate limits and more.
+          // Needs only Node.js 18 or later. Start it with:  node api-lab.mjs   (PORT changes the port; default 3461)
+          import { createServer } from 'node:http';
+          import { createHash, randomUUID } from 'node:crypto';
+
+          const PORT = Number(process.env.PORT ?? 3461);
+          const MAX_BODY = 10 * 1024; // bodies over 10 KB get 413
+          let products, nextId, files, sessions, idempotency, rateWindows, flaky;
+          function reset() {
+            products = [
+              { id: 1, name: 'Desk lamp', category: 'home', price: 24.5, stock: 12, version: 1 },
+              { id: 2, name: 'USB-C cable', category: 'electronics', price: 9.99, stock: 140, version: 1 },
+              { id: 3, name: 'Notebook', category: 'office', price: 3.2, stock: 0, version: 1 },
+              { id: 4, name: 'Headphones', category: 'electronics', price: 59, stock: 7, version: 1 },
+              { id: 5, name: 'Stapler', category: 'office', price: 7.75, stock: 33, version: 1 },
+              { id: 6, name: 'Plant pot', category: 'home', price: 12, stock: 20, version: 1 },
+            ];
+            nextId = 7; files = new Map(); sessions = new Map(); idempotency = new Map(); rateWindows = new Map(); flaky = new Map();
+          }
+          reset();
+          const USERS = { alice: 'alice-pass', admin: 'admin-pass' };
+
+          // ---------- helpers ----------
+          const etagOf = (p) => `"v${p.version}"`;
+          const publicProduct = ({ version, ...p }) => p;
+          function send(res, status, body, headers = {}) {
+            const h = { ...headers };
+            let payload;
+            if (Buffer.isBuffer(body)) payload = body;
+            else if (typeof body === 'string') payload = Buffer.from(body);
+            else if (body !== undefined) { payload = Buffer.from(JSON.stringify(body)); h['Content-Type'] ??= 'application/json; charset=utf-8'; }
+            if (payload) h['Content-Length'] = payload.length;
+            res.writeHead(status, h);
+            res.end(res.req.method === 'HEAD' ? undefined : payload);
+          }
+          const problem = (res, status, title, extra = {}, headers = {}) =>
+            send(res, status, { status, title, ...extra }, { 'Content-Type': 'application/problem+json', ...headers });
+          async function readBody(req) {
+            const chunks = []; let size = 0;
+            for await (const c of req) { size += c.length; if (size > MAX_BODY) return { tooLarge: true }; chunks.push(c); }
+            return { buf: Buffer.concat(chunks) };
+          }
+          function parseCookies(header = '') {
+            return Object.fromEntries(header.split(';').map((p) => p.trim().split('=')).filter(([k, v]) => k && v !== undefined));
+          }
+          // Minimal multipart/form-data parser: returns [{ name, filename, contentType, data }]
+          function parseMultipart(buf, contentType) {
+            const m = /boundary=(?:"([^"]+)"|([^;]+))/.exec(contentType);
+            if (!m) return null;
+            const boundary = Buffer.from(`--${m[1] ?? m[2]}`);
+            const parts = []; let start = buf.indexOf(boundary);
+            while (start !== -1) {
+              const next = buf.indexOf(boundary, start + boundary.length);
+              if (next === -1) break;
+              const part = buf.subarray(start + boundary.length + 2, next - 2); // skip CRLF after boundary and before the next
+              const sep = part.indexOf('\r\n\r\n');
+              const head = part.subarray(0, sep).toString();
+              const name = /name="([^"]*)"/.exec(head)?.[1];
+              const filename = /filename="([^"]*)"/.exec(head)?.[1];
+              const ct = /content-type:\s*([^\r\n]+)/i.exec(head)?.[1] ?? 'text/plain';
+              parts.push({ name, filename, contentType: ct, data: part.subarray(sep + 4) });
+              start = next;
+            }
+            return parts;
+          }
+          function validateProduct(p, partial) {
+            const errors = [];
+            if (typeof p !== 'object' || p === null || Array.isArray(p)) return [{ field: '', message: 'body must be a JSON object' }];
+            for (const k of Object.keys(p)) if (!['name', 'category', 'price', 'stock'].includes(k)) errors.push({ field: k, message: 'unknown field' });
+            const has = (k) => p[k] !== undefined;
+            if (!partial || has('name')) {
+              const len = typeof p.name === 'string' ? [...p.name.trim()].length : 0; // counts characters (code points), not UTF-16 units
+              if (typeof p.name !== 'string' || len < 1 || len > 50) errors.push({ field: 'name', message: 'must be 1 to 50 characters' });
+            }
+            if (!partial || has('category'))
+              if (!['home', 'office', 'electronics'].includes(p.category)) errors.push({ field: 'category', message: 'must be home, office or electronics' });
+            if (!partial || has('price'))
+              if (typeof p.price !== 'number' || !(p.price > 0) || p.price > 10000 || Math.round(p.price * 100) !== p.price * 100)
+                errors.push({ field: 'price', message: 'must be a number above 0 and at most 10000 with at most 2 decimals' });
+            if (!partial || has('stock'))
+              if (!Number.isInteger(p.stock) || p.stock < 0) errors.push({ field: 'stock', message: 'must be an integer of 0 or more' });
+            return errors;
+          }
+          const toXml = (p) => `<?xml version="1.0" encoding="UTF-8"?>\n<product id="${p.id}"><name>${p.name.replace(/&/g, '&amp;').replace(/</g, '&lt;')}</name>` +
+            `<category>${p.category}</category><price>${p.price}</price><stock>${p.stock}</stock></product>`;
+
+          // ---------- routes ----------
+          const server = createServer(async (req, res) => {
+            const url = new URL(req.url, `http://${req.headers.host}`);
+            const path = url.pathname;
+            const method = req.method;
+            const idMatch = path.match(/^\/products\/([^/]+)$/);
+            const ct = req.headers['content-type'] ?? '';
+
+            if (method === 'GET' && path === '/health') return send(res, 200, { status: 'ok' });
+            if (method === 'POST' && path === '/reset') { reset(); return send(res, 204); }
+
+            // Echo: shows exactly what the server received — handy for learning how a client sends things.
+            if (path === '/echo') {
+              const { buf, tooLarge } = await readBody(req);
+              if (tooLarge) return problem(res, 413, 'Payload too large', { limitBytes: MAX_BODY });
+              let body = buf.toString();
+              if (ct.startsWith('application/json')) try { body = JSON.parse(body); } catch { /* keep text */ }
+              if (ct.startsWith('application/x-www-form-urlencoded')) body = Object.fromEntries(new URLSearchParams(body));
+              return send(res, 200, { method, path, query: Object.fromEntries(url.searchParams), headers: req.headers,
+                cookies: parseCookies(req.headers.cookie), body });
+            }
+
+            // Collection: OPTIONS, GET/HEAD with paging, sorting and filtering, POST with idempotency keys.
+            if (path === '/products') {
+              if (method === 'OPTIONS') return send(res, 204, undefined, { Allow: 'GET, HEAD, POST, OPTIONS' });
+              if (method === 'GET' || method === 'HEAD') {
+                const page = Number(url.searchParams.get('page') ?? 1);
+                const size = Number(url.searchParams.get('size') ?? 5);
+                if (!Number.isInteger(page) || page < 1 || !Number.isInteger(size) || size < 1 || size > 50)
+                  return problem(res, 400, 'Invalid paging', { detail: 'page must be 1 or more and size 1 to 50' });
+                const sort = url.searchParams.get('sort') ?? 'id';
+                const field = sort.replace(/^-/, '');
+                if (!['id', 'name', 'price', 'stock'].includes(field))
+                  return problem(res, 400, 'Invalid sort', { detail: 'sort by id, name, price or stock; prefix with - for descending' });
+                const dir = sort.startsWith('-') ? -1 : 1;
+                let list = products.filter((p) => !url.searchParams.get('category') || p.category === url.searchParams.get('category'));
+                const minPrice = url.searchParams.get('minPrice');
+                if (minPrice !== null) list = list.filter((p) => p.price >= Number(minPrice));
+                list = [...list].sort((a, b) => (a[field] > b[field] ? dir : a[field] < b[field] ? -dir : 0));
+                const items = list.slice((page - 1) * size, page * size).map(publicProduct);
+                return send(res, 200, { items, page, size, total: list.length, totalPages: Math.ceil(list.length / size) },
+                  { 'X-Total-Count': String(list.length), 'Cache-Control': 'no-cache' });
+              }
+              if (method === 'POST') {
+                if (!ct.startsWith('application/json')) return problem(res, 415, 'Unsupported media type', { detail: 'send application/json' });
+                const { buf, tooLarge } = await readBody(req);
+                if (tooLarge) return problem(res, 413, 'Payload too large', { limitBytes: MAX_BODY });
+                let input; try { input = JSON.parse(buf.toString()); } catch { return problem(res, 400, 'Malformed JSON'); }
+                const key = req.headers['idempotency-key'];
+                if (key && idempotency.has(key)) {
+                  const saved = idempotency.get(key);
+                  if (saved.request !== JSON.stringify(input))
+                    return problem(res, 422, 'Idempotency key reused', { detail: 'the same key was used with a different body' });
+                  return send(res, saved.status, saved.body, { ...saved.headers, 'Idempotent-Replayed': 'true' });
+                }
+                const errors = validateProduct(input, false);
+                if (errors.length) return problem(res, 400, 'Validation failed', { errors });
+                const created = { id: nextId++, name: input.name, category: input.category, price: input.price, stock: input.stock, version: 1 };
+                products.push(created);
+                const headers = { Location: `/products/${created.id}`, ETag: etagOf(created) };
+                if (key) idempotency.set(key, { request: JSON.stringify(input), status: 201, body: publicProduct(created), headers });
+                return send(res, 201, publicProduct(created), headers);
+              }
+              return problem(res, 405, 'Method not allowed', {}, { Allow: 'GET, HEAD, POST, OPTIONS' });
+            }
+
+            // One product: conditional GET, content negotiation, PUT/PATCH with If-Match, DELETE.
+            if (idMatch) {
+              const allow = 'GET, HEAD, PUT, PATCH, DELETE, OPTIONS';
+              if (method === 'OPTIONS') return send(res, 204, undefined, { Allow: allow });
+              if (!/^\d+$/.test(idMatch[1])) return problem(res, 400, 'Invalid id', { detail: 'id must be a positive whole number' });
+              const p = products.find((x) => x.id === Number(idMatch[1]));
+              if (!['GET', 'HEAD', 'PUT', 'PATCH', 'DELETE'].includes(method)) return problem(res, 405, 'Method not allowed', {}, { Allow: allow });
+              if (!p) return problem(res, 404, 'Product not found');
+              if (method === 'GET' || method === 'HEAD') {
+                if (req.headers['if-none-match'] === etagOf(p)) return send(res, 304, undefined, { ETag: etagOf(p) });
+                const accept = req.headers.accept ?? '*/*';
+                const vary = { Vary: 'Accept', ETag: etagOf(p), 'Cache-Control': 'max-age=60' };
+                if (accept.includes('application/xml')) return send(res, 200, toXml(p), { 'Content-Type': 'application/xml; charset=utf-8', ...vary });
+                if (accept.includes('application/json') || accept.includes('*/*')) return send(res, 200, publicProduct(p), vary);
+                return problem(res, 406, 'Not acceptable', { detail: 'this resource is available as application/json or application/xml' });
+              }
+              if (method === 'DELETE') { products = products.filter((x) => x !== p); return send(res, 204); }
+              // PUT and PATCH
+              const ifMatch = req.headers['if-match'];
+              if (ifMatch && ifMatch !== etagOf(p)) return problem(res, 412, 'Precondition failed', { detail: `current ETag is ${etagOf(p)}` });
+              const expected = method === 'PATCH' ? 'application/merge-patch+json' : 'application/json';
+              if (!ct.startsWith(expected)) return problem(res, 415, 'Unsupported media type', { detail: `send ${expected}` });
+              const { buf, tooLarge } = await readBody(req);
+              if (tooLarge) return problem(res, 413, 'Payload too large', { limitBytes: MAX_BODY });
+              let input; try { input = JSON.parse(buf.toString()); } catch { return problem(res, 400, 'Malformed JSON'); }
+              const errors = validateProduct(input, method === 'PATCH');
+              if (errors.length) return problem(res, 400, 'Validation failed', { errors });
+              Object.assign(p, method === 'PUT' ? { name: input.name, category: input.category, price: input.price, stock: input.stock } : input);
+              p.version += 1;
+              return send(res, 200, publicProduct(p), { ETag: etagOf(p) });
+            }
+
+            // Redirects: /go?to=/products&code=302 answers with that redirect status.
+            if (path === '/go') {
+              const code = Number(url.searchParams.get('code') ?? 302);
+              if (![301, 302, 303, 307, 308].includes(code)) return problem(res, 400, 'code must be 301, 302, 303, 307 or 308');
+              return send(res, code, undefined, { Location: url.searchParams.get('to') ?? '/products' });
+            }
+
+            // Session cookies: form login, a protected page, logout.
+            if (path === '/session' && method === 'POST') {
+              if (!ct.startsWith('application/x-www-form-urlencoded')) return problem(res, 415, 'Unsupported media type', { detail: 'send a form' });
+              const form = new URLSearchParams((await readBody(req)).buf.toString());
+              if (USERS[form.get('username')] !== form.get('password')) return problem(res, 401, 'Invalid username or password');
+              const sid = randomUUID();
+              sessions.set(sid, form.get('username'));
+              return send(res, 200, { username: form.get('username') },
+                { 'Set-Cookie': `SID=${sid}; Path=/; HttpOnly; SameSite=Lax; Max-Age=1800` });
+            }
+            if (path === '/session' && method === 'DELETE') {
+              sessions.delete(parseCookies(req.headers.cookie).SID);
+              return send(res, 204, undefined, { 'Set-Cookie': 'SID=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0' });
+            }
+            if (path === '/me' && method === 'GET') {
+              const user = sessions.get(parseCookies(req.headers.cookie).SID);
+              return user ? send(res, 200, { username: user }, { 'Cache-Control': 'private, no-store' }) : problem(res, 401, 'Not logged in');
+            }
+
+            // Files: multipart upload, download with a checksum header.
+            if (path === '/files' && method === 'POST') {
+              if (!ct.startsWith('multipart/form-data')) return problem(res, 415, 'Unsupported media type', { detail: 'send multipart/form-data' });
+              const { buf, tooLarge } = await readBody(req);
+              if (tooLarge) return problem(res, 413, 'Payload too large', { limitBytes: MAX_BODY });
+              const parts = parseMultipart(buf, ct) ?? [];
+              const file = parts.find((p) => p.name === 'file' && p.filename !== undefined);
+              if (!file) return problem(res, 400, 'Missing file', { detail: 'send the file in a part named "file"' });
+              if (file.data.length === 0) return problem(res, 400, 'Empty file');
+              const id = files.size + 1;
+              const sha256 = createHash('sha256').update(file.data).digest('hex');
+              const description = parts.find((p) => p.name === 'description')?.data.toString() ?? null;
+              files.set(id, { ...file, sha256, description });
+              return send(res, 201, { id, filename: file.filename, contentType: file.contentType, size: file.data.length, sha256, description },
+                { Location: `/files/${id}` });
+            }
+            const fileMatch = path.match(/^\/files\/(\d+)$/);
+            if (fileMatch && method === 'GET') {
+              const f = files.get(Number(fileMatch[1]));
+              if (!f) return problem(res, 404, 'File not found');
+              return send(res, 200, f.data, { 'Content-Type': f.contentType, 'Content-Disposition': `attachment; filename="${f.filename}"`,
+                'X-Checksum-SHA256': f.sha256 });
+            }
+
+            // Slow responses for timeout tests: /slow?ms=1500
+            if (path === '/slow') {
+              const ms = Math.min(Number(url.searchParams.get('ms') ?? 1000), 10000);
+              await new Promise((r) => setTimeout(r, ms));
+              return send(res, 200, { waitedMs: ms });
+            }
+
+            // Rate limit: 3 requests per 10 seconds per X-Client-Id.
+            if (path === '/limited') {
+              const client = req.headers['x-client-id'] ?? 'anonymous';
+              const now = Date.now();
+              const w = rateWindows.get(client);
+              const win = w && now - w.start < 10000 ? w : { start: now, count: 0 };
+              win.count += 1; rateWindows.set(client, win);
+              const remaining = Math.max(0, 3 - win.count);
+              const headers = { 'X-RateLimit-Limit': '3', 'X-RateLimit-Remaining': String(remaining) };
+              if (win.count > 3)
+                return problem(res, 429, 'Too many requests', {}, { ...headers, 'Retry-After': String(Math.ceil((win.start + 10000 - now) / 1000)) });
+              return send(res, 200, { ok: true }, headers);
+            }
+
+            // Any status code on demand: /status/503 (adds Retry-After), /status/202, /status/500 ...
+            const statusMatch = path.match(/^\/status\/(\d{3})$/);
+            if (statusMatch) {
+              const code = Number(statusMatch[1]);
+              if (code < 200 || code > 599) return problem(res, 400, 'code must be 200 to 599');
+              const extra = code === 503 || code === 429 ? { 'Retry-After': '2' } : {};
+              if (code === 204 || code === 304) return send(res, code, undefined, extra);
+              if (code >= 400) return problem(res, code, `Status ${code} as requested`, {}, extra);
+              return send(res, code, { status: code }, extra);
+            }
+
+            // Fails the first N calls per key with 503, then succeeds: /flaky?key=abc&failures=2
+            if (path === '/flaky') {
+              const key = url.searchParams.get('key') ?? 'default';
+              const failures = Number(url.searchParams.get('failures') ?? 2);
+              const calls = (flaky.get(key) ?? 0) + 1;
+              flaky.set(key, calls);
+              if (calls <= failures) return problem(res, 503, 'Service unavailable', { attempt: calls }, { 'Retry-After': '1' });
+              return send(res, 200, { ok: true, attempt: calls });
+            }
+
+            return problem(res, 404, 'Not found');
+          });
+          server.listen(PORT, () => console.log(`API lab on http://localhost:${PORT}`));
+      - type: table
+        caption: API lab endpoints
+        headers:
+        - Endpoint
+        - Purpose
+        rows:
+        - - '`GET /products?page=&size=&sort=&category=&minPrice=`'
+          - Paged list; sort by `id`, `name`, `price` or `stock`, `-` for descending
+        - - '`GET|HEAD|PUT|PATCH|DELETE|OPTIONS /products/{id}`'
+          - 'One product with `ETag`; XML with `Accept: application/xml`'
+        - - '`POST /products`'
+          - Create; honours `Idempotency-Key`
+        - - '`ANY /echo`'
+          - Echoes method, query, headers, cookies and body
+        - - '`GET /go?to=&code=`'
+          - Redirect with the status code you ask for
+        - - '`POST /session`, `GET /me`, `DELETE /session`'
+          - Form login with a session cookie (alice / alice-pass, admin / admin-pass)
+        - - '`POST /files`, `GET /files/{id}`'
+          - Multipart upload; download with `X-Checksum-SHA256`
+        - - '`GET /slow?ms=`'
+          - Waits before answering
+        - - '`GET /limited`'
+          - 3 requests per 10 seconds per `X-Client-Id`, then 429
+        - - '`GET /status/{code}`'
+          - Answers with any status code from 200 to 599
+        - - '`GET /flaky?key=&failures=`'
+          - Fails the first N calls per key with 503, then succeeds
+        - - '`POST /reset`'
+          - Restores the seed data
+      - type: heading
+        text: Step 2 — the auth lab
+      - type: code
+        language: javascript
+        caption: auth-lab.mjs
+        code: |
+          // auth-lab.mjs — a practice server for authentication flows: API keys, Basic, Digest and
+          // OAuth 2.0 (client credentials, authorization code with PKCE, refresh tokens with rotation).
+          // Needs only Node.js 18 or later. Start it with:  node auth-lab.mjs   (PORT changes the port; default 3463)
+          // Every secret here is a practice value. Never put real secrets in code.
+          import { createServer } from 'node:http';
+          import { createHash, randomBytes } from 'node:crypto';
+
+          const PORT = Number(process.env.PORT ?? 3463);
+          const API_KEYS = { 'lab-key-reader': { owner: 'reporting-bot', scopes: ['reports:read'] } };
+          const USERS = { alice: 'alice-pass' };
+          const CLIENTS = {
+            'test-runner': { secret: 'runner-secret', grants: ['client_credentials'], scopes: ['orders:read', 'orders:write'], ttl: 300 },
+            'short-lived': { secret: 'short-secret', grants: ['client_credentials'], scopes: ['orders:read'], ttl: 2 },
+            'web-app': { secret: null, grants: ['authorization_code', 'refresh_token'], scopes: ['orders:read', 'profile'], ttl: 300,
+              redirectUris: ['http://localhost:3463/callback'] }, // a public client: no secret, so PKCE is required
+          };
+          const accessTokens = new Map(); // token -> { client, user, scopes, exp }
+          const refreshTokens = new Map(); // token -> { client, user, scopes }
+          const codes = new Map();         // code -> { client, user, scopes, redirectUri, challenge, exp }
+          const nonces = new Set();
+
+          const md5 = (s) => createHash('md5').update(s).digest('hex');
+          const token = () => randomBytes(24).toString('base64url');
+          function send(res, status, body, headers = {}) {
+            res.writeHead(status, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store', ...headers });
+            res.end(JSON.stringify(body));
+          }
+          async function form(req) {
+            let raw = ''; for await (const c of req) raw += c;
+            return new URLSearchParams(raw);
+          }
+          function basicCredentials(header = '') {
+            const [scheme, value] = header.split(' ');
+            if (scheme !== 'Basic' || !value) return null;
+            const decoded = Buffer.from(value, 'base64').toString();
+            const i = decoded.indexOf(':');
+            return i < 0 ? null : { user: decodeURIComponent(decoded.slice(0, i)), pass: decodeURIComponent(decoded.slice(i + 1)) };
+          }
+          function issue(res, client, user, scopes, withRefresh) {
+            const access = token();
+            accessTokens.set(access, { client, user, scopes, exp: Date.now() + CLIENTS[client].ttl * 1000 });
+            const body = { access_token: access, token_type: 'Bearer', expires_in: CLIENTS[client].ttl, scope: scopes.join(' ') };
+            if (withRefresh) { body.refresh_token = token(); refreshTokens.set(body.refresh_token, { client, user, scopes }); }
+            return send(res, 200, body);
+          }
+          const oauthError = (res, status, error, description, headers) => send(res, status, { error, error_description: description }, headers);
+
+          const server = createServer(async (req, res) => {
+            const url = new URL(req.url, `http://${req.headers.host}`);
+            const path = url.pathname;
+
+            // ---- API key in a header (preferred) or in the query string ----
+            if (req.method === 'GET' && path === '/reports') {
+              const key = req.headers['x-api-key'] ?? url.searchParams.get('api_key');
+              if (!key) return send(res, 401, { error: 'API key required' });
+              if (!API_KEYS[key]) return send(res, 401, { error: 'Unknown API key' });
+              return send(res, 200, { owner: API_KEYS[key].owner, reports: ['daily-sales', 'stock-levels'] });
+            }
+
+            // ---- HTTP Basic ----
+            if (req.method === 'GET' && path === '/basic/profile') {
+              const c = basicCredentials(req.headers.authorization);
+              if (!c || USERS[c.user] !== c.pass) return send(res, 401, { error: 'Bad credentials' }, { 'WWW-Authenticate': 'Basic realm="lab"' });
+              return send(res, 200, { username: c.user, scheme: 'Basic' });
+            }
+
+            // ---- HTTP Digest (RFC 7616, MD5, qop=auth) ----
+            if (req.method === 'GET' && path === '/digest/profile') {
+              const h = req.headers.authorization ?? '';
+              if (h.startsWith('Digest ')) {
+                const p = Object.fromEntries([...h.slice(7).matchAll(/(\w+)=(?:"([^"]*)"|([^,\s]+))/g)].map((m) => [m[1], m[2] ?? m[3]]));
+                const ha1 = md5(`${p.username}:lab:${USERS[p.username] ?? ''}`);
+                const ha2 = md5(`GET:${p.uri}`);
+                const expected = md5(`${ha1}:${p.nonce}:${p.nc}:${p.cnonce}:${p.qop}:${ha2}`);
+                if (nonces.has(p.nonce) && USERS[p.username] && p.response === expected) return send(res, 200, { username: p.username, scheme: 'Digest' });
+              }
+              const nonce = randomBytes(16).toString('hex'); nonces.add(nonce);
+              return send(res, 401, { error: 'Digest authentication required' },
+                { 'WWW-Authenticate': `Digest realm="lab", qop="auth", algorithm=MD5, nonce="${nonce}"` });
+            }
+
+            // ---- OAuth 2.0 authorization endpoint (the user "logs in" with Basic; consent is automatic in the lab) ----
+            if (req.method === 'GET' && path === '/oauth/authorize') {
+              const q = Object.fromEntries(url.searchParams);
+              const client = CLIENTS[q.client_id];
+              if (!client || !client.redirectUris?.includes(q.redirect_uri)) return send(res, 400, { error: 'invalid_request', error_description: 'unknown client or redirect_uri' });
+              const back = (params) => { res.writeHead(302, { Location: `${q.redirect_uri}?${new URLSearchParams({ ...params, state: q.state ?? '' })}` }); res.end(); };
+              if (q.response_type !== 'code') return back({ error: 'unsupported_response_type' });
+              if (!q.code_challenge || q.code_challenge_method !== 'S256') return back({ error: 'invalid_request', error_description: 'PKCE with S256 is required' });
+              const scopes = (q.scope ?? '').split(' ').filter(Boolean);
+              if (scopes.some((s) => !client.scopes.includes(s))) return back({ error: 'invalid_scope' });
+              const login = basicCredentials(req.headers.authorization);
+              if (!login || USERS[login.user] !== login.pass) return send(res, 401, { error: 'login required' }, { 'WWW-Authenticate': 'Basic realm="lab-login"' });
+              const code = token();
+              codes.set(code, { client: q.client_id, user: login.user, scopes, redirectUri: q.redirect_uri, challenge: q.code_challenge, exp: Date.now() + 60000 });
+              return back({ code });
+            }
+
+            // ---- OAuth 2.0 token endpoint ----
+            if (req.method === 'POST' && path === '/oauth/token') {
+              if (!(req.headers['content-type'] ?? '').startsWith('application/x-www-form-urlencoded'))
+                return oauthError(res, 400, 'invalid_request', 'send application/x-www-form-urlencoded');
+              const f = await form(req);
+              const basic = basicCredentials(req.headers.authorization);
+              const clientId = basic?.user ?? f.get('client_id');
+              const client = CLIENTS[clientId];
+              if (!client) return oauthError(res, 401, 'invalid_client', 'unknown client', { 'WWW-Authenticate': 'Basic realm="oauth"' });
+              if (client.secret !== null && (basic?.pass ?? f.get('client_secret')) !== client.secret)
+                return oauthError(res, 401, 'invalid_client', 'wrong client secret', { 'WWW-Authenticate': 'Basic realm="oauth"' });
+              const grant = f.get('grant_type');
+              if (!grant) return oauthError(res, 400, 'invalid_request', 'grant_type is required');
+              if (!['client_credentials', 'authorization_code', 'refresh_token'].includes(grant)) return oauthError(res, 400, 'unsupported_grant_type', grant);
+              if (!client.grants.includes(grant)) return oauthError(res, 400, 'unauthorized_client', `client may not use ${grant}`);
+
+              if (grant === 'client_credentials') {
+                const asked = (f.get('scope') ?? client.scopes.join(' ')).split(' ').filter(Boolean);
+                if (asked.some((s) => !client.scopes.includes(s))) return oauthError(res, 400, 'invalid_scope', 'scope not allowed for this client');
+                return issue(res, clientId, null, asked, false); // no refresh token for client credentials
+              }
+              if (grant === 'authorization_code') {
+                const c = codes.get(f.get('code'));
+                codes.delete(f.get('code')); // a code works only once
+                if (!c || c.client !== clientId || c.exp < Date.now()) return oauthError(res, 400, 'invalid_grant', 'code is invalid, used or expired');
+                if (f.get('redirect_uri') !== c.redirectUri) return oauthError(res, 400, 'invalid_grant', 'redirect_uri does not match');
+                const verifier = f.get('code_verifier') ?? '';
+                if (createHash('sha256').update(verifier).digest('base64url') !== c.challenge) return oauthError(res, 400, 'invalid_grant', 'PKCE verification failed');
+                return issue(res, clientId, c.user, c.scopes, true);
+              }
+              // refresh_token, with rotation: the old refresh token stops working
+              const r = refreshTokens.get(f.get('refresh_token'));
+              if (!r || r.client !== clientId) return oauthError(res, 400, 'invalid_grant', 'refresh token is invalid or already used');
+              refreshTokens.delete(f.get('refresh_token'));
+              return issue(res, clientId, r.user, r.scopes, true);
+            }
+
+            // ---- Protected resource: bearer tokens with scopes (RFC 6750 errors) ----
+            if (path === '/api/orders' && ['GET', 'POST'].includes(req.method)) {
+              const [scheme, value] = (req.headers.authorization ?? '').split(' ');
+              if (scheme !== 'Bearer' || !value) return send(res, 401, { error: 'missing token' }, { 'WWW-Authenticate': 'Bearer realm="lab"' });
+              const t = accessTokens.get(value);
+              if (!t) return send(res, 401, { error: 'invalid_token' }, { 'WWW-Authenticate': 'Bearer realm="lab", error="invalid_token"' });
+              if (t.exp < Date.now()) return send(res, 401, { error: 'invalid_token' },
+                { 'WWW-Authenticate': 'Bearer realm="lab", error="invalid_token", error_description="The access token expired"' });
+              const need = req.method === 'GET' ? 'orders:read' : 'orders:write';
+              if (!t.scopes.includes(need)) return send(res, 403, { error: 'insufficient_scope' },
+                { 'WWW-Authenticate': `Bearer realm="lab", error="insufficient_scope", scope="${need}"` });
+              if (req.method === 'POST') return send(res, 201, { id: 501, createdBy: t.user ?? t.client });
+              return send(res, 200, { orders: [{ id: 500, total: 42.5 }], caller: t.user ?? t.client });
+            }
+
+            return send(res, 404, { error: 'Not found' });
+          });
+          server.listen(PORT, () => console.log(`Auth lab on http://localhost:${PORT}`));
+      - type: table
+        caption: Auth lab credentials (practice values only)
+        headers:
+        - What
+        - Value
+        rows:
+        - - API key
+          - '`lab-key-reader`'
+        - - User
+          - '`alice` / `alice-pass`'
+        - - Confidential client
+          - '`test-runner` / `runner-secret` (scopes `orders:read orders:write`, 300 s tokens)'
+        - - Client with short tokens
+          - '`short-lived` / `short-secret` (2 s tokens)'
+        - - Public client
+          - '`web-app`, redirect URI `http://localhost:3463/callback`, PKCE required'
+      - type: heading
+        text: Step 3 — the protocols lab
+      - type: code
+        language: json
+        caption: package.json
+        code: |
+          {
+            "name": "protocols-lab",
+            "private": true,
+            "type": "module",
+            "dependencies": {
+              "graphql": "17.1.0"
+            }
+          }
+      - type: code
+        language: javascript
+        caption: protocols-lab.mjs
+        code: |
+          // protocols-lab.mjs — practice endpoints for GraphQL, SOAP and WebSockets.
+          // Needs Node.js 18 or later and the graphql package:  npm install graphql@17.1.0
+          // Start it with:  node protocols-lab.mjs   (PORT changes the port; default 3464)
+          import { createServer } from 'node:http';
+          import { createHash } from 'node:crypto';
+          import { buildSchema, graphql, parse, validate, GraphQLError } from 'graphql';
+
+          const PORT = Number(process.env.PORT ?? 3464);
+
+          // ---------------- GraphQL ----------------
+          const schema = buildSchema(`
+            type Product { id: ID!  name: String!  price: Float!  inStock: Boolean!  reviews: [Review!]! }
+            type Review { id: ID!  rating: Int!  comment: String }
+            type Query {
+              product(id: ID!): Product
+              products(category: String, first: Int = 10): [Product!]!
+            }
+            input ReviewInput { productId: ID!  rating: Int!  comment: String }
+            type Mutation { addReview(input: ReviewInput!): Review! }
+          `);
+          let catalog, reviews, nextReview;
+          function reset() {
+            catalog = [
+              { id: '1', name: 'Desk lamp', category: 'home', price: 24.5, inStock: true },
+              { id: '2', name: 'USB-C cable', category: 'electronics', price: 9.99, inStock: true },
+              { id: '3', name: 'Notebook', category: 'office', price: 3.2, inStock: false },
+            ];
+            reviews = [{ id: 'r1', productId: '1', rating: 5, comment: 'Bright and simple' }];
+            nextReview = 2;
+          }
+          reset();
+          const withReviews = (p) => p && { ...p, reviews: () => reviews.filter((r) => r.productId === p.id) };
+          const root = {
+            product: ({ id }) => withReviews(catalog.find((p) => p.id === id)) ?? null,
+            products: ({ category, first }) => {
+              if (first < 1 || first > 50) throw new GraphQLError('first must be 1 to 50', { extensions: { code: 'BAD_USER_INPUT' } });
+              return catalog.filter((p) => !category || p.category === category).slice(0, first).map(withReviews);
+            },
+            addReview: ({ input }, ctx) => {
+              if (ctx.token !== 'lab-token') throw new GraphQLError('You must be logged in', { extensions: { code: 'UNAUTHENTICATED' } });
+              if (!catalog.some((p) => p.id === input.productId)) throw new GraphQLError('Product not found', { extensions: { code: 'NOT_FOUND' } });
+              if (input.rating < 1 || input.rating > 5) throw new GraphQLError('rating must be 1 to 5', { extensions: { code: 'BAD_USER_INPUT', field: 'rating' } });
+              const review = { id: `r${nextReview++}`, ...input };
+              reviews.push(review);
+              return review;
+            },
+          };
+          async function handleGraphql(req, res, url) {
+            let body;
+            if (req.method === 'GET') {
+              body = { query: url.searchParams.get('query'), variables: JSON.parse(url.searchParams.get('variables') ?? 'null'),
+                operationName: url.searchParams.get('operationName') };
+            } else {
+              let raw = ''; for await (const c of req) raw += c;
+              try { body = JSON.parse(raw); } catch { return json(res, 400, { errors: [{ message: 'Body must be JSON' }] }); }
+            }
+            if (typeof body?.query !== 'string') return json(res, 400, { errors: [{ message: 'query is required' }] });
+            // Parse and validate first: a broken document never executes and is a 400 (GraphQL over HTTP).
+            let doc;
+            try { doc = parse(body.query); } catch (e) { return json(res, 400, { errors: [{ message: e.message, locations: e.locations }] }); }
+            const problems = validate(schema, doc);
+            if (problems.length) return json(res, 400, { errors: problems.map((e) => ({ message: e.message, locations: e.locations })) });
+            if (req.method === 'GET' && doc.definitions.some((d) => d.operation === 'mutation'))
+              return json(res, 405, { errors: [{ message: 'mutations must use POST' }] }, { Allow: 'POST' });
+            const token = (req.headers.authorization ?? '').replace(/^Bearer /, '');
+            const result = await graphql({ schema, source: body.query, rootValue: root, contextValue: { token },
+              variableValues: body.variables, operationName: body.operationName });
+            // Errors while resolving fields keep "data" (perhaps null) next to "errors": 200.
+            // Request errors such as bad variable values mean nothing ran, so there is no "data": 400.
+            return json(res, result.data === undefined ? 400 : 200, result);
+          }
+
+          // ---------------- SOAP 1.1 ----------------
+          const STOCK = { 'LAMP-1': 12, 'CABLE-2': 140 };
+          const envelope = (inner) => `<?xml version="1.0" encoding="UTF-8"?>
+          <soap:Envelope xmlns:soap="http://schemas.xmlsoap.org/soap/envelope/" xmlns:inv="http://example.com/inventory">
+            <soap:Body>${inner}</soap:Body>
+          </soap:Envelope>`;
+          async function handleSoap(req, res) {
+            let raw = ''; for await (const c of req) raw += c;
+            const xml = (status, inner) => { res.writeHead(status, { 'Content-Type': 'text/xml; charset=utf-8' }); res.end(envelope(inner)); };
+            const fault = (code, text) => xml(500, `<soap:Fault><faultcode>soap:${code}</faultcode><faultstring>${text}</faultstring></soap:Fault>`);
+            if (req.headers.soapaction?.replace(/"/g, '') !== 'http://example.com/inventory/GetStock') return fault('Client', 'Unknown SOAPAction');
+            const sku = /<inv:sku>([^<]*)<\/inv:sku>/.exec(raw)?.[1];
+            if (!sku) return fault('Client', 'sku is required');
+            if (!(sku in STOCK)) return fault('Client', `Unknown sku ${sku}`);
+            return xml(200, `<inv:GetStockResponse><inv:sku>${sku}</inv:sku><inv:quantity>${STOCK[sku]}</inv:quantity></inv:GetStockResponse>`);
+          }
+
+          // ---------------- helpers and routing ----------------
+          function json(res, status, body, headers = {}) {
+            res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', ...headers });
+            res.end(JSON.stringify(body));
+          }
+          const server = createServer(async (req, res) => {
+            const url = new URL(req.url, `http://${req.headers.host}`);
+            if (url.pathname === '/reset' && req.method === 'POST') { reset(); res.writeHead(204); return res.end(); }
+            if (url.pathname === '/graphql' && ['GET', 'POST'].includes(req.method)) return handleGraphql(req, res, url);
+            if (url.pathname === '/soap/inventory' && req.method === 'POST') return handleSoap(req, res);
+            return json(res, 404, { error: 'Not found' });
+          });
+
+          // ---------------- WebSocket (RFC 6455, text frames only) ----------------
+          function frame(text) {
+            const data = Buffer.from(text);
+            const head = data.length < 126 ? Buffer.from([0x81, data.length]) : Buffer.from([0x81, 126, data.length >> 8, data.length & 255]);
+            return Buffer.concat([head, data]);
+          }
+          function readFrames(buffer) { // returns { messages: [{opcode, text}], rest }
+            const messages = []; let offset = 0;
+            while (buffer.length - offset >= 2) {
+              const opcode = buffer[offset] & 0x0f;
+              let len = buffer[offset + 1] & 0x7f; let pos = offset + 2;
+              if (len === 126) { if (buffer.length < pos + 2) break; len = buffer.readUInt16BE(pos); pos += 2; }
+              if (buffer.length < pos + 4 + len) break;
+              const mask = buffer.subarray(pos, pos + 4); pos += 4; // clients must mask every frame
+              const data = Buffer.from(buffer.subarray(pos, pos + len)).map((b, i) => b ^ mask[i % 4]);
+              messages.push({ opcode, text: data.toString() });
+              offset = pos + len;
+            }
+            return { messages, rest: buffer.subarray(offset) };
+          }
+          server.on('upgrade', (req, socket) => {
+            if (new URL(req.url, 'http://x').pathname !== '/ws/prices' || req.headers.upgrade?.toLowerCase() !== 'websocket') {
+              socket.end('HTTP/1.1 400 Bad Request\r\n\r\n'); return;
+            }
+            const accept = createHash('sha1').update(req.headers['sec-websocket-key'] + '258EAFA5-E914-47DA-95CA-C5AB0DC85B11').digest('base64');
+            socket.write(`HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${accept}\r\n\r\n`);
+            socket.write(frame(JSON.stringify({ type: 'welcome', symbols: ['EURUSD', 'GBPUSD'] })));
+            let pending = Buffer.alloc(0);
+            socket.on('data', (chunk) => {
+              const { messages, rest } = readFrames(Buffer.concat([pending, chunk]));
+              pending = rest;
+              for (const m of messages) {
+                if (m.opcode === 0x8) { socket.end(Buffer.from([0x88, 0])); return; } // close
+                let msg; try { msg = JSON.parse(m.text); } catch { socket.write(frame(JSON.stringify({ type: 'error', message: 'messages must be JSON' }))); continue; }
+                if (msg.type === 'ping') socket.write(frame(JSON.stringify({ type: 'pong', id: msg.id })));
+                else if (msg.type === 'subscribe' && ['EURUSD', 'GBPUSD'].includes(msg.symbol)) {
+                  let n = 0; const base = msg.symbol === 'EURUSD' ? 1.08 : 1.27;
+                  const timer = setInterval(() => {
+                    if (socket.destroyed) return clearInterval(timer);
+                    n += 1;
+                    socket.write(frame(JSON.stringify({ type: 'price', symbol: msg.symbol, seq: n, price: Number((base + n / 1000).toFixed(4)) })));
+                    if (n === 3) clearInterval(timer);
+                  }, 100);
+                } else socket.write(frame(JSON.stringify({ type: 'error', message: `cannot handle ${msg.type ?? 'message'}` })));
+              }
+            });
+            socket.on('error', () => {});
+          });
+          server.listen(PORT, () => console.log(`Protocols lab on http://localhost:${PORT}`));
+    practical_implementation:
+      blocks:
+      - type: heading
+        text: Step 4 — the Maven test project
+      - type: paragraph
+        text: One Maven project holds the tests of every REST Assured, HTTP, GraphQL, SOAP and negative-case lesson. REST Assured 7 needs the separate `json-path-gpath` and `xml-path-gpath` modules for JSON and XML assertions; `json-schema-validator` adds schema checks.
+      - type: code
+        language: xml
+        caption: pom.xml
+        code: |
+          <?xml version="1.0" encoding="UTF-8"?>
+          <project xmlns="http://maven.apache.org/POM/4.0.0"
+                   xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+                   xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
+            <modelVersion>4.0.0</modelVersion>
+            <groupId>com.example</groupId>
+            <artifactId>api-topic-tests</artifactId>
+            <version>1.0-SNAPSHOT</version>
+
+            <properties>
+              <maven.compiler.release>17</maven.compiler.release>
+              <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
+              <rest-assured.version>7.0.0</rest-assured.version>
+            </properties>
+
+            <dependencies>
+              <dependency>
+                <groupId>io.rest-assured</groupId>
+                <artifactId>rest-assured</artifactId>
+                <version>${rest-assured.version}</version>
+                <scope>test</scope>
+              </dependency>
+              <!-- Since 7.0 the JSON and XML path engines are separate, optional modules -->
+              <dependency>
+                <groupId>io.rest-assured</groupId>
+                <artifactId>json-path-gpath</artifactId>
+                <version>${rest-assured.version}</version>
+                <scope>test</scope>
+              </dependency>
+              <dependency>
+                <groupId>io.rest-assured</groupId>
+                <artifactId>xml-path-gpath</artifactId>
+                <version>${rest-assured.version}</version>
+                <scope>test</scope>
+              </dependency>
+              <!-- JSON Schema validation (matchesJsonSchemaInClasspath) -->
+              <dependency>
+                <groupId>io.rest-assured</groupId>
+                <artifactId>json-schema-validator</artifactId>
+                <version>${rest-assured.version}</version>
+                <scope>test</scope>
+              </dependency>
+              <!-- Jackson turns Java objects into JSON and back -->
+              <dependency>
+                <groupId>com.fasterxml.jackson.core</groupId>
+                <artifactId>jackson-databind</artifactId>
+                <version>2.23.0</version>
+                <scope>test</scope>
+              </dependency>
+              <dependency>
+                <groupId>org.junit.jupiter</groupId>
+                <artifactId>junit-jupiter</artifactId>
+                <version>6.1.3</version>
+                <scope>test</scope>
+              </dependency>
+            </dependencies>
+
+            <build>
+              <plugins>
+                <plugin>
+                  <groupId>org.apache.maven.plugins</groupId>
+                  <artifactId>maven-surefire-plugin</artifactId>
+                  <version>3.6.1</version>
+                </plugin>
+              </plugins>
+            </build>
+          </project>
+      - type: paragraph
+        text: 'Four small base classes keep the lessons short: each sets the address of one server, and the lab bases reset data before every test. Lessons write `class SomethingTest extends LabTest`.'
+      - type: code
+        language: java
+        caption: src/test/java/com/example/api/LabTest.java
+        code: |
+          package com.example.api;
+
+          import static io.restassured.RestAssured.when;
+
+          import io.restassured.RestAssured;
+          import org.junit.jupiter.api.BeforeAll;
+          import org.junit.jupiter.api.BeforeEach;
+
+          /** Base class for tests against the API lab: sets the address and restores the seed data before each test. */
+          public abstract class LabTest {
+
+              @BeforeAll
+              static void configureLab() {
+                  RestAssured.baseURI = "http://localhost";
+                  RestAssured.port = Integer.getInteger("lab.port", 3461);
+                  // Print the full request and response only when an assertion fails.
+                  RestAssured.enableLoggingOfRequestAndResponseIfValidationFails();
+              }
+
+              @BeforeEach
+              void resetLab() {
+                  when().post("/reset").then().statusCode(204);
+              }
+          }
+      - type: code
+        language: java
+        caption: src/test/java/com/example/api/AuthLabTest.java
+        code: |
+          package com.example.api;
+
+          import io.restassured.RestAssured;
+          import org.junit.jupiter.api.BeforeAll;
+
+          /** Base class for tests against the auth lab (API keys, Basic, Digest, OAuth 2.0). */
+          public abstract class AuthLabTest {
+
+              @BeforeAll
+              static void configureAuthLab() {
+                  RestAssured.baseURI = "http://localhost";
+                  RestAssured.port = Integer.getInteger("auth.port", 3463);
+                  RestAssured.enableLoggingOfRequestAndResponseIfValidationFails();
+              }
+          }
+      - type: code
+        language: java
+        caption: src/test/java/com/example/api/BooksApiTest.java
+        code: |
+          package com.example.api;
+
+          import static io.restassured.RestAssured.given;
+          import static io.restassured.RestAssured.when;
+
+          import io.restassured.RestAssured;
+          import io.restassured.http.ContentType;
+          import java.util.Map;
+          import org.junit.jupiter.api.BeforeAll;
+          import org.junit.jupiter.api.BeforeEach;
+
+          /** Base class for tests against the practice books API (JWT login, /books). */
+          public abstract class BooksApiTest {
+
+              @BeforeAll
+              static void configureBooksApi() {
+                  RestAssured.baseURI = "http://localhost";
+                  RestAssured.port = Integer.getInteger("books.port", 3333);
+                  RestAssured.enableLoggingOfRequestAndResponseIfValidationFails();
+              }
+
+              @BeforeEach
+              void resetBooks() {
+                  when().post("/reset").then().statusCode(204);
+              }
+
+              /** Logs in and returns the JWT access token. */
+              static String tokenFor(String username, String password) {
+                  return given().contentType(ContentType.JSON)
+                          .body(Map.of("username", username, "password", password))
+                      .when().post("/auth/login")
+                      .then().statusCode(200)
+                      .extract().path("token");
+              }
+          }
+      - type: code
+        language: java
+        caption: src/test/java/com/example/api/ProtocolsLabTest.java
+        code: |
+          package com.example.api;
+
+          import static io.restassured.RestAssured.given;
+
+          import io.restassured.RestAssured;
+          import org.junit.jupiter.api.BeforeAll;
+          import org.junit.jupiter.api.BeforeEach;
+
+          /** Base class for GraphQL and SOAP tests against the protocols lab. */
+          public abstract class ProtocolsLabTest {
+
+              @BeforeAll
+              static void configureProtocolsLab() {
+                  RestAssured.baseURI = "http://localhost";
+                  RestAssured.port = Integer.getInteger("protocols.port", 3464);
+                  RestAssured.enableLoggingOfRequestAndResponseIfValidationFails();
+              }
+
+              @BeforeEach
+              void resetProtocolsLab() {
+                  given().post("/reset").then().statusCode(204);
+              }
+          }
+      - type: heading
+        text: Step 5 — check everything answers
+      - type: code
+        language: bash
+        caption: Smoke check of the labs
+        code: |+
+          curl -s localhost:3461/health        # {"status":"ok"}
+          curl -s localhost:3461/products/1    # the Desk lamp product
+          curl -s -H "X-API-Key: lab-key-reader" localhost:3463/reports
+          curl -s localhost:3464/graphql -H "Content-Type: application/json" -d '{"query":"{ products { name } }"}'
+
+    common_mistakes:
+      blocks:
+      - type: list
+        items:
+        - '**Starting two labs on the same port.** Each has its own port; set `PORT` only if a port is taken, and pass the new port to the tests with `-Dlab.port=...`.'
+        - '**Forgetting `npm install` for the protocols lab.** It needs the `graphql` package; the other labs need nothing.'
+        - '**Tests that depend on data from another test.** The base classes reset the lab; keep it that way.'
+        - '**Using real passwords or keys in practice code.** Every secret in the labs is a practice value.'
+    exercises_beginner:
+      blocks:
+      - type: exercise
+        prompt: Start the API lab and use curl to create a product, then read it back.
+        solution: |
+          ```bash
+          curl -i -X POST localhost:3461/products -H "Content-Type: application/json" \
+            -d '{"name":"Desk mat","category":"office","price":15,"stock":4}'
+          # HTTP/1.1 201 Created, Location: /products/7
+          curl -s localhost:3461/products/7
+          ```
+      - type: exercise
+        prompt: Run the API lab on port 3561 instead and point the tests at it.
+        solution: |
+          ```bash
+          PORT=3561 node api-lab.mjs        # PowerShell: $env:PORT=3561; node api-lab.mjs
+          mvn test -Dlab.port=3561
+          ```
+    interview_questions:
+      blocks:
+      - type: qa
+        items:
+        - q: Why practise against a local server instead of a public demo API?
+          a: You control the data and can reset it, every error case is available on demand, nothing is rate limited by strangers, and you can read the server code to understand what correct behaviour is.
+        - q: Why reset data before each test?
+          a: Tests must not depend on each other's leftovers; a known starting state makes every test repeatable and lets them run in any order.
+    topic_assessment:
+      blocks:
+      - type: qa
+        items:
+        - q: Which port does the API lab use by default?
+          a: '3461.'
+        - q: Which endpoint restores the seed data?
+          a: '`POST /reset`.'
+        - q: Which REST Assured 7 module is needed for JSON path assertions?
+          a: '`io.rest-assured:json-path-gpath`.'

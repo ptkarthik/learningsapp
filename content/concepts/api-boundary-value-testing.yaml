@@ -1,0 +1,206 @@
+slug: api-boundary-value-testing
+title: 'API Negative Testing: Boundary Value Analysis for Numbers, Lengths and Dates'
+summary: How to apply boundary value analysis to APIs — numeric ranges, decimal precision, string lengths, collection sizes, paging limits and dates — with two- and three-value boundaries and parameterized tests.
+baseDifficulty: intermediate
+estMinutes: 30
+technologies:
+- api-testing
+- java
+techVersionNote: REST Assured 7.0.0 (json-path-gpath, xml-path-gpath), Jackson 2.23.0, JUnit 6.1.3, Java 17+. Written for the API labs; not yet run (audit pending).
+provenance:
+  authorKind: ai
+  model: claude-opus-5-5
+  promptVersion: deep-api-2
+prerequisites:
+- slug: api-practice-labs-setup
+  strength: required
+- slug: http-4xx-client-error-status-codes
+  strength: recommended
+objectives:
+  beginner:
+  - Find boundaries from rules.
+  - Test values on, just inside and just outside each boundary.
+  - Cover precision, length and paging boundaries.
+references:
+- url: https://www.istqb.org/certifications/certified-tester-foundation-level
+  title: ISTQB Certified Tester Foundation Level
+  publisher: ISTQB
+  isOfficial: true
+- url: https://owasp.org/API-Security/editions/2023/en/0x11-t10/
+  title: OWASP API Security Top 10 (2023)
+  publisher: OWASP
+  isOfficial: true
+levels:
+  beginner:
+    what_is:
+      blocks:
+      - type: paragraph
+        text: 'Bugs cluster at the edges: `>` written instead of `>=`, an off-by-one in a length check, rounding of decimals. **Boundary value analysis** tests the values exactly at each boundary and next to it. For a rule "price above 0 and at most 10000 with at most 2 decimals", the interesting values are 0, 0.01, 9999.99, 10000, 10000.01 — and 9.999 for precision. Two-value BVA tests the boundary and its outside neighbour; three-value adds the inside neighbour.'
+    why_exists:
+      blocks:
+      - type: heading
+        text: When a tester uses this
+      - type: list
+        items:
+        - Any field with a range, length or count limit.
+        - Paging parameters (size, page).
+        - Dates (start/end of month, leap years, time zones).
+        - Limits like max upload size or max items per order.
+    simple_explanation:
+      blocks:
+      - type: table
+        caption: Boundaries in the API lab
+        headers:
+        - Rule
+        - Invalid below
+        - Valid edges
+        - Invalid above
+        rows:
+        - - price > 0, ≤ 10000
+          - 0, -0.01
+          - 0.01, 10000
+          - '10000.01'
+        - - price ≤ 2 decimals
+          - '-'
+          - '9.99'
+          - '9.999'
+        - - name 1–50 characters
+          - '"" (0)'
+          - 1, 50
+          - '51'
+        - - stock ≥ 0 integer
+          - '-1'
+          - '0'
+          - '-'
+        - - page size 1–50
+          - '0'
+          - 1, 50
+          - '51'
+        - - body ≤ 10 KB
+          - '-'
+          - 10240 bytes
+          - 10241 bytes → 413
+    practical_implementation:
+      blocks:
+      - type: paragraph
+        text: 'Start the API lab first (`node api-lab.mjs`, port 3461) — see *API Practice Labs: Setup*.'
+      - type: code
+        language: java
+        caption: src/test/java/com/example/api/BoundaryValueTest.java
+        code: |
+          package com.example.api;
+
+          import static io.restassured.RestAssured.*;
+          import static org.hamcrest.Matchers.*;
+          import static org.junit.jupiter.api.Assertions.*;
+
+          import java.util.HashMap;
+          import java.util.Map;
+          import org.junit.jupiter.params.ParameterizedTest;
+          import org.junit.jupiter.params.provider.CsvSource;
+
+          class BoundaryValueTest extends LabTest {
+
+                 static Map<String, Object> valid() {
+                  return new HashMap<>(Map.of("name", "Mug", "category", "home", "price", 4.5, "stock", 3));
+              }
+
+              static io.restassured.response.Response create(Object body) {
+                  return given().contentType("application/json").body(body).post("/products");
+              }
+
+              @ParameterizedTest(name = "price {0} -> {1}") // Example 1: numeric range and precision
+              @CsvSource({ "-0.01,400", "0,400", "0.01,201", "9.99,201", "9.999,400", "9999.99,201", "10000,201", "10000.01,400" })
+              void price(double price, int expected) {
+                  Map<String, Object> body = valid();
+                  body.put("price", price);
+                  create(body).then().statusCode(expected);
+              }
+
+              @ParameterizedTest(name = "name length {0} -> {1}") // Example 2: string length
+              @CsvSource({ "0,400", "1,201", "2,201", "49,201", "50,201", "51,400" })
+              void nameLength(int length, int expected) {
+                  Map<String, Object> body = valid();
+                  body.put("name", "n".repeat(length));
+                  create(body).then().statusCode(expected);
+              }
+
+              @ParameterizedTest(name = "size {0} -> {1}") // Example 3: paging limits
+              @CsvSource({ "0,400", "1,200", "50,200", "51,400" })
+              void pageSize(int size, int expected) {
+                  given().queryParam("size", size).get("/products").then().statusCode(expected);
+              }
+
+              @ParameterizedTest(name = "stock {0} -> {1}") // Example 4: integer lower bound
+              @CsvSource({ "-1,400", "0,201", "1,201", "2147483647,201" })
+              void stock(long stock, int expected) {
+                  Map<String, Object> body = valid();
+                  body.put("stock", stock);
+                  create(body).then().statusCode(expected);
+              }
+
+              @ParameterizedTest(name = "body {0} bytes -> {1}") // Example 5: request size limit via /echo
+              @CsvSource({ "10240,200", "10241,413" })
+              void bodySize(int bytes, int expected) {
+                  given().contentType("text/plain").body("x".repeat(bytes)).post("/echo").then().statusCode(expected);
+              }
+          }
+      - type: table
+        caption: 'Date boundaries to remember (Example 6: a checklist for date fields)'
+        headers:
+        - Boundary
+        - Values
+        rows:
+        - - Month ends
+          - Jan 31, Feb 28/29, Apr 30
+        - - Leap years
+          - 2024-02-29 valid, 2026-02-29 invalid, 2100-02-29 invalid
+        - - Day changes in time zones
+          - 23:59:59 and 00:00:00 in UTC and the user's zone
+        - - Daylight saving
+          - The skipped hour and the repeated hour
+        - - Range rules
+          - start = end, end one day before start
+        - - Extremes
+          - 0001-01-01, 9999-12-31, far future expiry
+    common_mistakes:
+      blocks:
+      - type: list
+        items:
+        - '**Testing only the middle of a range.** Typical values almost never find boundary bugs.'
+        - '**Forgetting precision boundaries** for money (third decimal).'
+        - '**Ignoring the type''s own limits** (2^31-1 for int, very large numbers in JSON).'
+        - '**Assuming documentation is right.** Find the real boundary by testing both sides.'
+    exercises_beginner:
+      blocks:
+      - type: exercise
+        prompt: The rule says 'quantity 1–99 per order line'. List the two-value and three-value boundary test values.
+        solution: |
+          Two-value: 0, 1, 99, 100. Three-value: 0, 1, 2, 98, 99, 100.
+      - type: exercise
+        prompt: Write the CSV rows for a 'discount percent 0–100, integer' rule.
+        solution: |
+          ```java
+          @CsvSource({ "-1,400", "0,201", "1,201", "99,201", "100,201", "101,400" })
+          ```
+          Plus a type case such as 10.5 → 400.
+    interview_questions:
+      blocks:
+      - type: qa
+        items:
+        - q: What is boundary value analysis?
+          a: A test design technique that tests values at and around the edges of valid ranges, where off-by-one and comparison bugs occur.
+        - q: Two-value versus three-value BVA?
+          a: Two-value tests each boundary and the nearest invalid neighbour; three-value adds the nearest valid neighbour inside the range.
+        - q: Which boundaries apply to a paging API?
+          a: Page size minimum and maximum, page 0/1, the last page, one past the last page, and very large page numbers.
+    topic_assessment:
+      blocks:
+      - type: qa
+        items:
+        - q: Boundary values for 'price at most 10000, 2 decimals'?
+          a: 10000 (valid), 10000.01 (invalid).
+        - q: Invalid length just above a 50-character limit?
+          a: '51.'
+        - q: Which ISTQB technique pairs naturally with BVA?
+          a: Equivalence partitioning.

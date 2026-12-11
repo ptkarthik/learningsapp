@@ -1,0 +1,193 @@
+slug: rest-assured-headers-and-cookies
+title: 'REST Assured: Headers and Cookies (Request and Response)'
+summary: How to send headers and cookies, assert response headers and Set-Cookie attributes, keep a session with SessionFilter or CookieFilter, and test cookie security flags.
+baseDifficulty: intermediate
+estMinutes: 30
+technologies:
+- api-testing
+- java
+techVersionNote: REST Assured 7.0.0 (json-path-gpath, xml-path-gpath), Jackson 2.23.0, JUnit 6.1.3, Java 17+. Written for the API labs; not yet run (audit pending).
+provenance:
+  authorKind: ai
+  model: claude-opus-5-5
+  promptVersion: deep-api-2
+prerequisites:
+- slug: api-practice-labs-setup
+  strength: required
+- slug: rest-assured-api-testing
+  strength: recommended
+objectives:
+  beginner:
+  - Send and assert headers.
+  - Send cookies and assert Set-Cookie attributes.
+  - Keep a login session across requests.
+references:
+- url: https://github.com/rest-assured/rest-assured/wiki/Usage
+  title: REST Assured — Usage guide
+  publisher: REST Assured
+  isOfficial: true
+- url: https://www.rfc-editor.org/rfc/rfc6265
+  title: RFC 6265 — HTTP State Management (cookies)
+  publisher: IETF
+  isOfficial: true
+- url: https://developer.mozilla.org/en-US/docs/Web/HTTP/Headers
+  title: MDN — HTTP headers
+  publisher: Mozilla
+  isOfficial: false
+levels:
+  beginner:
+    what_is:
+      blocks:
+      - type: paragraph
+        text: '**Headers** carry metadata about a request or response: content type, auth, correlation ids, caching. **Cookies** are small values the server sets with `Set-Cookie` and the client sends back in the `Cookie` header — typically a session id after login. REST Assured lets you send both, assert both, and carry cookies between requests automatically with filters.'
+    why_exists:
+      blocks:
+      - type: heading
+        text: When a tester uses this
+      - type: list
+        items:
+        - Auth tokens, API keys and correlation ids in headers.
+        - Session-based logins (web back-ends).
+        - 'Security checks on cookies: HttpOnly, Secure, SameSite, expiry.'
+        - Checking response headers such as Location, ETag, Cache-Control, rate-limit headers.
+    simple_explanation:
+      blocks:
+      - type: table
+        caption: Headers and cookies in REST Assured
+        headers:
+        - Task
+        - Code
+        rows:
+        - - Send a header
+          - '`header("X-Correlation-Id", "abc")`'
+        - - Send several
+          - '`headers(Map.of(...))`'
+        - - Assert a header
+          - '`then().header("ETag", "\"v1\"")`'
+        - - Send a cookie
+          - '`cookie("SID", "123")`'
+        - - Assert a cookie value
+          - '`then().cookie("SID", notNullValue())`'
+        - - Read cookie attributes
+          - '`extract().detailedCookie("SID")` → `isHttpOnly()`, `getMaxAge()`, `getSameSite()`'
+        - - Carry a session
+          - '`SessionFilter` (with the session cookie name) or `CookieFilter`'
+    practical_implementation:
+      blocks:
+      - type: paragraph
+        text: 'Start the API lab first (`node api-lab.mjs`, port 3461) — see *API Practice Labs: Setup*. Log in with `POST /session` (form: alice / alice-pass); the lab sets a `SID` cookie.'
+      - type: code
+        language: java
+        caption: src/test/java/com/example/api/HeadersCookiesTest.java
+        code: |
+          package com.example.api;
+
+          import static io.restassured.RestAssured.*;
+          import static org.hamcrest.Matchers.*;
+          import static org.junit.jupiter.api.Assertions.*;
+
+          import io.restassured.config.RestAssuredConfig;
+          import io.restassured.config.SessionConfig;
+          import io.restassured.filter.cookie.CookieFilter;
+          import io.restassured.filter.session.SessionFilter;
+          import io.restassured.http.Cookie;
+          import org.junit.jupiter.api.Test;
+
+          class HeadersCookiesTest extends LabTest {
+
+              @Test // Example 1: send headers, see them arrive (header names are lower-cased by Node)
+              void sendHeaders() {
+                  given().header("X-Correlation-Id", "test-123").header("X-Tenant", "eu")
+                      .when().get("/echo")
+                      .then().body("headers.'x-correlation-id'", equalTo("test-123"))
+                             .body("headers.'x-tenant'", equalTo("eu"));
+              }
+
+              @Test // Example 2: assert response headers
+              void assertResponseHeaders() {
+                  get("/products/1").then()
+                      .header("ETag", "\"v1\"")
+                      .header("Content-Type", containsString("application/json"))
+                      .header("Cache-Control", "max-age=60");
+              }
+
+              @Test // Example 3: Set-Cookie security attributes
+              void sessionCookieIsHardened() {
+                  Cookie sid = given().formParam("username", "alice").formParam("password", "alice-pass")
+                      .when().post("/session")
+                      .then().statusCode(200).extract().detailedCookie("SID");
+                  assertTrue(sid.isHttpOnly());
+                  assertEquals("Lax", sid.getSameSite());
+                  assertEquals(1800, sid.getMaxAge());
+                  assertEquals("/", sid.getPath());
+              }
+
+              @Test // Example 4: SessionFilter carries the cookie to the next request
+              void sessionFilter() {
+                  SessionFilter session = new SessionFilter();
+                  RestAssuredConfig sid = RestAssuredConfig.config().sessionConfig(new SessionConfig().sessionIdName("SID"));
+                  given().config(sid).filter(session).formParam("username", "alice").formParam("password", "alice-pass").post("/session");
+                  given().config(sid).filter(session).when().get("/me").then().statusCode(200).body("username", equalTo("alice"));
+              }
+
+              @Test // Example 5: CookieFilter keeps every cookie, like a browser
+              void cookieFilterAndLogout() {
+                  CookieFilter jar = new CookieFilter();
+                  given().filter(jar).formParam("username", "alice").formParam("password", "alice-pass").post("/session");
+                  given().filter(jar).get("/me").then().statusCode(200);
+                  given().filter(jar).delete("/session").then().statusCode(204);
+                  given().filter(jar).get("/me").then().statusCode(401);
+              }
+
+              @Test // Example 6: sending a cookie by hand
+              void manualCookie() {
+                  given().cookie("SID", "not-a-real-session").when().get("/me").then().statusCode(401);
+              }
+          }
+    common_mistakes:
+      blocks:
+      - type: list
+        items:
+        - '**Assuming header names are case-sensitive.** They are not; REST Assured matches case-insensitively, but JSON echoed by a server may lower-case them.'
+        - '**Not checking cookie flags.** A session cookie without HttpOnly can be read by injected scripts.'
+        - '**Using `SessionFilter` without telling it the cookie name** when it is not `JSESSIONID`.'
+        - '**Asserting the exact value of generated headers** (dates, ids). Assert the format instead.'
+    exercises_beginner:
+      blocks:
+      - type: exercise
+        prompt: Log in, log out, and check that the logout response clears the cookie (Max-Age 0).
+        solution: |
+          ```java
+          CookieFilter jar = new CookieFilter();
+          given().filter(jar).formParam("username", "alice").formParam("password", "alice-pass").post("/session");
+          Cookie cleared = given().filter(jar).delete("/session").then().statusCode(204).extract().detailedCookie("SID");
+          assertEquals(0, cleared.getMaxAge());
+          ```
+      - type: exercise
+        prompt: Check that a wrong password gives 401 and sets no SID cookie.
+        solution: |
+          ```java
+          given().formParam("username", "alice").formParam("password", "wrong")
+              .when().post("/session")
+              .then().statusCode(401).cookie("SID", nullValue());
+          ```
+    interview_questions:
+      blocks:
+      - type: qa
+        items:
+        - q: Which cookie attributes matter for security?
+          a: HttpOnly (no script access), Secure (HTTPS only), SameSite (cross-site sending), a sensible Max-Age/Expires, and narrow Path/Domain.
+        - q: SessionFilter or CookieFilter?
+          a: SessionFilter tracks one session-id cookie; CookieFilter stores and resends all cookies like a browser.
+        - q: How do you test a correlation-id header?
+          a: Send one and assert it is returned or logged; send none and assert the API generates one in the response.
+    topic_assessment:
+      blocks:
+      - type: qa
+        items:
+        - q: Which response header sets a cookie?
+          a: '`Set-Cookie`.'
+        - q: How do you read a cookie's attributes?
+          a: '`extract().detailedCookie(name)`.'
+        - q: Which flag stops JavaScript reading a cookie?
+          a: HttpOnly.

@@ -1,0 +1,248 @@
+slug: github-actions-reusable-workflows
+title: 'GitHub Actions: Reusable Workflows, Composite Actions and Concurrency'
+summary: Share a test pipeline across repositories with workflow_call (inputs, secrets, outputs), package repeated steps as
+  a composite action, and cancel superseded runs with concurrency groups.
+baseDifficulty: advanced
+estMinutes: 35
+technologies:
+- ci-cd
+techVersionNote: Examples not yet run end to end on GitHub; checked with actionlint. checkout v7, setup-python v7, setup-java
+  v6, cache v6, upload-artifact v7.
+provenance:
+  authorKind: ai
+  model: claude-opus-5-5
+  promptVersion: deep-devops-1
+prerequisites:
+- slug: github-actions-for-test-automation
+  strength: recommended
+- slug: github-actions-triggers
+  strength: recommended
+objectives:
+  beginner:
+  - Call a reusable workflow with inputs and secrets.
+  - Cancel outdated runs with concurrency.
+  intermediate:
+  - Return outputs from a reusable workflow.
+  - Choose between reusable workflow and composite action.
+references:
+- url: https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax
+  title: Workflow syntax for GitHub Actions
+  publisher: GitHub Docs
+  isOfficial: true
+- url: https://docs.github.com/en/actions/how-tos/reuse-automations/reuse-workflows
+  title: Reusing workflows
+  publisher: GitHub Docs
+  isOfficial: true
+- url: https://docs.github.com/en/actions/tutorials/create-actions/create-a-composite-action
+  title: Creating a composite action
+  publisher: GitHub Docs
+  isOfficial: true
+- url: https://docs.github.com/en/actions/how-tos/write-workflows/choose-when-workflows-run/control-workflow-concurrency
+  title: Control the concurrency of workflows and jobs
+  publisher: GitHub Docs
+  isOfficial: true
+levels:
+  beginner:
+    what_is:
+      blocks:
+      - type: paragraph
+        text: 'A **reusable workflow** is a workflow with `on: workflow_call` that other workflows run as a job. A **composite
+          action** bundles several steps into one `uses:` step. **Concurrency** groups make sure only one run per group is
+          active.'
+    why_exists:
+      blocks:
+      - type: paragraph
+        text: Ten services each copying the same 80-line test workflow drift apart. A central QA workflow keeps reporting,
+          retries and evidence upload consistent.
+      - type: callout
+        tone: tip
+        text: A shared `api-tests.yml` used by every service repo; a composite action that installs browsers and uploads evidence;
+          cancelling the previous PR run when a new commit is pushed.
+        title: When a tester uses this
+    analogy:
+      blocks:
+      - type: paragraph
+        text: A standard operating procedure that every team follows by reference, instead of each team rewriting it.
+    simple_explanation:
+      blocks:
+      - type: table
+        headers:
+        - ''
+        - Reusable workflow
+        - Composite action
+        rows:
+        - - Called as
+          - 'A job: `jobs.x.uses: org/repo/.github/workflows/f.yml@v1`'
+          - 'A step: `uses: ./.github/actions/x`'
+        - - Can contain
+          - Several jobs, services, matrix
+          - Steps only
+        - - Secrets
+          - '`secrets:` or `secrets: inherit`'
+          - Passed as inputs/env
+        - - Logs
+          - Each job separate
+          - Inside the calling step
+    practical_implementation:
+      blocks:
+      - type: heading
+        text: Worked example 1 — central API test workflow
+      - type: code
+        language: yaml
+        caption: .github/workflows/reusable-api-tests.yml
+        code: |
+          name: reusable-api-tests
+          on:
+            workflow_call:
+              inputs:
+                base-url:
+                  type: string
+                  required: true
+                marker:
+                  type: string
+                  default: smoke
+              secrets:
+                api-password:
+                  required: true
+              outputs:
+                failed:
+                  description: number of failed tests
+                  value: ${{ jobs.api.outputs.failed }}
+          jobs:
+            api:
+              runs-on: ubuntu-latest
+              outputs:
+                failed: ${{ steps.count.outputs.failed }}
+              steps:
+                - uses: actions/checkout@v7
+                  with:
+                    repository: acme/api-test-suite     # the shared test code
+                - uses: actions/setup-python@v7
+                  with:
+                    python-version: '3.13'
+                    cache: pip
+                - run: pip install -r requirements.txt
+                - run: pytest -m "$MARKER" --junitxml=junit.xml
+                  env:
+                    BASE_URL: ${{ inputs.base-url }}
+                    MARKER: ${{ inputs.marker }}
+                    ADMIN_PASSWORD: ${{ secrets.api-password }}
+                - id: count
+                  if: always()
+                  run: echo "failed=$(grep -o 'failures=\"[0-9]*' junit.xml | head -1 | grep -o '[0-9]*$')" >> "$GITHUB_OUTPUT"
+      - type: code
+        language: yaml
+        caption: .github/workflows/service-ci.yml
+        code: |
+          name: service-ci
+          on: [pull_request]
+          concurrency:
+            group: ${{ github.workflow }}-${{ github.event.pull_request.number }}
+            cancel-in-progress: true          # a new push cancels the outdated run
+          jobs:
+            api-smoke:
+              uses: acme/qa-workflows/.github/workflows/reusable-api-tests.yml@v1
+              with:
+                base-url: https://pr-${{ github.event.number }}.preview.example.test
+              secrets:
+                api-password: ${{ secrets.API_PASSWORD }}
+            report:
+              needs: api-smoke
+              if: always()
+              runs-on: ubuntu-latest
+              steps:
+                - run: |
+                    echo "Failed tests: ${{ needs.api-smoke.outputs.failed }}" >> "$GITHUB_STEP_SUMMARY"
+      - type: heading
+        text: Worked example 2 — composite action for evidence
+      - type: code
+        language: yaml
+        caption: .github/actions/upload-evidence/action.yml
+        code: |
+          name: upload-evidence
+          description: Upload Playwright report and traces with a consistent name
+          inputs:
+            name:
+              description: suffix for the artifact name
+              required: true
+          runs:
+            using: composite
+            steps:
+              - uses: actions/upload-artifact@v7
+                with:
+                  name: evidence-${{ inputs.name }}
+                  path: |
+                    playwright-report/
+                    test-results/
+                  retention-days: 14
+                  if-no-files-found: ignore
+    common_mistakes:
+      blocks:
+      - type: list
+        items:
+        - Referencing a reusable workflow at `@main` — pin a tag or SHA so callers do not break on every change.
+        - '`cancel-in-progress: true` on main or deploy workflows, cancelling runs you needed.'
+        - Forgetting that `env:` of the caller is not passed to a reusable workflow — use inputs.
+    exercises_beginner:
+      blocks:
+      - type: exercise
+        prompt: Cancel previous runs of the same PR when a new commit arrives.
+        solution: '`concurrency: { group: ${{ github.workflow }}-${{ github.ref }}, cancel-in-progress: true }`.'
+      - type: exercise
+        prompt: Pass all caller secrets to a reusable workflow in the same organisation.
+        solution: '`secrets: inherit`.'
+    interview_questions:
+      blocks:
+      - type: qa
+        items:
+        - q: How do you standardise test pipelines across many repositories?
+          a: A versioned reusable workflow in a central repo with inputs for environment and suite, plus composite actions
+            for common steps.
+    topic_assessment:
+      blocks:
+      - type: qa
+        items:
+        - q: Which trigger makes a workflow reusable?
+          a: '`workflow_call`.'
+        - q: What does `concurrency.group` decide?
+          a: Which runs are considered the same; only one per group runs at a time.
+  intermediate:
+    internals:
+      blocks:
+      - type: paragraph
+        text: A caller can nest reusable workflows up to 10 levels and call up to 50 unique reusable workflows per run (current
+          documented limits). Reusable workflows run with the caller's event context (`github.*` refers to the caller). Concurrency
+          without `cancel-in-progress` queues one pending run per group and replaces older pending ones.
+    practical_implementation:
+      blocks:
+      - type: steps
+        items:
+        - title: Version
+          text: Tag the qa-workflows repo (`v1`, `v1.2.0`) and move `v1` only for compatible changes.
+        - title: Document inputs
+          text: Description and defaults on every input.
+        - title: Test the workflow
+          text: A `self-test.yml` in the central repo calls it against a practice API on each change.
+    scenarios:
+      blocks:
+      - type: qa
+        items:
+        - q: A change to the central workflow broke 30 repositories overnight.
+          a: Callers used `@main`. Pin `@v1`, release breaking changes as `v2`, and run the self-test before tagging.
+    common_mistakes:
+      blocks:
+      - type: list
+        items:
+        - Putting secrets in reusable workflow inputs instead of `secrets:`.
+    exercises_intermediate:
+      blocks:
+      - type: exercise
+        prompt: Run regression on main without ever cancelling, but cancel superseded PR runs.
+        solution: '`cancel-in-progress: ${{ github.event_name == ''pull_request'' }}`.'
+    interview_questions:
+      blocks:
+      - type: qa
+        items:
+        - q: Composite action or reusable workflow for "setup + run tests + upload"?
+          a: If it needs services, a matrix or several jobs — reusable workflow; if it is a few steps inside an existing job
+            — composite action.

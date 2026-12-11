@@ -1,0 +1,227 @@
+slug: docker-images
+title: 'Docker: Images — Pull, Build, Tag, Push and Clean Up'
+summary: 'Work with images as a tester: pull pinned versions, build and tag your own, push to a registry, inspect layers and
+  digests, and remove what you no longer need without deleting other people''s images.'
+baseDifficulty: beginner
+estMinutes: 30
+technologies:
+- docker
+techVersionNote: Docker Engine 29.10.1, Compose v5.8.1 on Windows (Git Bash); node:24-alpine, python:3.13-slim, postgres:18.
+  All commands run on 2026-12-07.
+provenance:
+  authorKind: ai
+  model: claude-opus-5-5
+  promptVersion: deep-devops-1
+prerequisites:
+- slug: docker-for-testers
+  strength: recommended
+objectives:
+  beginner:
+  - Explain image vs container and tag vs digest.
+  - Pull, build, tag, push and list images.
+  intermediate:
+  - Read image history and size.
+  - Clean up safely with filters.
+references:
+- url: https://docs.docker.com/get-started/docker-concepts/the-basics/what-is-an-image/
+  title: What is an image?
+  publisher: Docker Docs
+  isOfficial: true
+- url: https://docs.docker.com/reference/cli/docker/image/
+  title: docker image CLI reference
+  publisher: Docker Docs
+  isOfficial: true
+- url: https://docs.docker.com/reference/cli/docker/image/push/
+  title: docker image push
+  publisher: Docker Docs
+  isOfficial: true
+levels:
+  beginner:
+    what_is:
+      blocks:
+      - type: paragraph
+        text: An **image** is a read-only, layered package containing a filesystem and a start command. A **container** is
+          a running (or stopped) instance of an image. Images are named `registry/repository:tag`, e.g. `selenium/standalone-chrome:4.54.0-20261124`;
+          the **digest** (`sha256:…`) identifies the exact content.
+    why_exists:
+      blocks:
+      - type: paragraph
+        text: 'Images make test environments reproducible: the same browser, JDK and tools on every laptop and CI agent.'
+      - type: callout
+        tone: tip
+        text: Pinning the Selenium/Playwright/Postgres versions your suite runs against; building an image of the app or of
+          your test suite; pushing a test-runner image for CI.
+        title: When a tester uses this
+    analogy:
+      blocks:
+      - type: paragraph
+        text: An image is a recipe card plus all ingredients vacuum-packed; a container is the dish cooked from it. Many dishes
+          can be cooked from one card.
+    simple_explanation:
+      blocks:
+      - type: table
+        headers:
+        - Command
+        - Use
+        rows:
+        - - '`docker pull postgres:18`'
+          - Download an image
+        - - '`docker image ls` (or `docker images`)'
+          - List local images
+        - - '`docker build -t name:tag dir`'
+          - Build from a Dockerfile
+        - - '`docker tag src new`'
+          - Add another name
+        - - '`docker push registry/name:tag`'
+          - Upload to a registry
+        - - '`docker image inspect name`'
+          - 'Metadata: env, user, ports, digest'
+        - - '`docker history name`'
+          - Layers and their sizes
+        - - '`docker rmi name:tag`'
+          - Remove an image
+        - - '`docker image prune`'
+          - Remove dangling (untagged) images
+    practical_implementation:
+      blocks:
+      - type: paragraph
+        text: 'The examples containerise the practice REST API from the API testing fundamentals lesson (`practice-api.mjs`,
+          Node, no dependencies). The project folder looks like this: `api/` (Dockerfile + practice-api.mjs), `tests/` (Dockerfile
+          + smoke.py), `db/init.sql`, `db.env`, `compose.yaml`.'
+      - type: code
+        language: dockerfile
+        caption: api/Dockerfile
+        code: |
+          # syntax=docker/dockerfile:1
+          ARG NODE_VERSION=24
+          FROM node:${NODE_VERSION}-alpine
+
+          LABEL org.opencontainers.image.title="practice-api"
+          ENV PORT=3480
+          WORKDIR /app
+          COPY practice-api.mjs .
+
+          # run as the unprivileged user that the node image already has
+          USER node
+          EXPOSE 3480
+          HEALTHCHECK --interval=3s --timeout=2s --retries=10 \
+            CMD wget -q -O /dev/null http://localhost:3480/health || exit 1
+
+          ENTRYPOINT ["node"]
+          CMD ["practice-api.mjs"]
+      - type: heading
+        text: Worked example 1 — build, tag, list
+      - type: code
+        language: bash
+        caption: Build the practice API image
+        code: |
+          docker build -q -t practice-api:1.0 ./api > /dev/null
+          docker tag practice-api:1.0 localhost:3489/practice-api:1.0
+          docker image ls practice-api --format '{{.Repository}}:{{.Tag}} {{.Size}}'
+      - type: code
+        language: text
+        caption: Output
+        code: |
+          practice-api:1.0 244MB
+      - type: heading
+        text: Worked example 2 — push to a registry
+      - type: paragraph
+        text: A local registry (the official `registry:3` image) stands in for Docker Hub, GHCR or your company registry.
+      - type: code
+        language: bash
+        caption: Run a registry and push
+        code: |
+          docker run -d --name ref-registry -p 3489:5000 --label lesson=dcref registry:3 > /dev/null
+          sleep 2
+          docker push -q localhost:3489/practice-api:1.0
+          curl -s localhost:3489/v2/practice-api/tags/list; echo
+      - type: code
+        language: text
+        caption: Output
+        code: |
+          localhost:3489/practice-api:1.0
+          {"name":"practice-api","tags":["1.0"]}
+      - type: heading
+        text: Worked example 3 — inspect
+      - type: code
+        language: bash
+        caption: What user and ports does the image use?
+        code: |
+          docker image inspect --format '{{.Config.User}} {{json .Config.ExposedPorts}} {{.Config.Entrypoint}} {{.Config.Cmd}}' practice-api:1.0
+          docker history --format '{{.Size}}\t{{.CreatedBy}}' practice-api:1.0 | head -5
+    common_mistakes:
+      blocks:
+      - type: list
+        items:
+        - Using `latest` in test setups — the browser or database changes under you without any code change.
+        - '`docker system prune -a` on a shared machine: it deletes every unused image, including other teams'' (and caches
+          CI relies on).'
+        - Pushing an image that contains `.env` or credentials copied by `COPY . .`.
+    exercises_beginner:
+      blocks:
+      - type: exercise
+        prompt: Pull Postgres 18 and print its digest.
+        solution: '`docker pull postgres:18`, then `docker image inspect --format ''{{index .RepoDigests 0}}'' postgres:18`.'
+      - type: exercise
+        prompt: Remove only the images you built for this lesson.
+        solution: '`docker rmi practice-api:1.0 localhost:3489/practice-api:1.0` — name them; avoid global prune.'
+    interview_questions:
+      blocks:
+      - type: qa
+        items:
+        - q: Image vs container?
+          a: An image is the read-only template; a container is a running or stopped instance with its own writable layer.
+        - q: Why pin by digest?
+          a: A tag can be moved to new content; a digest always means the same bytes.
+    topic_assessment:
+      blocks:
+      - type: qa
+        items:
+        - q: What does `docker image prune` remove by default?
+          a: Dangling images (no tag); `-a` removes all unused images.
+        - q: Which command shows layer sizes?
+          a: '`docker history`.'
+  intermediate:
+    internals:
+      blocks:
+      - type: paragraph
+        text: 'An image is an ordered list of content-addressed layers plus a JSON config (env, user, entrypoint, cmd). Layers
+          are shared between images: `node:24-alpine` layers are stored once even if ten images use them. Multi-platform images
+          have an index pointing to per-architecture manifests; `docker pull` picks the one for your CPU (amd64/arm64), which
+          matters for Apple-silicon laptops vs x86 CI.'
+    practical_implementation:
+      blocks:
+      - type: steps
+        items:
+        - title: Pin
+          text: Use explicit versions such as `selenium/standalone-chrome:4.54.0-20261124` in compose and CI.
+        - title: Scan
+          text: Run `docker scout cves image` or your registry's scanner on test images too.
+        - title: Label
+          text: Add `--label lesson=…` or `org.opencontainers.image.*` labels so you can filter and clean up your own images.
+        - title: Clean by filter
+          text: '`docker image prune --filter label=team=qa`.'
+    scenarios:
+      blocks:
+      - type: qa
+        items:
+        - q: CI started failing on Monday with no code change; the Dockerfile uses `FROM node:alpine`.
+          a: The base tag moved to a new Node major. Pin `node:24-alpine` (or a digest) and update deliberately.
+    common_mistakes:
+      blocks:
+      - type: list
+        items:
+        - Building amd64-only images on CI and running them on arm64 laptops under emulation (slow, sometimes failing).
+    exercises_intermediate:
+      blocks:
+      - type: exercise
+        prompt: Build the API image for both amd64 and arm64.
+        solution: '`docker buildx build --platform linux/amd64,linux/arm64 -t registry/practice-api:1.0 --push ./api` (multi-platform
+          builds need a registry push or the containerd image store).'
+    interview_questions:
+      blocks:
+      - type: qa
+        items:
+        - q: How do you keep test environments reproducible across machines?
+          a: Pinned image versions/digests, images built in CI and pushed to a registry, and the same compose file locally
+            and in CI.

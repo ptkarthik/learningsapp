@@ -1,0 +1,245 @@
+slug: jenkins-parallel-and-matrix
+title: 'Jenkins: Parallel Stages and Matrix for Cross-browser Runs'
+summary: Cut pipeline time with parallel stages, failFast, per-branch agents, and the matrix directive with axes, excludes
+  and per-cell stages for browser × environment combinations; stash/unstash to share files between agents.
+baseDifficulty: intermediate
+estMinutes: 35
+technologies:
+- ci-cd
+techVersionNote: Examples not yet run. Written for Jenkins 2.580.3 LTS with declarative Pipeline, JUnit, Credentials Binding,
+  Timestamper, HTML Publisher and Allure plugins.
+provenance:
+  authorKind: ai
+  model: claude-opus-5-5
+  promptVersion: deep-devops-1
+prerequisites:
+- slug: jenkins-pipelines-for-testers
+  strength: recommended
+- slug: jenkins-pipeline-syntax
+  strength: recommended
+objectives:
+  beginner:
+  - Run independent suites in parallel.
+  - Write a matrix over browsers.
+  intermediate:
+  - Exclude combinations and use per-cell agents.
+  - Share build output with stash.
+references:
+- url: https://www.jenkins.io/doc/book/pipeline/syntax/
+  title: Pipeline Syntax
+  publisher: Jenkins
+  isOfficial: true
+- url: https://www.jenkins.io/doc/book/pipeline/syntax/#parallel
+  title: Parallel
+  publisher: Jenkins
+  isOfficial: true
+- url: https://www.jenkins.io/doc/book/pipeline/syntax/#declarative-matrix
+  title: Declarative matrix
+  publisher: Jenkins
+  isOfficial: true
+levels:
+  beginner:
+    what_is:
+      blocks:
+      - type: paragraph
+        text: '`parallel` runs several stages at the same time. `matrix` generates parallel stages from **axes** (e.g. BROWSER
+          × ENV), each cell running the same inner stages with different values.'
+    why_exists:
+      blocks:
+      - type: paragraph
+        text: API, UI and contract suites do not depend on each other; running them side by side turns 45 minutes into 15.
+          A matrix gives cross-browser coverage without copying stages.
+      - type: callout
+        tone: tip
+        text: Parallel unit/API/UI stages; Chrome/Firefox/Edge × QA/staging matrix in the nightly run.
+        title: When a tester uses this
+    analogy:
+      blocks:
+      - type: paragraph
+        text: Several checkout lanes open at once instead of one long queue.
+    simple_explanation:
+      blocks:
+      - type: table
+        headers:
+        - Feature
+        - Syntax
+        rows:
+        - - Parallel stages
+          - '`stage(''Tests'') { parallel { stage(''API'') {…} stage(''UI'') {…} } }`'
+        - - Stop all on first failure
+          - '`failFast true` or `options { parallelsAlwaysFailFast() }`'
+        - - Matrix
+          - '`matrix { axes { axis { name ''BROWSER''; values ''chrome'', ''firefox'' } } stages { … } }`'
+        - - Remove cells
+          - '`excludes { exclude { axis { name ''BROWSER''; values ''safari'' } … } }`'
+        - - Share files
+          - '`stash name: ''app'', includes: ''target/*.jar''` / `unstash ''app''`'
+    practical_implementation:
+      blocks:
+      - type: heading
+        text: Worked example 1 — parallel suites on different agents
+      - type: code
+        language: groovy
+        caption: Jenkinsfile
+        code: |
+          pipeline {
+              agent none
+              stages {
+                  stage('Build') {
+                      agent { label 'linux' }
+                      steps {
+                          sh 'mvn -B -DskipTests package'
+                          stash name: 'app', includes: 'target/*.jar'     // files for other agents
+                      }
+                  }
+                  stage('Tests') {
+                      failFast false                                     // let all suites report
+                      parallel {
+                          stage('API') {
+                              agent { label 'linux' }
+                              steps {
+                                  unstash 'app'
+                                  sh 'java -jar target/app.jar & ./wait-for.sh localhost:8080 && mvn -B verify -Papi'
+                              }
+                              post { always { junit 'target/failsafe-reports/*.xml' } }
+                          }
+                          stage('Contract') {
+                              agent { label 'linux' }
+                              steps { sh 'mvn -B verify -Pcontract' }
+                              post { always { junit 'target/failsafe-reports/*.xml' } }
+                          }
+                          stage('UI smoke') {
+                              agent { docker { image 'mcr.microsoft.com/playwright:v1.65.2-noble'; args '--ipc=host' } }
+                              steps { sh 'npm ci && npx playwright test --grep @smoke' }
+                              post { always { junit 'test-results/junit.xml' } }
+                          }
+                      }
+                  }
+              }
+          }
+      - type: heading
+        text: Worked example 2 — cross-browser matrix
+      - type: code
+        language: groovy
+        caption: Jenkinsfile (nightly)
+        code: |
+          pipeline {
+              agent none
+              stages {
+                  stage('Cross-browser') {
+                      matrix {
+                          agent { label 'browsers' }
+                          axes {
+                              axis {
+                                  name 'BROWSER'
+                                  values 'chrome', 'firefox', 'edge'
+                              }
+                              axis {
+                                  name 'ENV'
+                                  values 'qa', 'staging'
+                              }
+                          }
+                          excludes {
+                              exclude {                       // edge only on staging
+                                  axis { name 'BROWSER'; values 'edge' }
+                                  axis { name 'ENV'; values 'qa' }
+                              }
+                          }
+                          stages {
+                              stage('Run') {
+                                  steps {
+                                      sh 'mvn -B test -Dbrowser=$BROWSER -Denv=$ENV -Dsurefire.reportNameSuffix=$BROWSER-$ENV'
+                                  }
+                                  post {
+                                      always { junit "target/surefire-reports/*${BROWSER}-${ENV}*.xml" }
+                                  }
+                              }
+                          }
+                      }
+                  }
+              }
+          }
+      - type: paragraph
+        text: 3 × 2 − 1 = 5 cells run in parallel; each cell's axis values are environment variables. The report name suffix
+          keeps the JUnit files from different cells apart.
+    common_mistakes:
+      blocks:
+      - type: list
+        items:
+        - Parallel stages sharing one workspace and overwriting each other's reports.
+        - More parallel UI branches than agents/browsers available — they queue and time out.
+        - 'failFast true for test suites: the first failure hides the others'' results.'
+        - Parallel stages that all hit the same test data (same user) and interfere.
+    exercises_beginner:
+      blocks:
+      - type: exercise
+        prompt: Run API and UI suites in parallel and still publish both JUnit reports.
+        solution: '`parallel` with two stages, each with `post { always { junit ... } }`.'
+      - type: exercise
+        prompt: Add Safari only for the staging environment.
+        solution: Add `safari` to BROWSER and an exclude for safari × qa.
+    interview_questions:
+      blocks:
+      - type: qa
+        items:
+        - q: How do you run cross-browser tests in Jenkins?
+          a: A declarative matrix with a BROWSER axis (and ENV if needed), excludes for unsupported pairs, per-cell agents
+            with browsers or a Selenium Grid, and per-cell report names.
+    topic_assessment:
+      blocks:
+      - type: qa
+        items:
+        - q: Where do matrix axis values appear in steps?
+          a: As environment variables named after the axis.
+        - q: What is stash for?
+          a: Copying files from one agent's workspace to another within the same run.
+  intermediate:
+    internals:
+      blocks:
+      - type: paragraph
+        text: '`parallel` branches are scheduled as separate executor requests; with `agent none` at the top each branch gets
+          its own node and workspace. A matrix is expanded at runtime into parallel branches named after the cell (`Matrix
+          - BROWSER = ''chrome'', ENV = ''qa''`). Stashes are stored on the controller and limited in size — use an artifact
+          repository for large binaries.'
+    practical_implementation:
+      blocks:
+      - type: steps
+        items:
+        - title: Parallelise by independence
+          text: Suites that share no data or environment.
+        - title: Size to capacity
+          text: Number of parallel UI cells ≤ browser slots in your Grid.
+        - title: Name reports per branch
+          text: Suffixes or separate folders.
+      - type: code
+        language: groovy
+        caption: Limit concurrency of a heavy stage across builds (Lockable Resources plugin)
+        code: |
+          stage('UI on shared staging') {
+              options { lock(resource: 'staging-env') }
+              steps { sh 'npx playwright test' }
+          }
+    scenarios:
+      blocks:
+      - type: qa
+        items:
+        - q: The matrix run on staging is flaky but each cell passes alone.
+          a: Cells share accounts or data on staging; give each cell its own test user (e.g. from a pool keyed by BROWSER-ENV)
+            or serialise with a lock.
+    common_mistakes:
+      blocks:
+      - type: list
+        items:
+        - Stashing node_modules or large build folders — slow controller I/O.
+    exercises_intermediate:
+      blocks:
+      - type: exercise
+        prompt: Make the whole pipeline stop at the first failing parallel branch in PR builds only.
+        solution: '`failFast(env.CHANGE_ID != null)` is not allowed in declarative; use `options { parallelsAlwaysFailFast()
+          }` in a separate PR Jenkinsfile, or a `script` block with `parallel` map and `failFast: env.CHANGE_ID != null`.'
+    interview_questions:
+      blocks:
+      - type: qa
+        items:
+        - q: Matrix vs parallel?
+          a: Parallel for different stages; matrix for the same stages over combinations of values.

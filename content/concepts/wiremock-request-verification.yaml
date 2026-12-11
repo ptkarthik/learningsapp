@@ -1,0 +1,178 @@
+slug: wiremock-request-verification
+title: 'WireMock: Verifying Requests Your Code Sent'
+summary: How to verify the requests your code sent to a mocked API — counts, headers, bodies, no unexpected calls — and how to read captured requests to debug or assert in detail.
+baseDifficulty: intermediate
+estMinutes: 30
+technologies:
+- api-testing
+- java
+techVersionNote: WireMock 3.13.2 (wiremock-standalone), JUnit 6.1.3, Jackson 2.23.0, Java 17+. Not yet run (audit pending).
+provenance:
+  authorKind: ai
+  model: claude-opus-5-5
+  promptVersion: deep-api-2
+prerequisites:
+- slug: wiremock-stubbing-and-request-matching
+  strength: required
+- slug: api-testing-fundamentals
+  strength: required
+objectives:
+  beginner:
+  - Verify request counts with exactly, moreThan and lessThan.
+  - Verify headers and body of sent requests.
+  - Assert no unexpected or unmatched calls.
+references:
+- url: https://wiremock.org/docs/verifying/
+  title: WireMock — Verifying
+  publisher: WireMock
+  isOfficial: true
+- url: https://wiremock.org/docs/junit-jupiter/
+  title: WireMock — JUnit Jupiter extension
+  publisher: WireMock
+  isOfficial: true
+levels:
+  beginner:
+    what_is:
+      blocks:
+      - type: paragraph
+        text: Stubbing answers your code; **verification** checks what your code *asked*. After the test, `verify(...)` asserts that WireMock received matching requests — how many times, with which headers and body. This is how you prove that retries happen exactly three times, that the idempotency key is sent, or that a declined payment is **not** retried.
+    why_exists:
+      blocks:
+      - type: heading
+        text: When a tester uses this
+      - type: list
+        items:
+        - Retry logic (exact attempt counts).
+        - Required headers (auth, idempotency keys, correlation ids).
+        - Making sure some calls never happen (no charge for an invalid order).
+        - Debugging what your code really sent.
+    simple_explanation:
+      blocks:
+      - type: table
+        caption: Verification API
+        headers:
+        - Code
+        - Checks
+        rows:
+        - - '`wm.verify(postRequestedFor(urlEqualTo("/v1/charges")))`'
+          - At least once
+        - - '`wm.verify(exactly(3), postRequestedFor(...))`'
+          - Exactly three times
+        - - '`wm.verify(0, postRequestedFor(...))`'
+          - Never
+        - - '`.withHeader(...)`, `.withRequestBody(...)`'
+          - Details
+        - - '`wm.findAll(...)`'
+          - Captured requests to inspect
+        - - '`wm.findAllUnmatchedRequests()`'
+          - Requests no stub matched
+    practical_implementation:
+      blocks:
+      - type: paragraph
+        text: 'The examples use the `payments-client` project from WireMock: Stubbing and Request Matching (its `pom.xml` and `PaymentClient`). Each test class starts its own WireMock server on a free port.'
+      - type: code
+        language: java
+        caption: src/test/java/com/example/payments/VerificationTest.java
+        code: |
+          package com.example.payments;
+
+          import static com.github.tomakehurst.wiremock.client.WireMock.*;
+          import static org.junit.jupiter.api.Assertions.*;
+
+          import com.github.tomakehurst.wiremock.junit5.WireMockExtension;
+          import org.junit.jupiter.api.extension.RegisterExtension;
+          import com.github.tomakehurst.wiremock.verification.LoggedRequest;
+          import java.time.Duration;
+          import java.util.List;
+          import org.junit.jupiter.api.Test;
+
+          class VerificationTest {
+
+              @RegisterExtension
+              static WireMockExtension wm = WireMockExtension.newInstance()
+                  .options(com.github.tomakehurst.wiremock.core.WireMockConfiguration.wireMockConfig().dynamicPort())
+                  .build();
+
+              PaymentClient client() { return new PaymentClient(wm.baseUrl(), "test-key", Duration.ofSeconds(2)); }
+
+              @Test // Example 1: exactly one call with the right headers
+              void oneCallWithHeaders() {
+                  wm.stubFor(post("/v1/charges").willReturn(created().withBody("{\"id\":\"ch_1\",\"status\":\"succeeded\"}")));
+                  client().charge("order-1", 1250, "EUR");
+                  wm.verify(exactly(1), postRequestedFor(urlEqualTo("/v1/charges"))
+                      .withHeader("Authorization", equalTo("Bearer test-key"))
+                      .withHeader("Idempotency-Key", equalTo("order-1"))
+                      .withHeader("Content-Type", equalTo("application/json"))
+                      .withRequestBody(matchingJsonPath("$.amount", equalTo("1250"))));
+              }
+
+              @Test // Example 2: retries are counted
+              void retriesThreeTimesOn503() {
+                  wm.stubFor(post("/v1/charges").willReturn(serviceUnavailable()));
+                  assertThrows(PaymentClient.PaymentException.class, () -> client().charge("order-2", 100, "EUR"));
+                  wm.verify(exactly(3), postRequestedFor(urlEqualTo("/v1/charges")));
+              }
+
+              @Test // Example 3: a decline is not retried
+              void declineNotRetried() {
+                  wm.stubFor(post("/v1/charges").willReturn(aResponse().withStatus(402).withBody("{\"reason\":\"card_declined\"}")));
+                  client().charge("order-3", 100, "EUR");
+                  wm.verify(1, postRequestedFor(urlEqualTo("/v1/charges")));
+              }
+
+              @Test // Example 4: every retry carries the same idempotency key
+              void sameKeyOnEveryAttempt() {
+                  wm.stubFor(post("/v1/charges").willReturn(serviceUnavailable()));
+                  assertThrows(PaymentClient.PaymentException.class, () -> client().charge("order-4", 100, "EUR"));
+                  List<LoggedRequest> sent = wm.findAll(postRequestedFor(urlEqualTo("/v1/charges")));
+                  assertEquals(3, sent.size());
+                  assertTrue(sent.stream().allMatch(r -> "order-4".equals(r.getHeader("Idempotency-Key"))));
+              }
+
+              @Test // Example 5: no unexpected calls
+              void nothingUnmatched() {
+                  wm.stubFor(post("/v1/charges").willReturn(created().withBody("{\"id\":\"ch_5\",\"status\":\"succeeded\"}")));
+                  client().charge("order-5", 100, "EUR");
+                  assertTrue(wm.findAllUnmatchedRequests().isEmpty());
+                  wm.verify(0, getRequestedFor(anyUrl()));
+              }
+          }
+    common_mistakes:
+      blocks:
+      - type: list
+        items:
+        - '**Verifying what you stubbed.** If the stub already requires the header, verify adds little; verify things the stub does not constrain, or counts.'
+        - '**Only `verify` without counts** — a bug that sends the request twice still passes.'
+        - '**Forgetting to reset between tests.** The JUnit extension resets per test; a shared static server must be reset manually.'
+        - '**Verifying implementation details** that may change freely (header order, JSON formatting).'
+    exercises_beginner:
+      blocks:
+      - type: exercise
+        prompt: 'Write a test that a timeout is not retried (the charge may have happened). Hint: a fixed delay longer than the client timeout.'
+        solution: |
+          ```java
+          wm.stubFor(post("/v1/charges").willReturn(created().withFixedDelay(3000)));
+          PaymentClient c = new PaymentClient(wm.baseUrl(), "test-key", Duration.ofMillis(500));
+          assertThrows(PaymentClient.PaymentException.class, () -> c.charge("order-6", 100, "EUR"));
+          wm.verify(exactly(1), postRequestedFor(urlEqualTo("/v1/charges")));
+          ```
+    interview_questions:
+      blocks:
+      - type: qa
+        items:
+        - q: Stubbing versus verification?
+          a: Stubbing defines responses; verification asserts which requests the code actually sent and how often.
+        - q: How do you test retry logic with WireMock?
+          a: Stub failures (e.g. 503), run the code, and verify the exact number of requests; optionally use scenarios to fail then succeed.
+        - q: How do you prove a call did not happen?
+          a: '`verify(0, ...)` or `exactly(0)` for that request pattern.'
+    topic_assessment:
+      blocks:
+      - type: qa
+        items:
+        - q: Method to count matching requests exactly?
+          a: '`verify(exactly(n), pattern)`.'
+        - q: Method to list captured requests?
+          a: '`findAll(pattern)`.'
+        - q: Method to see requests that matched no stub?
+          a: '`findAllUnmatchedRequests()`.'

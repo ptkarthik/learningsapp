@@ -1,0 +1,186 @@
+slug: api-pagination-sorting-filtering-testing
+title: 'API Testing: Pagination, Sorting and Filtering'
+summary: How to test list endpoints thoroughly — page and size rules, totals, last and empty pages, stable ordering, sort direction and ties, filters and their combinations — and the classic bugs (duplicates and gaps between pages).
+baseDifficulty: intermediate
+estMinutes: 30
+technologies:
+- api-testing
+- java
+techVersionNote: REST Assured 7.0.0 (json-path-gpath, xml-path-gpath), Jackson 2.23.0, JUnit 6.1.3, Java 17+. Written for the API labs; not yet run (audit pending).
+provenance:
+  authorKind: ai
+  model: claude-opus-5-5
+  promptVersion: deep-api-2
+prerequisites:
+- slug: api-practice-labs-setup
+  strength: required
+- slug: http-4xx-client-error-status-codes
+  strength: recommended
+objectives:
+  beginner:
+  - Test paging metadata and boundaries.
+  - Test sorting including direction and ties.
+  - Test filters and combinations; find duplicates and gaps across pages.
+references:
+- url: https://www.rfc-editor.org/rfc/rfc9110
+  title: RFC 9110 — HTTP Semantics
+  publisher: IETF
+  isOfficial: true
+- url: https://owasp.org/API-Security/editions/2023/en/0x11-t10/
+  title: OWASP API Security Top 10 (2023)
+  publisher: OWASP
+  isOfficial: true
+levels:
+  beginner:
+    what_is:
+      blocks:
+      - type: paragraph
+        text: 'Almost every API has list endpoints, and they hide subtle bugs: the same item appearing on two pages, items missing between pages, totals that do not match, sort orders that change between calls, filters that are ignored when combined. Good tests walk all pages and compare the union with what the API should contain.'
+    why_exists:
+      blocks:
+      - type: heading
+        text: When a tester uses this
+      - type: list
+        items:
+        - Every collection endpoint.
+        - Admin screens and exports built on paging.
+        - Search features with filters.
+        - Performance limits (max page size).
+    simple_explanation:
+      blocks:
+      - type: table
+        caption: Checks
+        headers:
+        - Area
+        - Checks
+        rows:
+        - - Metadata
+          - page, size, total, totalPages consistent; totalPages = ceil(total/size)
+        - - Pages
+          - First, middle, last, one past last (empty), page 0/negative (400)
+        - - Size
+          - 1, default, maximum, above maximum (400 or clamped)
+        - - Walk all pages
+          - No duplicates, no gaps, union = full set
+        - - Sorting
+          - Ascending, descending, unknown field (400), ties stable
+        - - Filters
+          - Each filter alone, combinations, no matches (empty list, total 0), invalid values
+      - type: callout
+        tone: note
+        text: Offset paging over data that changes between requests can skip or repeat items. Cursor-based paging (`?after=<id>`) avoids this; when an API uses offsets, test what happens when an item is inserted while paging.
+    practical_implementation:
+      blocks:
+      - type: paragraph
+        text: 'Start the API lab first (`node api-lab.mjs`, port 3461) — see *API Practice Labs: Setup*.'
+      - type: code
+        language: java
+        caption: src/test/java/com/example/api/PaginationTest.java
+        code: |
+          package com.example.api;
+
+          import static io.restassured.RestAssured.*;
+          import static org.hamcrest.Matchers.*;
+          import static org.junit.jupiter.api.Assertions.*;
+
+          import java.util.ArrayList;
+          import java.util.HashSet;
+          import java.util.List;
+          import org.junit.jupiter.api.Test;
+          import org.junit.jupiter.params.ParameterizedTest;
+          import org.junit.jupiter.params.provider.CsvSource;
+
+          class PaginationTest extends LabTest {
+
+              @Test // Example 1: metadata
+              void metadata() {
+                  given().queryParam("size", 4).queryParam("page", 2).get("/products").then()
+                      .body("page", equalTo(2)).body("size", equalTo(4))
+                      .body("total", equalTo(6)).body("totalPages", equalTo(2))
+                      .body("items", hasSize(2));                 // the last page is partial
+              }
+
+              @Test // Example 2: walk all pages — no duplicates, no gaps
+              void walkAllPages() {
+                  List<Integer> seen = new ArrayList<>();
+                  int totalPages = given().queryParam("size", 2).get("/products").path("totalPages");
+                  for (int page = 1; page <= totalPages; page++)
+                      seen.addAll(given().queryParam("size", 2).queryParam("page", page).get("/products").path("items.id"));
+                  assertEquals(6, seen.size());
+                  assertEquals(6, new HashSet<>(seen).size());
+              }
+
+              @Test // Example 3: one past the last page is empty, not an error
+              void pastTheEnd() {
+                  given().queryParam("size", 2).queryParam("page", 4).get("/products").then()
+                      .statusCode(200).body("items", empty());
+              }
+
+              @ParameterizedTest(name = "sort {0}") // Example 4: sorting both ways
+              @CsvSource({ "price,Notebook", "-price,Headphones", "name,Desk lamp", "-stock,USB-C cable" })
+              void sorting(String sort, String first) {
+                  given().queryParam("sort", sort).get("/products").then().body("items[0].name", equalTo(first));
+              }
+
+              @Test // Example 5: the whole order is correct, not only the first item
+              void fullOrder() {
+                  List<Float> prices = given().queryParam("sort", "price").queryParam("size", 10).get("/products")
+                      .jsonPath().getList("items.price", Float.class);
+                  List<Float> sorted = new ArrayList<>(prices);
+                  sorted.sort(null);
+                  assertEquals(sorted, prices);
+              }
+
+              @Test // Example 6: filters, combinations and no matches
+              void filters() {
+                  given().queryParam("category", "office").get("/products").then().body("items.category", everyItem(equalTo("office")));
+                  given().queryParam("category", "home").queryParam("minPrice", 20).get("/products").then().body("items.name", contains("Desk lamp"));
+                  given().queryParam("category", "electronics").queryParam("minPrice", 5000).get("/products").then()
+                      .statusCode(200).body("items", empty()).body("total", equalTo(0));
+              }
+
+              @ParameterizedTest(name = "{0}={1}") // Example 7: invalid paging and sorting
+              @CsvSource({ "page,0", "page,-1", "size,0", "size,51", "size,abc", "sort,colour" })
+              void invalid(String param, String value) {
+                  given().queryParam(param, value).get("/products").then().statusCode(400);
+              }
+          }
+    common_mistakes:
+      blocks:
+      - type: list
+        items:
+        - '**Checking only the first page.** Most paging bugs appear at the last page or across pages.'
+        - '**Checking only the first sorted item.** Check the whole order.'
+        - '**Ignoring ties.** Without a secondary sort key, items with equal values can swap between requests and appear twice.'
+        - '**Not testing empty results** — total 0, empty list, status 200.'
+    exercises_beginner:
+      blocks:
+      - type: exercise
+        prompt: 'Write a test for ties: sort by category (several items share a category) and check that two identical requests return the same order.'
+        solution: |
+          ```java
+          List<Integer> a = given().queryParam("sort", "category").queryParam("size", 10).get("/products").path("items.id");
+          List<Integer> b = given().queryParam("sort", "category").queryParam("size", 10).get("/products").path("items.id");
+          assertEquals(a, b);
+          ```
+          (The lab's sort supports id, name, price and stock; if `category` is not allowed, expect 400 — itself a useful finding to compare with the documentation.)
+    interview_questions:
+      blocks:
+      - type: qa
+        items:
+        - q: How do you test pagination for duplicates and gaps?
+          a: Walk every page, collect ids, and check the count equals total and that all ids are unique.
+        - q: Offset versus cursor pagination?
+          a: Offset uses page/offset numbers and can skip or repeat items when data changes; cursor uses a pointer to the last item seen and is stable under inserts.
+        - q: What should happen when a filter matches nothing?
+          a: 200 with an empty list and total 0, not 404.
+    topic_assessment:
+      blocks:
+      - type: qa
+        items:
+        - q: Formula for totalPages?
+          a: ceil(total / size).
+        - q: Status for a page past the end in the lab?
+          a: 200 with an empty list.
+        - q: Why add a secondary sort key?
+          a: To make the order stable when primary values tie.

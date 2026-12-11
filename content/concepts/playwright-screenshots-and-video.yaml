@@ -1,0 +1,293 @@
+slug: playwright-screenshots-and-video
+title: Screenshots and Video Recording in Playwright
+summary: 'Capture evidence: viewport and full-page screenshots, element screenshots as buffers attached to the report, masks,
+  mask colour, animations and caret control, clipping, screenshots at failure points, and video recording with its file-level
+  rule.'
+baseDifficulty: intermediate
+estMinutes: 30
+technologies:
+- playwright
+- typescript
+techVersionNote: '@playwright/test 1.65.2 with bundled Chromium, Node.js 24, Windows 11; practice web (port 3450) and practice
+  widgets (port 3453) started by webServer. Examples run.'
+provenance:
+  authorKind: ai
+  model: claude-opus-5-5
+  promptVersion: deep-playwright-2
+prerequisites:
+- slug: playwright-debugging-and-reporting
+  strength: recommended
+objectives:
+  beginner:
+  - Take page and element screenshots.
+  - Attach screenshots to the report.
+  intermediate:
+  - Mask dynamic content and freeze animations.
+  - Record video for a file or project.
+references:
+- url: https://playwright.dev/docs/screenshots
+  title: Screenshots
+  publisher: Playwright
+  isOfficial: true
+- url: https://playwright.dev/docs/videos
+  title: Videos
+  publisher: Playwright
+  isOfficial: true
+- url: https://playwright.dev/docs/api/class-testinfo#test-info-attach
+  title: testInfo.attach
+  publisher: Playwright
+  isOfficial: true
+levels:
+  beginner:
+    what_is:
+      blocks:
+      - type: paragraph
+        text: '`page.screenshot()` and `locator.screenshot()` capture images to a file or a buffer. The `screenshot` and `video`
+          options in `use` capture them automatically (on, off, only-on-failure, retain-on-failure). `testInfo.attach` puts
+          any evidence into the HTML report.'
+    why_exists:
+      blocks:
+      - type: paragraph
+        text: A failing test with a picture of the page is a bug report a developer can act on. Masked, stable screenshots
+          also feed visual comparison.
+    analogy:
+      blocks:
+      - type: paragraph
+        text: 'Taking photos at a crime scene: wide shot, close-ups, and labels on everything.'
+    simple_explanation:
+      blocks:
+      - type: table
+        headers:
+        - Option
+        - Effect
+        rows:
+        - - '`fullPage: true`'
+          - Whole scrollable page
+        - - '`mask: [locators]`, `maskColor`'
+          - Cover dynamic parts
+        - - '`animations: ''disabled''`'
+          - Stop CSS animations
+        - - '`caret: ''hide''`'
+          - Hide the text cursor
+        - - '`clip: { x, y, width, height }`'
+          - Only a region
+        - - '`use: { screenshot: ''only-on-failure'', video: ''retain-on-failure'' }`'
+          - Automatic evidence
+    practical_implementation:
+      blocks:
+      - type: paragraph
+        text: 'Setup for every example in this lesson: one npm project with `@playwright/test`, the practice web shop (`practice-web.mjs`,
+          from the Selenium introduction lesson) and the practice widgets site (`practice-widgets.mjs`, published with the
+          Selenium deep-dive lessons) next to this config. `webServer` starts both. Install with `npm install` and `npx playwright
+          install chromium`, run with `npx playwright test`.'
+      - type: code
+        language: json
+        caption: package.json
+        code: |
+          {
+            "name": "playwright-deep-practice",
+            "private": true,
+            "scripts": {
+              "test": "playwright test"
+            },
+            "devDependencies": {
+              "@playwright/test": "1.65.2",
+              "@types/node": "26.6.11"
+            }
+          }
+      - type: code
+        language: typescript
+        caption: playwright.config.ts
+        code: |
+          import { defineConfig, devices } from '@playwright/test';
+
+          export default defineConfig({
+            testDir: './tests',
+            fullyParallel: true,
+            reporter: 'list',
+            use: { baseURL: 'http://localhost:3450', trace: 'retain-on-failure' },
+            webServer: [
+              { command: 'node practice-web.mjs', url: 'http://localhost:3450', env: { PORT: '3450' }, reuseExistingServer: !process.env.CI },
+              { command: 'node practice-widgets.mjs', url: 'http://localhost:3453', env: { PORT: '3453' }, reuseExistingServer: !process.env.CI },
+            ],
+            projects: [{ name: 'chromium', use: { ...devices['Desktop Chrome'] } }],
+          });
+      - type: paragraph
+        text: Viewport and full-page screenshots saved into the test's own output folder.
+      - type: code
+        language: typescript
+        caption: Worked example 1 — viewport and full-page screenshots to a file
+        code: |
+          test('viewport and full-page screenshots to a file', async ({ page }, testInfo) => {
+            await page.goto('/shop');
+            await page.screenshot({ path: testInfo.outputPath('shop-viewport.png') });
+            await page.screenshot({ path: testInfo.outputPath('shop-full.png'), fullPage: true });
+          });
+      - type: paragraph
+        text: An element screenshot returned as a buffer and attached to the report.
+      - type: code
+        language: typescript
+        caption: Worked example 2 — one element, as a buffer attached to the report
+        code: |
+          test('one element, as a buffer attached to the report', async ({ page }, testInfo) => {
+            await page.goto('/shop');
+            const card = await page.getByTestId('product').first().screenshot();
+            expect(card.byteLength).toBeGreaterThan(500);
+            await testInfo.attach('first product', { body: card, contentType: 'image/png' });
+          });
+      - type: paragraph
+        text: Masks (with a visible magenta colour), frozen animations, hidden caret and a clipped region.
+      - type: code
+        language: typescript
+        caption: Worked example 3 — mask dynamic parts, freeze animations, clip a region
+        code: |
+          test('mask dynamic parts, freeze animations, clip a region', async ({ page }, testInfo) => {
+            await page.goto('/shop');
+            await page.screenshot({
+              path: testInfo.outputPath('masked.png'),
+              mask: [page.locator('.price')],
+              maskColor: '#FF00FF',
+              animations: 'disabled',
+              caret: 'hide',
+            });
+            await page.screenshot({ path: testInfo.outputPath('top-left.png'), clip: { x: 0, y: 0, width: 300, height: 150 } });
+          });
+      - type: paragraph
+        text: A screenshot of the validation state attached as evidence even though the test passes.
+      - type: code
+        language: typescript
+        caption: Worked example 4 — a screenshot when a step fails, attached for the bug report
+        code: |
+          test('a screenshot when a step fails, attached for the bug report', async ({ page }, testInfo) => {
+            await page.goto('/checkout');
+            await page.getByRole('button', { name: 'Place order' }).click();
+            await expect(page.getByRole('alert')).toBeVisible();
+            await testInfo.attach('validation error', { body: await page.screenshot(), contentType: 'image/png' });
+          });
+      - type: paragraph
+        text: 'The complete file, ready to run:'
+      - type: code
+        language: typescript
+        caption: tests/screenshots.spec.ts
+        code: |
+          import { test, expect } from '@playwright/test';
+
+          test('viewport and full-page screenshots to a file', async ({ page }, testInfo) => {
+            await page.goto('/shop');
+            await page.screenshot({ path: testInfo.outputPath('shop-viewport.png') });
+            await page.screenshot({ path: testInfo.outputPath('shop-full.png'), fullPage: true });
+          });
+
+          test('one element, as a buffer attached to the report', async ({ page }, testInfo) => {
+            await page.goto('/shop');
+            const card = await page.getByTestId('product').first().screenshot();
+            expect(card.byteLength).toBeGreaterThan(500);
+            await testInfo.attach('first product', { body: card, contentType: 'image/png' });
+          });
+
+          test('mask dynamic parts, freeze animations, clip a region', async ({ page }, testInfo) => {
+            await page.goto('/shop');
+            await page.screenshot({
+              path: testInfo.outputPath('masked.png'),
+              mask: [page.locator('.price')],
+              maskColor: '#FF00FF',
+              animations: 'disabled',
+              caret: 'hide',
+            });
+            await page.screenshot({ path: testInfo.outputPath('top-left.png'), clip: { x: 0, y: 0, width: 300, height: 150 } });
+          });
+
+          test('a screenshot when a step fails, attached for the bug report', async ({ page }, testInfo) => {
+            await page.goto('/checkout');
+            await page.getByRole('button', { name: 'Place order' }).click();
+            await expect(page.getByRole('alert')).toBeVisible();
+            await testInfo.attach('validation error', { body: await page.screenshot(), contentType: 'image/png' });
+          });
+      - type: paragraph
+        text: 'Video needs its own worker, so it is set at file level. The test passed and `page.video().path()` pointed at
+          a `.webm` file:'
+      - type: code
+        language: typescript
+        caption: tests/video.spec.ts
+        code: |
+          import { test, expect } from '@playwright/test';
+
+          test.use({ video: 'on', trace: 'on' }); // file level: these options need their own worker
+
+          test('records a video and a trace', async ({ page }) => {
+            await page.goto('/dynamic');
+            await page.getByRole('button', { name: 'Start' }).click();
+            await expect(page.getByRole('heading', { name: 'Hello World!' })).toBeVisible();
+            expect(await page.video()!.path()).toMatch(/\.webm$/);
+          });
+      - type: table
+        caption: When a tester uses these
+        headers:
+        - Feature
+        - When a tester uses it
+        - Typical failure
+        rows:
+        - - full page
+          - Bug reports for long pages
+          - Sticky headers repeated in the image
+        - - element
+          - Component evidence
+          - Element off-screen or animating
+        - - mask
+          - Prices, dates, avatars
+          - Masking too much to be useful
+        - - video
+          - Flaky or complex flows
+          - '`on` in CI produces huge artefacts'
+    common_mistakes:
+      blocks:
+      - type: list
+        items:
+        - Saving to fixed paths shared by parallel workers — use `testInfo.outputPath`.
+        - Screenshots without assertions — evidence is not a check.
+        - Putting `video` in a describe-level `test.use`.
+    exercises_beginner:
+      blocks:
+      - type: exercise
+        prompt: Attach a full-page screenshot of `/cart` to the report.
+        solution: '`await testInfo.attach(''cart'', { body: await page.screenshot({ fullPage: true }), contentType: ''image/png''
+          });`'
+    topic_assessment:
+      blocks:
+      - type: qa
+        items:
+        - q: Which option covers dynamic parts of a screenshot?
+          a: '`mask`.'
+        - q: Where can video be configured?
+          a: Config, project or file-level `test.use`, not inside describe.
+  intermediate:
+    internals:
+      blocks:
+      - type: paragraph
+        text: Screenshots are taken by the browser at device pixel ratio; `fullPage` stitches by resizing the capture area,
+          not scrolling. Videos are recorded per page at the viewport size (scaled down to fit 800×800 by default, configurable
+          with `size`) and written when the context closes.
+    practical_implementation:
+      blocks:
+      - type: steps
+        items:
+        - title: CI defaults
+          text: '`screenshot: ''only-on-failure''`, `video: ''retain-on-failure''`.'
+        - title: Evidence on purpose
+          text: Attach key-state screenshots in long journeys with descriptive names.
+    scenarios:
+      blocks:
+      - type: qa
+        items:
+        - q: A flaky test fails once a week in CI.
+          a: 'Enable `video: ''retain-on-failure''` and traces on retry; the next failure comes with a recording.'
+    common_mistakes:
+      blocks:
+      - type: list
+        items:
+        - Reading `page.video().path()` before the context closes and expecting a finished file.
+    exercises_intermediate:
+      blocks:
+      - type: exercise
+        prompt: Record video only for one spec file at 640×480.
+        solution: 'File-level `test.use({ video: { mode: ''on'', size: { width: 640, height: 480 } } })`.'

@@ -1,0 +1,196 @@
+slug: rest-assured-gpath-jsonpath-extraction
+title: 'REST Assured: GPath and JsonPath — Extracting and Filtering JSON'
+summary: 'How REST Assured''s GPath expressions navigate JSON: dot paths, indexes, lists of fields, find/findAll/collect, sum/max/min, size(), quoting odd keys, and using JsonPath outside a request.'
+baseDifficulty: intermediate
+estMinutes: 30
+technologies:
+- api-testing
+- java
+techVersionNote: REST Assured 7.0.0 (json-path-gpath, xml-path-gpath), Jackson 2.23.0, JUnit 6.1.3, Java 17+. Written for the API labs; not yet run (audit pending).
+provenance:
+  authorKind: ai
+  model: claude-opus-5-5
+  promptVersion: deep-api-2
+prerequisites:
+- slug: api-practice-labs-setup
+  strength: required
+- slug: rest-assured-api-testing
+  strength: recommended
+objectives:
+  beginner:
+  - Navigate nested JSON with dot paths and indexes.
+  - Filter lists with find and findAll.
+  - Compute values (sum, max, size) inside a path.
+references:
+- url: https://groovy-lang.org/processing-xml.html#_gpath
+  title: Groovy — GPath
+  publisher: Apache Groovy
+  isOfficial: true
+- url: https://github.com/rest-assured/rest-assured/wiki/Usage
+  title: REST Assured — Usage guide
+  publisher: REST Assured
+  isOfficial: true
+levels:
+  beginner:
+    what_is:
+      blocks:
+      - type: paragraph
+        text: REST Assured paths are written in **GPath**, the path language of Groovy. `items.name` returns the name of every item; `items[0].price` the first price; `items.findAll { it.stock == 0 }.name` the names of out-of-stock items. The same expressions work in `body(path, matcher)`, in `extract().path(...)`, and in a standalone `JsonPath` object. Learning a dozen expressions saves pages of Java loops.
+    why_exists:
+      blocks:
+      - type: heading
+        text: When a tester uses this
+      - type: list
+        items:
+        - Every body assertion on lists and nested objects.
+        - Picking one record from a list by a field value and using its id next.
+        - Checking totals and counts without writing loops.
+        - Reading test data files with JsonPath.
+    simple_explanation:
+      blocks:
+      - type: table
+        caption: GPath cheat sheet (on GET /products)
+        headers:
+        - Expression
+        - Result
+        rows:
+        - - '`items.name`'
+          - List of all names
+        - - '`items[0].name`'
+          - First name
+        - - '`items[-1].name`'
+          - Last name
+        - - '`items.size()`'
+          - Number of items
+        - - '`items.find { it.id == 4 }.name`'
+          - '`Headphones`'
+        - - '`items.findAll { it.price > 10 }.name`'
+          - Names of items above 10
+        - - '`items.collect { it.price * it.stock }`'
+          - Stock value per item
+        - - '`items.price.sum()`'
+          - Total of prices
+        - - '`items.max { it.price }.name`'
+          - Most expensive
+        - - '`items.category.unique()`'
+          - Distinct categories
+        - - '`headers.''x-tenant''`'
+          - Key with a dash — quote it
+      - type: callout
+        tone: note
+        text: 'Inside `findAll { ... }` the current element is `it`. Strings in conditions use single or double quotes: `findAll { it.category == ''office'' }`.'
+    practical_implementation:
+      blocks:
+      - type: paragraph
+        text: 'Start the API lab first (`node api-lab.mjs`, port 3461) — see *API Practice Labs: Setup*.'
+      - type: code
+        language: java
+        caption: src/test/java/com/example/api/GPathTest.java
+        code: |
+          package com.example.api;
+
+          import static io.restassured.RestAssured.*;
+          import static org.hamcrest.Matchers.*;
+          import static org.junit.jupiter.api.Assertions.*;
+
+          import io.restassured.path.json.JsonPath;
+          import java.util.List;
+          import java.util.Map;
+          import org.junit.jupiter.api.Test;
+
+          class GPathTest extends LabTest {
+
+              @Test // Example 1: lists and indexes
+              void listsAndIndexes() {
+                  given().queryParam("size", 10).get("/products").then()
+                      .body("items.size()", equalTo(6))
+                      .body("items[0].name", equalTo("Desk lamp"))
+                      .body("items[-1].name", equalTo("Plant pot"))
+                      .body("items.id", contains(1, 2, 3, 4, 5, 6));
+              }
+
+              @Test // Example 2: find and findAll
+              void findAndFindAll() {
+                  given().queryParam("size", 10).get("/products").then()
+                      .body("items.find { it.id == 4 }.name", equalTo("Headphones"))
+                      .body("items.findAll { it.stock == 0 }.name", contains("Notebook"))
+                      .body("items.findAll { it.category == 'office' }.size()", equalTo(2));
+              }
+
+              @Test // Example 3: aggregate functions
+              void aggregates() {
+                  given().queryParam("size", 10).get("/products").then()
+                      .body("items.stock.sum()", equalTo(212))
+                      .body("items.max { it.price }.name", equalTo("Headphones"))
+                      .body("items.min { it.price }.name", equalTo("Notebook"))
+                      .body("items.category.unique().size()", equalTo(3));
+              }
+
+              @Test // Example 4: extract a value chosen by a condition, then use it
+              void extractByCondition() {
+                  int id = given().queryParam("size", 10).get("/products").path("items.find { it.name == 'Stapler' }.id");
+                  get("/products/{id}", id).then().body("price", equalTo(7.75f));
+              }
+
+              @Test // Example 5: JsonPath on its own (no HTTP)
+              void standaloneJsonPath() {
+                  JsonPath json = new JsonPath("""
+                      {"order": {"lines": [{"sku": "A1", "qty": 2, "price": 3.5}, {"sku": "B2", "qty": 1, "price": 10}]}}
+                      """);
+                  assertEquals(List.of("A1", "B2"), json.getList("order.lines.sku"));
+                  assertEquals(3, json.getInt("order.lines.qty.sum()"));
+                  Map<String, Object> first = json.getMap("order.lines[0]");
+                  assertEquals("A1", first.get("sku"));
+              }
+
+              @Test // Example 6: quoting keys with dashes
+              void quotedKeys() {
+                  given().header("X-Request-Source", "gpath-lesson").get("/echo")
+                      .then().body("headers.'x-request-source'", equalTo("gpath-lesson"));
+              }
+          }
+    common_mistakes:
+      blocks:
+      - type: list
+        items:
+        - '**Unquoted keys with dashes** (`headers.x-tenant`) are read as subtraction. Quote them.'
+        - '**Mixed number types.** Prices like `24.5` come back as Float and `59` as Integer; `sum()` over mixed lists may surprise you — compare with `closeTo` or configure BigDecimal.'
+        - '**Writing Java loops** to find one item. Use `find { }`.'
+        - '**Forgetting `size()` returns an int** — compare with `equalTo(6)`, not `"6"`.'
+    exercises_beginner:
+      blocks:
+      - type: exercise
+        prompt: Write one assertion that every electronics product has stock above 5.
+        solution: |
+          ```java
+          given().queryParam("size", 10).get("/products").then()
+              .body("items.findAll { it.category == 'electronics' }.stock", everyItem(greaterThan(5)));
+          ```
+      - type: exercise
+        prompt: Extract the names of products priced under 10, sorted by name, as a Java list.
+        solution: |
+          ```java
+          List<String> cheap = given().queryParam("size", 10).get("/products")
+              .jsonPath().getList("items.findAll { it.price < 10 }.name.sort()");
+          assertEquals(List.of("Notebook", "Stapler", "USB-C cable"), cheap);
+          ```
+    interview_questions:
+      blocks:
+      - type: qa
+        items:
+        - q: What is GPath?
+          a: Groovy's path language, used by REST Assured to navigate JSON and XML, with closures like find, findAll and collect.
+        - q: find versus findAll?
+          a: find returns the first matching element; findAll returns all matching elements as a list.
+        - q: How do you read a key that contains a dash?
+          a: 'Quote it: `headers.''x-tenant''`.'
+    topic_assessment:
+      blocks:
+      - type: qa
+        items:
+        - q: Path for the last element of items?
+          a: '`items[-1]`.'
+        - q: Path for the number of items?
+          a: '`items.size()`.'
+        - q: What is the current element called inside a closure?
+          a: '`it`.'

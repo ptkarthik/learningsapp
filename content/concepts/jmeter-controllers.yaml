@@ -1,0 +1,355 @@
+slug: jmeter-controllers
+title: 'JMeter: Logic Controllers — Transaction, If, Loop, While, Once Only, Throughput'
+summary: 'Build real user journeys with logic controllers: group requests into transactions, log in once, branch with If,
+  repeat with Loop and While, mix traffic with Throughput controllers, and understand how controllers affect reports.'
+baseDifficulty: intermediate
+estMinutes: 35
+technologies:
+- performance-testing
+- java
+techVersionNote: JMeter 5.6.3 (Java 21, eclipse-temurin:21-jre) in Docker 29.10.1, non-GUI mode against the practice API;
+  plans run on 2026-12-07.
+provenance:
+  authorKind: ai
+  model: claude-opus-5-5
+  promptVersion: deep-devops-1
+prerequisites:
+- slug: load-testing-with-jmeter
+  strength: recommended
+- slug: jmeter-extractors-and-correlation
+  strength: recommended
+objectives:
+  beginner:
+  - Group requests in Transaction Controllers.
+  - Use Once Only, If and Loop controllers.
+  intermediate:
+  - Page through results with While.
+  - Mix workload with Throughput controllers.
+references:
+- url: https://jmeter.apache.org/usermanual/component_reference.html#logic_controllers
+  title: Logic Controllers
+  publisher: Apache JMeter
+  isOfficial: true
+- url: https://jmeter.apache.org/usermanual/component_reference.html#Transaction_Controller
+  title: Transaction Controller
+  publisher: Apache JMeter
+  isOfficial: true
+- url: https://jmeter.apache.org/usermanual/component_reference.html#If_Controller
+  title: If Controller
+  publisher: Apache JMeter
+  isOfficial: true
+levels:
+  beginner:
+    what_is:
+      blocks:
+      - type: paragraph
+        text: '**Logic controllers** decide the order and how often samplers under them run. They do not send requests; Transaction
+          Controllers additionally produce a sample with the total time of their children.'
+    why_exists:
+      blocks:
+      - type: paragraph
+        text: 'Users do different things: some log in, some browse, admins create data, and only some iterations do a checkout.
+          Controllers model that variety in one plan.'
+      - type: callout
+        tone: tip
+        text: Logging in once per user, measuring "Checkout" as one business transaction, admin-only steps, paging through
+          results, and 70/20/10 workload mixes.
+        title: When a tester uses this
+    analogy:
+      blocks:
+      - type: paragraph
+        text: 'Controllers are the stage directions in a play script: "repeat twice", "only if the king is present", "once,
+          at the start".'
+    simple_explanation:
+      blocks:
+      - type: table
+        headers:
+        - Controller
+        - Behaviour
+        rows:
+        - - Transaction Controller
+          - Extra sample = total time of children (business transaction)
+        - - Once Only Controller
+          - Children run in the first iteration of each thread only
+        - - If Controller
+          - Children run when the condition is true
+        - - Loop Controller
+          - Children run N times
+        - - While Controller
+          - Children repeat while the condition is true
+        - - ForEach Controller
+          - Loop over `var_1..var_N`
+        - - Throughput Controller
+          - Children run in X% of executions (or N times)
+        - - Switch / Random / Interleave
+          - Pick one child by value / at random / in turn
+        - - Module / Include
+          - Reuse a fragment
+        - - Runtime Controller
+          - Children run for N seconds
+    practical_implementation:
+      blocks:
+      - type: paragraph
+        text: All examples use one test plan, `books-journey.jmx`, against the practice books API from the API testing lessons
+          (running in a container named `ddo-api` on port 3480, on a Docker network `ddo-perf`). JMeter itself runs from a
+          small image so every reader gets the same version.
+      - type: heading
+        text: Worked example 1 — log in once, then a business transaction
+      - type: code
+        language: xml
+        caption: Once Only Controller (children shown in the extractors lesson)
+        code: |
+          <OnceOnlyController guiclass="OnceOnlyControllerGui" testclass="OnceOnlyController" testname="Log in once per user"/>
+      - type: code
+        language: xml
+        caption: Transaction Controller wrapping two requests
+        code: |
+          <TransactionController guiclass="TransactionControllerGui" testclass="TransactionController" testname="Browse books">
+            <boolProp name="TransactionController.includeTimers">false</boolProp>
+            <boolProp name="TransactionController.parent">false</boolProp>
+          </TransactionController>
+      - type: paragraph
+        text: '`includeTimers=false` keeps the think time out of the transaction''s elapsed time. `parent=false` means both
+          the children and the transaction appear in results.'
+      - type: heading
+        text: Worked example 2 — Loop, While and If
+      - type: code
+        language: xml
+        caption: Search twice
+        code: |
+          <LoopController guiclass="LoopControlPanel" testclass="LoopController" testname="Search twice">
+            <stringProp name="LoopController.loops">2</stringProp>
+            <boolProp name="LoopController.continue_forever">true</boolProp>
+          </LoopController>
+      - type: code
+        language: xml
+        caption: 'While: page until the JSR223 PostProcessor sets offset to done'
+        code: |
+          <WhileController guiclass="WhileControllerGui" testclass="WhileController" testname="Page through all books">
+            <stringProp name="WhileController.condition">${__groovy(vars.get('offset') != 'done')}</stringProp>
+          </WhileController>
+          <hashTree>
+            <HTTPSamplerProxy guiclass="HttpTestSampleGui" testclass="HTTPSamplerProxy" testname="GET /books page">
+              <stringProp name="HTTPSampler.path">/books?limit=2&amp;offset=${offset}</stringProp>
+              <stringProp name="HTTPSampler.method">GET</stringProp>
+              <elementProp name="HTTPsampler.Arguments" elementType="Arguments" guiclass="HTTPArgumentsPanel" testclass="Arguments">
+                <collectionProp name="Arguments.arguments"/>
+              </elementProp>
+            </HTTPSamplerProxy>
+            <hashTree>
+              <JSR223PostProcessor guiclass="TestBeanGUI" testclass="JSR223PostProcessor" testname="JSR223 PostProcessor: next offset">
+                <stringProp name="scriptLanguage">groovy</stringProp>
+                <stringProp name="cacheKey">true</stringProp>
+                <stringProp name="script">def page = new groovy.json.JsonSlurper().parseText(prev.getResponseDataAsString())
+          int next = page.offset + page.limit
+          vars.put('offset', next &gt;= page.total ? 'done' : next.toString())</stringProp>
+              </JSR223PostProcessor>
+              <hashTree/>
+            </hashTree>
+          </hashTree>
+      - type: code
+        language: xml
+        caption: 'If: only admins create books'
+        code: |
+          <IfController guiclass="IfControllerPanel" testclass="IfController" testname="Only admins create books">
+            <stringProp name="IfController.condition">${__groovy(vars.get('role') == 'admin')}</stringProp>
+            <boolProp name="IfController.evaluateAll">false</boolProp>
+            <boolProp name="IfController.useExpression">true</boolProp>
+          </IfController>
+      - type: callout
+        tone: warning
+        text: Leave "Interpret Condition as Variable Expression?" ticked (useExpression) and write the condition as `${__groovy(...)}`;
+          otherwise JMeter evaluates JavaScript for every check, which is slow.
+      - type: heading
+        text: Worked example 3 — Throughput Controller
+      - type: code
+        language: xml
+        caption: Health check in 50% of iterations (percent mode, shared across threads)
+        code: |
+          <ThroughputController guiclass="ThroughputControllerGui" testclass="ThroughputController" testname="Health check in 50% of iterations">
+            <intProp name="ThroughputController.style">1</intProp>
+            <boolProp name="ThroughputController.perThread">false</boolProp>
+            <intProp name="ThroughputController.maxThroughput">1</intProp>
+            <FloatProperty>
+              <name>ThroughputController.percentThroughput</name>
+              <value>50.0</value>
+            </FloatProperty>
+          </ThroughputController>
+      - type: code
+        language: bash
+        caption: Run the plan in non-GUI mode, write results and the HTML dashboard
+        code: |
+          docker build -t ddo-jmeter:5.6.3 .
+          docker run --rm --network ddo-perf -v "$PWD:/work" ddo-jmeter:5.6.3 \
+            -n -t books-journey.jmx -Jhost=ddo-api -Jport=3480 -Jusers=3 -Jloops=4 \
+            -l results.jtl -e -o report
+      - type: code
+        language: text
+        caption: Last summariser line of the run
+        code: |
+          summary =     91 in 00:00:04 =   21.6/s Avg:     3 Min:     1 Max:   105 Err:     0 (0.00%)
+      - type: table
+        headers:
+        - Label
+        - Samples
+        - Passed
+        - Avg ms
+        rows:
+        - - '`POST /reset`'
+          - '1'
+          - '1'
+          - '105'
+        - - '`POST /auth/login`'
+          - '3'
+          - '3'
+          - '8'
+        - - '`GET /books`'
+          - '12'
+          - '12'
+          - '3'
+        - - '`GET /books/:id`'
+          - '12'
+          - '12'
+          - '2'
+        - - '`Browse books`'
+          - '12'
+          - '12'
+          - '5'
+        - - '`GET /books?author=`'
+          - '24'
+          - '24'
+          - '2'
+        - - '`GET /books page`'
+          - '24'
+          - '24'
+          - '2'
+        - - '`POST /books`'
+          - '4'
+          - '4'
+          - '3'
+        - - '`DELETE /books/:id`'
+          - '4'
+          - '4'
+          - '2'
+        - - '`GET /health`'
+          - '6'
+          - '6'
+          - '2'
+        - - '`GET /books (after)`'
+          - '1'
+          - '1'
+          - '3'
+        caption: Per-label results from results.jtl (computed from the file)
+      - type: paragraph
+        text: 'Read the counts against the plan: 3 logins (Once Only), 12 `Browse books` transactions (3 users × 4 loops)
+          each with 2 children, 24 author searches (Loop of 2), 24 page requests (3 books, 2 per page → 2 pages per iteration),
+          4 creates and deletes (admin only, 4 loops), 6 health checks (50% of 12).'
+      - type: callout
+        tone: note
+        text: 'The summariser line counts 91 samples while the JTL has 103 rows: the 12 `Browse books` transaction samples
+          are written to the file but not counted by the summariser. The HTML dashboard''s Total also shows 91.'
+    common_mistakes:
+      blocks:
+      - type: list
+        items:
+        - Login inside the loop for every iteration when real users log in once — or the reverse.
+        - 'While condition that never becomes false: infinite loop, the test never ends. Always guarantee an exit (and consider
+          a Runtime Controller as a guard).'
+        - Transaction Controller with "Generate parent sample" when you also want child rows in the report.
+        - Counting transaction samples twice when computing throughput.
+        - Using If Controller JavaScript conditions without the expression flag.
+    exercises_beginner:
+      blocks:
+      - type: exercise
+        prompt: 70% of iterations browse, 30% search. Which controller?
+        solution: Two Throughput Controllers in percent mode (70 and 30) — or a Weighted Switch/Random Controller. Check counts
+          in the results.
+      - type: exercise
+        prompt: Measure "Checkout" as login cart and pay requests together.
+        solution: Wrap the three samplers in a Transaction Controller named Checkout, timers excluded.
+    interview_questions:
+      blocks:
+      - type: qa
+        items:
+        - q: What does a Transaction Controller measure?
+          a: The total elapsed time of its children (optionally including timers and processors), reported as one extra sample.
+            Use it for business transactions like "Checkout".
+        - q: Once Only Controller inside a Loop Controller?
+          a: Runs on the first iteration of the loop — once per loop start, not once per thread. Put it directly under the
+            Thread Group for once per user.
+        - q: How do you model different user types?
+          a: Separate thread groups per persona with their own counts, or Throughput/Switch controllers within one group,
+            with data from CSV columns like `role`.
+    topic_assessment:
+      blocks:
+      - type: qa
+        items:
+        - q: How many times did `GET /books page` run and why?
+          a: '24: 3 users × 4 loops × 2 pages (3 books, limit 2).'
+        - q: Which controller produces an extra sample?
+          a: Transaction Controller.
+        - q: Why use `${__groovy(...)}` in If/While conditions?
+          a: Fast compiled evaluation; JavaScript evaluation is slow.
+  intermediate:
+    internals:
+      blocks:
+      - type: paragraph
+        text: Controllers implement `next()` returning the next sampler to run. A Transaction Controller wraps its children's
+          SampleResults; in parent-sample mode they become sub-results and only the parent is counted. The Throughput Controller
+          in percent mode with perThread=false uses one counter for all threads, so the split is exact across the test (6
+          of 12 here), not per user.
+      - type: paragraph
+        text: While Controller conditions are checked at the start and after each loop; an empty condition loops until a sampler
+          fails.
+    practical_implementation:
+      blocks:
+      - type: heading
+        text: Paging logic in Groovy
+      - type: code
+        language: groovy
+        caption: JSR223 PostProcessor under the page request
+        code: |
+          def page = new groovy.json.JsonSlurper().parseText(prev.getResponseDataAsString())
+          int next = page.offset + page.limit
+          vars.put('offset', next >= page.total ? 'done' : next.toString())
+      - type: paragraph
+        text: The JSR223 PreProcessor on `GET /books` resets `offset` to 0 at the start of each iteration, so every iteration
+          pages from the beginning.
+      - type: heading
+        text: Reusable fragments
+      - type: paragraph
+        text: Put the login sequence in a **Test Fragment** and call it with a **Module Controller** from several thread groups;
+          or keep it in a separate .jmx and use an **Include Controller**.
+    scenarios:
+      blocks:
+      - type: steps
+        items:
+        - title: Transaction times far bigger than sum of requests
+          text: Timers included (includeTimers=true) or slow pre/post-processors. Check the flag.
+        - title: Admin steps never run
+          text: If condition compares `${role}` with wrong case, or CSV header not ignored. Add a Debug Sampler for one user.
+        - title: Test never ends
+          text: While loop with a condition that never flips because the extractor failed and default was not `done`. Guard
+            with a counter.
+    common_mistakes:
+      blocks:
+      - type: list
+        items:
+        - Nested Once Only in loops misunderstood.
+        - Interleave Controller expected to be random (it rotates).
+        - Throughput Controller per-thread percent with few iterations → no samples for some users.
+    exercises_intermediate:
+      blocks:
+      - type: exercise
+        prompt: Add a guard so the While loop never runs more than 50 pages.
+        solution: 'Condition: `${__groovy(vars.get(''offset'') != ''done'' && (vars.get(''pages'') ?: ''0'').toInteger() <
+          50)}` and increment `pages` in the post-processor (or a Counter element).'
+    interview_questions:
+      blocks:
+      - type: qa
+        items:
+        - q: 'Transaction Controller: generate parent sample or not?'
+          a: Without it you see the transaction plus each child (best for analysis). With it the children are folded into
+            the parent — cleaner reports for business stakeholders but less detail.
+        - q: How do you share a login module between thread groups?
+          a: Test Fragment with the login samplers, Module Controller pointing to it in each thread group.

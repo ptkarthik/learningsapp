@@ -1,0 +1,394 @@
+slug: selenium-wait-explicit
+title: Selenium Explicit Waits and ExpectedConditions — Visibility, Clickability, Text, Staleness, Counts and Custom Conditions
+summary: 'Wait for exactly the condition a step needs with WebDriverWait: the most useful ExpectedConditions with examples,
+  combining conditions with and/or/not, custom lambda conditions that return values, and clear timeout messages.'
+baseDifficulty: intermediate
+estMinutes: 40
+technologies:
+- selenium
+- java
+- python
+techVersionNote: Selenium 4.54.0 (Java and Python), JUnit 6.1.3, Surefire 3.6.1, Java 21 (release 17), pytest 9.2.0, Chrome
+  158 headless.
+provenance:
+  authorKind: ai
+  model: claude-opus-5-5
+  promptVersion: deep-selenium-1
+prerequisites:
+- slug: selenium-waits
+  strength: recommended
+- slug: selenium-practice-widgets-site
+  strength: recommended
+objectives:
+  beginner:
+  - Use WebDriverWait with the most common ExpectedConditions.
+  intermediate:
+  - Write custom and combined conditions with clear failure messages.
+references:
+- url: https://www.selenium.dev/documentation/webdriver/waits/#explicit-waits
+  title: Explicit waits
+  publisher: Selenium
+  isOfficial: true
+- url: https://www.selenium.dev/selenium/docs/api/java/org/openqa/selenium/support/ui/ExpectedConditions.html
+  title: ExpectedConditions (Java API)
+  publisher: Selenium
+  isOfficial: true
+levels:
+  beginner:
+    what_is:
+      blocks:
+      - type: paragraph
+        text: An explicit wait (`new WebDriverWait(driver, Duration.ofSeconds(5))`) repeatedly checks one condition — every
+          500 ms by default — until it returns something other than null or false, then returns that value. If time runs out
+          it throws `TimeoutException`. `ExpectedConditions` provides ready-made conditions.
+    why_exists:
+      blocks:
+      - type: paragraph
+        text: 'Each step has its own readiness rule: a button must be clickable, a message must be visible, a spinner must
+          be gone, a list must have five rows. Waiting for exactly that — and only where needed — makes tests both fast and
+          stable.'
+    simple_explanation:
+      blocks:
+      - type: table
+        headers:
+        - Condition (Java / Python EC)
+        - Returns
+        - Typical use
+        rows:
+        - - visibilityOfElementLocated / visibility_of_element_located
+          - WebElement
+          - Content that appears
+        - - invisibilityOfElementLocated / invisibility_of_element_located
+          - Boolean
+          - Spinners, toasts, closing dialogs
+        - - elementToBeClickable / element_to_be_clickable
+          - WebElement
+          - Buttons that enable later
+        - - presenceOfElementLocated / presence_of_element_located
+          - WebElement
+          - In the DOM, maybe hidden
+        - - textToBe / text_to_be_present_in_element
+          - Boolean
+          - Result messages, counters
+        - - attributeToBe / attributeContains
+          - Boolean
+          - aria-expanded, classes
+        - - stalenessOf / staleness_of
+          - Boolean
+          - Old element replaced after refresh or re-render
+        - - numberOfElementsToBe / …MoreThan / …LessThan
+          - List<WebElement>
+          - Tables, search results
+        - - titleIs / titleContains, urlContains / urlToBe
+          - Boolean
+          - Navigation finished
+        - - alertIsPresent / alert_is_present
+          - Alert
+          - Dialogs
+        - - frameToBeAvailableAndSwitchToIt
+          - WebDriver
+          - Late iframes
+        - - numberOfWindowsToBe / number_of_windows_to_be
+          - Boolean
+          - New tabs
+        - - and(...), or(...), not(...), refreshed(...)
+          - —
+          - Combine or invert conditions
+    practical_implementation:
+      blocks:
+      - type: callout
+        tone: note
+        text: 'Run the practice widgets site first (`node practice-widgets.mjs`, lesson selenium-practice-widgets-site). The
+          tests read its address from the `WIDGETS_URL` environment variable and default to http://localhost:3335. Java: `mvn
+          test -Dtest=ClassName`. Python: `pip install selenium pytest`, then `pytest tests/` from the project folder.'
+      - type: code
+        language: xml
+        caption: pom.xml
+        code: |
+          <?xml version="1.0" encoding="UTF-8"?>
+          <project xmlns="http://maven.apache.org/POM/4.0.0">
+            <modelVersion>4.0.0</modelVersion>
+            <groupId>com.example</groupId>
+            <artifactId>widget-tests</artifactId>
+            <version>1.0-SNAPSHOT</version>
+
+            <properties>
+              <maven.compiler.release>17</maven.compiler.release>
+              <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
+            </properties>
+
+            <dependencies>
+              <dependency>
+                <groupId>org.seleniumhq.selenium</groupId>
+                <artifactId>selenium-java</artifactId>
+                <version>4.54.0</version>
+                <scope>test</scope>
+              </dependency>
+              <dependency>
+                <groupId>org.junit.jupiter</groupId>
+                <artifactId>junit-jupiter</artifactId>
+                <version>6.1.3</version>
+                <scope>test</scope>
+              </dependency>
+            </dependencies>
+
+            <build>
+              <plugins>
+                <plugin>
+                  <groupId>org.apache.maven.plugins</groupId>
+                  <artifactId>maven-surefire-plugin</artifactId>
+                  <version>3.6.1</version>
+                </plugin>
+              </plugins>
+            </build>
+          </project>
+      - type: code
+        language: java
+        caption: src/test/java/com/example/widgets/WidgetsBase.java
+        code: |
+          package com.example.widgets;
+
+          import java.time.Duration;
+          import org.junit.jupiter.api.AfterEach;
+          import org.junit.jupiter.api.BeforeEach;
+          import org.openqa.selenium.WebDriver;
+          import org.openqa.selenium.chrome.ChromeDriver;
+          import org.openqa.selenium.chrome.ChromeOptions;
+          import org.openqa.selenium.support.ui.WebDriverWait;
+
+          /** Starts a headless Chrome for each test and points it at the practice widgets site. */
+          abstract class WidgetsBase {
+
+              static final String BASE_URL = System.getenv().getOrDefault("WIDGETS_URL", "http://localhost:3335");
+              WebDriver driver;
+              WebDriverWait wait;
+
+              ChromeOptions options() {
+                  return new ChromeOptions().addArguments("--headless=new", "--window-size=1280,900");
+              }
+
+              @BeforeEach
+              void startBrowser() {
+                  driver = new ChromeDriver(options());
+                  wait = new WebDriverWait(driver, Duration.ofSeconds(5));
+              }
+
+              @AfterEach
+              void quitBrowser() {
+                  if (driver != null) {
+                      driver.quit();
+                  }
+              }
+
+              void open(String path) {
+                  driver.get(BASE_URL + path);
+              }
+          }
+      - type: code
+        language: python
+        caption: tests/conftest.py
+        code: |
+          import os
+
+          import pytest
+          from selenium import webdriver
+          from selenium.webdriver.support.ui import WebDriverWait
+
+          BASE_URL = os.environ.get("WIDGETS_URL", "http://localhost:3335")
+
+
+          @pytest.fixture
+          def driver():
+              options = webdriver.ChromeOptions()
+              options.add_argument("--headless=new")
+              options.add_argument("--window-size=1280,900")
+              driver = webdriver.Chrome(options=options)
+              yield driver
+              driver.quit()
+
+
+          @pytest.fixture
+          def wait(driver):
+              return WebDriverWait(driver, 5)
+
+
+          @pytest.fixture
+          def open_page(driver):
+              return lambda path: driver.get(BASE_URL + path)
+      - type: code
+        language: java
+        caption: src/test/java/com/example/widgets/ExplicitWaitTest.java
+        code: |
+          package com.example.widgets;
+
+          import static org.junit.jupiter.api.Assertions.assertEquals;
+          import static org.junit.jupiter.api.Assertions.assertThrows;
+          import static org.junit.jupiter.api.Assertions.assertTrue;
+
+          import java.time.Duration;
+          import org.junit.jupiter.api.Test;
+          import org.openqa.selenium.Alert;
+          import org.openqa.selenium.By;
+          import org.openqa.selenium.TimeoutException;
+          import org.openqa.selenium.WebElement;
+          import org.openqa.selenium.support.ui.ExpectedConditions;
+          import org.openqa.selenium.support.ui.WebDriverWait;
+
+          class ExplicitWaitTest extends WidgetsBase {
+
+              @Test
+              void visibilityAndInvisibility() {
+                  open("/dynamic");
+                  WebElement delayed = wait.until(ExpectedConditions.visibilityOfElementLocated(By.id("delayed")));
+                  assertEquals("I appeared after 2 s", delayed.getText());           // until() returns the element
+
+                  assertTrue(wait.until(ExpectedConditions.invisibilityOfElementLocated(By.id("toast"))));
+              }
+
+              @Test
+              void clickableAndTextConditions() {
+                  open("/dynamic");
+                  wait.until(ExpectedConditions.elementToBeClickable(By.id("enable-later"))).click();
+                  wait.until(ExpectedConditions.textToBe(By.id("result"), "late button clicked"));
+
+                  driver.findElement(By.id("start")).click();
+                  wait.until(ExpectedConditions.textToBePresentInElementLocated(By.id("finished"), "Finished"));
+              }
+
+              @Test
+              void stalenessAfterTheListIsReRendered() {
+                  open("/dynamic");
+                  WebElement oldList = driver.findElement(By.id("items"));
+                  driver.findElement(By.id("refresh-list")).click();
+
+                  wait.until(ExpectedConditions.stalenessOf(oldList));               // the old element is gone
+                  assertEquals(3, driver.findElements(By.cssSelector("#items li")).size());
+              }
+
+              @Test
+              void countsUrlsTitlesAndCombinations() {
+                  open("/table");
+                  driver.findElement(By.id("next")).click();
+                  wait.until(ExpectedConditions.and(
+                      ExpectedConditions.textToBe(By.id("page-info"), "Page 2 of 5"),
+                      ExpectedConditions.numberOfElementsToBe(By.cssSelector("#employees tbody tr"), 5),
+                      ExpectedConditions.titleIs("Employees Table - Practice Widgets"),
+                      ExpectedConditions.urlContains("/table")));
+
+                  driver.findElement(By.id("filter")).sendKeys("zzz");
+                  wait.until(ExpectedConditions.not(ExpectedConditions.presenceOfElementLocated(By.cssSelector("#employees tbody tr"))));
+              }
+
+              @Test
+              void alertsWindowsAndFrames() {
+                  open("/alerts");
+                  driver.findElement(By.id("delayed-alert-button")).click();
+                  Alert alert = wait.until(ExpectedConditions.alertIsPresent());
+                  alert.accept();
+
+                  open("/frames");
+                  wait.until(ExpectedConditions.frameToBeAvailableAndSwitchToIt("outer-frame"));
+                  assertEquals("Outer frame", driver.findElement(By.id("outer-text")).getText());
+              }
+
+              @Test
+              void customConditionAsALambdaReturningAValue() {
+                  open("/dynamic");
+                  String text = wait.until(d -> {
+                      String t = d.findElement(By.id("delayed-container")).getText();
+                      return t.isEmpty() ? null : t;                                 // null or false means "keep waiting"
+                  });
+                  assertEquals("I appeared after 2 s", text);
+              }
+
+              @Test
+              void timeoutMessageSaysWhatWasExpected() {
+                  open("/dynamic");
+                  WebDriverWait shortWait = new WebDriverWait(driver, Duration.ofMillis(500));
+                  shortWait.withMessage("the finished message should appear without clicking Start");
+
+                  TimeoutException e = assertThrows(TimeoutException.class,
+                      () -> shortWait.until(ExpectedConditions.visibilityOfElementLocated(By.id("finished"))));
+                  assertTrue(e.getMessage().contains("the finished message should appear"));
+              }
+          }
+      - type: code
+        language: python
+        caption: tests/test_explicit_wait.py
+        code: |
+          import pytest
+          from selenium.common.exceptions import TimeoutException
+          from selenium.webdriver.common.by import By
+          from selenium.webdriver.support import expected_conditions as EC
+          from selenium.webdriver.support.ui import WebDriverWait
+
+
+          def test_common_expected_conditions(driver, wait, open_page):
+              open_page("/dynamic")
+              assert wait.until(EC.visibility_of_element_located((By.ID, "delayed"))).text == "I appeared after 2 s"
+              wait.until(EC.invisibility_of_element_located((By.ID, "toast")))
+              wait.until(EC.element_to_be_clickable((By.ID, "enable-later"))).click()
+              wait.until(EC.text_to_be_present_in_element((By.ID, "result"), "late button clicked"))
+
+              old_list = driver.find_element(By.ID, "items")
+              driver.find_element(By.ID, "refresh-list").click()
+              wait.until(EC.staleness_of(old_list))
+
+
+          def test_custom_condition_and_timeout_message(driver, wait, open_page):
+              open_page("/dynamic")
+              text = wait.until(lambda d: d.find_element(By.ID, "delayed-container").text or False)
+              assert text == "I appeared after 2 s"
+
+              with pytest.raises(TimeoutException, match="finished message"):
+                  WebDriverWait(driver, 0.5).until(EC.visibility_of_element_located((By.ID, "finished")), "finished message never appeared")
+      - type: callout
+        tone: tip
+        text: 'When a tester uses this: Put the wait right before the step that needs it, choose the condition that matches
+          the user''s view (visible, clickable, text shown), and use the returned element instead of finding it again. Give
+          long or important waits a message with withMessage so the failure explains itself.'
+    common_mistakes:
+      blocks:
+      - type: list
+        items:
+        - '**Waiting for presence when you will click** — use elementToBeClickable.'
+        - '**Holding an element across a re-render and waiting on it** → `StaleElementReferenceException`; wait on a locator,
+          or use stalenessOf then find again.'
+        - '**One huge timeout for everything** — slow failures; use a normal timeout and longer ones only where the app is
+          known to be slow.'
+        - '**Custom lambdas that throw** — NoSuchElementException is ignored by WebDriverWait, other exceptions end the wait
+          at once.'
+        - '**Mixing with implicit waits** — timing becomes unpredictable.'
+    exercises_beginner:
+      blocks:
+      - type: exercise
+        prompt: Wait for the loading text on /dynamic to disappear after clicking Start, then assert the finished message.
+        solution: '`driver.findElement(By.id("start")).click(); wait.until(ExpectedConditions.invisibilityOfElementLocated(By.id("loading")));
+          assertTrue(driver.findElement(By.id("finished")).isDisplayed());`'
+    topic_assessment:
+      blocks:
+      - type: qa
+        items:
+        - q: What must a custom condition return to keep waiting?
+          a: null or false. Any other value ends the wait and is returned by until().
+        - q: Which exceptions does WebDriverWait ignore by default?
+          a: NoSuchElementException (FluentWait ignores nothing unless told).
+  intermediate:
+    internals:
+      blocks:
+      - type: paragraph
+        text: 'WebDriverWait extends FluentWait<WebDriver> with a 500 ms polling interval and NoSuchElementException ignored.
+          Each poll calls the condition''s apply(driver). ExpectedConditions are just functions: visibilityOfElementLocated
+          finds the element and checks isDisplayed; stalenessOf calls a cheap method on the old element and returns true when
+          it throws StaleElementReferenceException.'
+    scenarios:
+      blocks:
+      - type: paragraph
+        text: A search test waited for `numberOfElementsToBeMoreThan(results, 0)` and read the first row — sometimes the previous
+          search's rows. Waiting for `stalenessOf(oldFirstRow)` after submitting, then for the new rows, removed the race.
+    exercises_intermediate:
+      blocks:
+      - type: exercise
+        prompt: Write a reusable condition `ExpectedCondition<Boolean> ariaExpanded(By locator)`.
+        solution: '`return d -> "true".equals(d.findElement(locator).getDomAttribute("aria-expanded"));` — or simply `ExpectedConditions.attributeToBe(locator,
+          "aria-expanded", "true")`.'

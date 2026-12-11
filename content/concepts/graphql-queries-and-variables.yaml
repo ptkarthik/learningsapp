@@ -1,0 +1,211 @@
+slug: graphql-queries-and-variables
+title: 'GraphQL API Testing: Queries, Variables and Nested Selections'
+summary: How GraphQL queries work over HTTP, why every request is a POST to one endpoint, how to send queries with variables and operation names from REST Assured, and what to assert on data, nested selections and lists.
+baseDifficulty: intermediate
+estMinutes: 30
+technologies:
+- api-testing
+- java
+techVersionNote: graphql 17.1.0 on Node 18+ (protocols lab); REST Assured 7.0.0 and JUnit 6.1.3 on Java 17+. Not yet run (audit pending).
+provenance:
+  authorKind: ai
+  model: claude-opus-5-5
+  promptVersion: deep-api-2
+prerequisites:
+- slug: api-practice-labs-setup
+  strength: required
+- slug: api-testing-fundamentals
+  strength: required
+objectives:
+  beginner:
+  - Send GraphQL queries with variables from REST Assured.
+  - Assert data, nested fields and nulls.
+  - Explain how GraphQL differs from REST for testing.
+references:
+- url: https://graphql.org/learn/
+  title: Learn GraphQL
+  publisher: GraphQL Foundation
+  isOfficial: true
+- url: https://spec.graphql.org/
+  title: GraphQL Specification
+  publisher: GraphQL Foundation
+  isOfficial: true
+- url: https://graphql.github.io/graphql-over-http/draft/
+  title: GraphQL over HTTP (draft)
+  publisher: GraphQL Foundation
+  isOfficial: true
+levels:
+  beginner:
+    what_is:
+      blocks:
+      - type: paragraph
+        text: '**GraphQL** is a query language for APIs. Instead of many URLs, there is usually **one endpoint** (`/graphql`) and the client sends a **query** that names exactly the fields it wants, including nested ones: `{ product(id: "1") { name reviews { rating } } }`. The server answers with JSON shaped like the query, under `data`. Values that change between calls belong in **variables**, sent next to the query, never pasted into the query text.'
+    why_exists:
+      blocks:
+      - type: heading
+        text: When a tester uses this
+      - type: list
+        items:
+        - Front-end back-ends (BFFs) and mobile APIs built on GraphQL.
+        - Checking that each field resolves correctly, including nested lists.
+        - Testing arguments (filters, paging) and their limits.
+        - Checking that a missing object returns null rather than an error or crash.
+    simple_explanation:
+      blocks:
+      - type: code
+        language: text
+        caption: A GraphQL request over HTTP
+        code: |+
+          POST /graphql
+          Content-Type: application/json
+
+          {
+            "query": "query ProductPage($id: ID!) { product(id: $id) { name price reviews { rating comment } } }",
+            "variables": { "id": "1" },
+            "operationName": "ProductPage"
+          }
+
+          200 OK
+          { "data": { "product": { "name": "Desk lamp", "price": 24.5, "reviews": [ { "rating": 5, "comment": "Bright and simple" } ] } } }
+
+      - type: table
+        caption: REST versus GraphQL from a tester's view
+        headers:
+        - ''
+        - REST
+        - GraphQL
+        rows:
+        - - Endpoints
+          - Many URLs
+          - Usually one `/graphql`
+        - - Shape of response
+          - Fixed by server
+          - Chosen by the query
+        - - Errors
+          - HTTP status codes
+          - Often 200 with an `errors` array
+        - - Over-fetching
+          - Common
+          - Client asks only for needed fields
+        - - Main risks
+          - Wrong status/fields
+          - Deep/expensive queries, field-level authorization
+      - type: paragraph
+        text: 'The lab''s schema: `Query { product(id: ID!): Product, products(category: String, first: Int = 10): [Product!]! }`, `Product { id name price inStock reviews }`.'
+    practical_implementation:
+      blocks:
+      - type: paragraph
+        text: 'Start the protocols lab (`npm install` once, then `node protocols-lab.mjs`, port 3464) from API Practice Labs: Setup. Test classes extend `ProtocolsLabTest`, which resets the lab before each test.'
+      - type: code
+        language: java
+        caption: src/test/java/com/example/api/GraphQlQueryTest.java
+        code: |
+          package com.example.api;
+
+          import static io.restassured.RestAssured.*;
+          import static org.hamcrest.Matchers.*;
+          import static org.junit.jupiter.api.Assertions.*;
+
+          import java.util.HashMap;
+          import java.util.Map;
+          import org.junit.jupiter.api.Test;
+
+          class GraphQlQueryTest extends ProtocolsLabTest {
+
+              /** Sends a GraphQL request as JSON over HTTP POST. */
+              static io.restassured.response.Response gql(String query, Map<String, Object> variables) {
+                  Map<String, Object> body = new HashMap<>();
+                  body.put("query", query);
+                  if (variables != null) body.put("variables", variables);
+                  return given().contentType("application/json").body(body).post("/graphql");
+              }
+
+              @Test // Example 1: a simple query
+              void simpleQuery() {
+                  gql("{ products { name } }", null).then().statusCode(200)
+                      .body("data.products.name", contains("Desk lamp", "USB-C cable", "Notebook"))
+                      .body("errors", nullValue());
+              }
+
+              @Test // Example 2: variables and an operation name
+              void variables() {
+                  gql("query ProductPage($id: ID!) { product(id: $id) { name price inStock } }", Map.of("id", "2"))
+                      .then().statusCode(200)
+                      .body("data.product.name", equalTo("USB-C cable"))
+                      .body("data.product.price", equalTo(9.99f))
+                      .body("data.product.inStock", equalTo(true));
+              }
+
+              @Test // Example 3: only the requested fields come back
+              void onlyRequestedFields() {
+                  gql("{ product(id: \"1\") { name } }", null).then()
+                      .body("data.product.keySet()", contains("name"));
+              }
+
+              @Test // Example 4: nested lists
+              void nested() {
+                  gql("query($id: ID!) { product(id: $id) { reviews { rating comment } } }", Map.of("id", "1")).then()
+                      .body("data.product.reviews", hasSize(1))
+                      .body("data.product.reviews[0].rating", equalTo(5));
+              }
+
+              @Test // Example 5: arguments filter and limit
+              void arguments() {
+                  gql("query($c: String, $n: Int) { products(category: $c, first: $n) { name } }", Map.of("c", "electronics", "n", 5))
+                      .then().body("data.products.name", contains("USB-C cable"));
+              }
+
+              @Test // Example 6: missing object is null, not an error
+              void missingIsNull() {
+                  gql("query($id: ID!) { product(id: $id) { name } }", Map.of("id", "999")).then()
+                      .statusCode(200).body("data.product", nullValue()).body("errors", nullValue());
+              }
+
+              @Test // Example 7: GET is allowed for queries (with the query in the URL)
+              void queryOverGet() {
+                  given().queryParam("query", "{ products(first: 1) { name } }").get("/graphql")
+                      .then().statusCode(200).body("data.products[0].name", equalTo("Desk lamp"));
+              }
+          }
+    common_mistakes:
+      blocks:
+      - type: list
+        items:
+        - '**Building queries by string concatenation with user values.** Use variables — they are typed and avoid injection.'
+        - '**Only checking HTTP 200.** GraphQL errors usually arrive with 200; always check `errors` is absent.'
+        - '**Testing only shallow queries.** Bugs hide in nested resolvers (reviews of products).'
+        - '**Forgetting that requested-but-null fields are part of the contract.**'
+    exercises_beginner:
+      blocks:
+      - type: exercise
+        prompt: Write a query that returns the names of products that are in stock. The schema has no filter for stock — how do you test it?
+        solution: |
+          Request `inStock` with the names and filter in the assertion:
+          ```java
+          gql("{ products { name inStock } }", null).then()
+              .body("data.products.findAll { it.inStock }.name", contains("Desk lamp", "USB-C cable"));
+          ```
+      - type: exercise
+        prompt: 'Send `first: 0` and `first: 51`. What does the lab return?'
+        solution: |
+          A field error: HTTP 200 (data null for `products`, since it is non-null at the root, `data` becomes null) with `errors[0].message` "first must be 1 to 50" and `extensions.code` `BAD_USER_INPUT`. See the error-handling lesson.
+    interview_questions:
+      blocks:
+      - type: qa
+        items:
+        - q: Why are GraphQL variables preferred over inline values?
+          a: They are typed and validated by the schema, keep the query text static (cacheable, loggable) and prevent injection into the query.
+        - q: What does a GraphQL response contain?
+          a: '`data` with the shape of the query, and optionally `errors` and `extensions`.'
+        - q: How does GraphQL testing differ from REST?
+          a: One endpoint, client-chosen shapes, errors inside a 200 response, and extra risks such as deep or expensive queries and per-field authorization.
+    topic_assessment:
+      blocks:
+      - type: qa
+        items:
+        - q: Usual HTTP method for GraphQL?
+          a: POST.
+        - q: Key that carries variables?
+          a: '`variables`.'
+        - q: What should the test check besides status 200?
+          a: That `errors` is absent and `data` has the expected values.

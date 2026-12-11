@@ -1,0 +1,348 @@
+slug: selenium-emulation-geolocation-and-devices
+title: Selenium Emulation — Fake Geolocation, Emulate Phones, Touch and User Agents
+summary: 'Test location-aware and mobile layouts in a desktop browser: grant the geolocation permission and fake coordinates
+  with BiDi, emulate a phone''s screen, pixel ratio, touch and user agent with DevTools commands or ChromeOptions.'
+baseDifficulty: intermediate
+estMinutes: 30
+technologies:
+- selenium
+- java
+- python
+techVersionNote: Selenium 4.54.0 (Java and Python), JUnit 6.1.3, Surefire 3.6.1, Java 21 (release 17), pytest 9.2.0, Chrome
+  158 headless.
+provenance:
+  authorKind: ai
+  model: claude-opus-5-5
+  promptVersion: deep-selenium-1
+prerequisites:
+- slug: selenium-bidi-console-logs
+  strength: recommended
+- slug: selenium-practice-widgets-site
+  strength: recommended
+objectives:
+  beginner:
+  - Fake geolocation and emulate a phone screen.
+  intermediate:
+  - Choose between BiDi, CDP and options for emulation.
+references:
+- url: https://www.selenium.dev/documentation/webdriver/bidi/
+  title: WebDriver BiDi
+  publisher: Selenium
+  isOfficial: true
+- url: https://chromedevtools.github.io/devtools-protocol/tot/Emulation/
+  title: 'DevTools Protocol: Emulation'
+  publisher: Chrome DevTools
+  isOfficial: false
+- url: https://developer.chrome.com/docs/chromedriver/mobile-emulation
+  title: ChromeDriver mobile emulation
+  publisher: Chrome for Developers
+  isOfficial: true
+levels:
+  beginner:
+    what_is:
+      blocks:
+      - type: paragraph
+        text: 'Emulation tells the browser to pretend: a different position on Earth, a smaller screen with a higher pixel
+          ratio, touch support, a mobile user agent. The page cannot tell the difference, so its location features and responsive
+          layout can be tested from an ordinary desktop browser.'
+    why_exists:
+      blocks:
+      - type: paragraph
+        text: Store finders, delivery-area checks and "near me" searches depend on location; mobile layouts depend on viewport
+          width and touch. Real devices are slower and scarcer — emulation catches most layout and logic bugs early, and real
+          devices remain for the final check.
+    simple_explanation:
+      blocks:
+      - type: table
+        headers:
+        - Need
+        - How
+        - Protocol
+        rows:
+        - - Allow location access
+          - '`new Permission(driver).setPermission(Map.of("name", "geolocation"), PermissionState.GRANTED, origin)`'
+          - BiDi
+        - - Fake position
+          - '`new Emulation(driver).setGeolocationOverride(new SetGeolocationOverrideParameters(coords).contexts(List.of(handle)))`'
+          - BiDi
+        - - Phone screen
+          - '`executeCdpCommand("Emulation.setDeviceMetricsOverride", ...)` or ChromeOptions `mobileEmulation`'
+          - CDP / Chrome option
+        - - Touch
+          - '`Emulation.setTouchEmulationEnabled`'
+          - CDP
+        - - User agent
+          - '`Network.setUserAgentOverride` or `--user-agent`'
+          - CDP / argument
+    practical_implementation:
+      blocks:
+      - type: callout
+        tone: note
+        text: 'Run the practice widgets site first (`node practice-widgets.mjs`, lesson selenium-practice-widgets-site). The
+          tests read its address from the `WIDGETS_URL` environment variable and default to http://localhost:3335. Java: `mvn
+          test -Dtest=ClassName`. Python: `pip install selenium pytest`, then `pytest tests/` from the project folder.'
+      - type: code
+        language: xml
+        caption: pom.xml
+        code: |
+          <?xml version="1.0" encoding="UTF-8"?>
+          <project xmlns="http://maven.apache.org/POM/4.0.0">
+            <modelVersion>4.0.0</modelVersion>
+            <groupId>com.example</groupId>
+            <artifactId>widget-tests</artifactId>
+            <version>1.0-SNAPSHOT</version>
+
+            <properties>
+              <maven.compiler.release>17</maven.compiler.release>
+              <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
+            </properties>
+
+            <dependencies>
+              <dependency>
+                <groupId>org.seleniumhq.selenium</groupId>
+                <artifactId>selenium-java</artifactId>
+                <version>4.54.0</version>
+                <scope>test</scope>
+              </dependency>
+              <dependency>
+                <groupId>org.junit.jupiter</groupId>
+                <artifactId>junit-jupiter</artifactId>
+                <version>6.1.3</version>
+                <scope>test</scope>
+              </dependency>
+            </dependencies>
+
+            <build>
+              <plugins>
+                <plugin>
+                  <groupId>org.apache.maven.plugins</groupId>
+                  <artifactId>maven-surefire-plugin</artifactId>
+                  <version>3.6.1</version>
+                </plugin>
+              </plugins>
+            </build>
+          </project>
+      - type: code
+        language: java
+        caption: src/test/java/com/example/widgets/WidgetsBase.java
+        code: |
+          package com.example.widgets;
+
+          import java.time.Duration;
+          import org.junit.jupiter.api.AfterEach;
+          import org.junit.jupiter.api.BeforeEach;
+          import org.openqa.selenium.WebDriver;
+          import org.openqa.selenium.chrome.ChromeDriver;
+          import org.openqa.selenium.chrome.ChromeOptions;
+          import org.openqa.selenium.support.ui.WebDriverWait;
+
+          /** Starts a headless Chrome for each test and points it at the practice widgets site. */
+          abstract class WidgetsBase {
+
+              static final String BASE_URL = System.getenv().getOrDefault("WIDGETS_URL", "http://localhost:3335");
+              WebDriver driver;
+              WebDriverWait wait;
+
+              ChromeOptions options() {
+                  return new ChromeOptions().addArguments("--headless=new", "--window-size=1280,900");
+              }
+
+              @BeforeEach
+              void startBrowser() {
+                  driver = new ChromeDriver(options());
+                  wait = new WebDriverWait(driver, Duration.ofSeconds(5));
+              }
+
+              @AfterEach
+              void quitBrowser() {
+                  if (driver != null) {
+                      driver.quit();
+                  }
+              }
+
+              void open(String path) {
+                  driver.get(BASE_URL + path);
+              }
+          }
+      - type: code
+        language: python
+        caption: tests/conftest.py
+        code: |
+          import os
+
+          import pytest
+          from selenium import webdriver
+          from selenium.webdriver.support.ui import WebDriverWait
+
+          BASE_URL = os.environ.get("WIDGETS_URL", "http://localhost:3335")
+
+
+          @pytest.fixture
+          def driver():
+              options = webdriver.ChromeOptions()
+              options.add_argument("--headless=new")
+              options.add_argument("--window-size=1280,900")
+              driver = webdriver.Chrome(options=options)
+              yield driver
+              driver.quit()
+
+
+          @pytest.fixture
+          def wait(driver):
+              return WebDriverWait(driver, 5)
+
+
+          @pytest.fixture
+          def open_page(driver):
+              return lambda path: driver.get(BASE_URL + path)
+      - type: code
+        language: java
+        caption: src/test/java/com/example/widgets/EmulationTest.java
+        code: |
+          package com.example.widgets;
+
+          import static org.junit.jupiter.api.Assertions.assertEquals;
+          import static org.junit.jupiter.api.Assertions.assertTrue;
+
+          import java.util.List;
+          import java.util.Map;
+          import org.junit.jupiter.api.Test;
+          import org.openqa.selenium.By;
+          import org.openqa.selenium.WebDriver;
+          import org.openqa.selenium.bidi.emulation.Emulation;
+          import org.openqa.selenium.bidi.emulation.GeolocationCoordinates;
+          import org.openqa.selenium.bidi.emulation.SetGeolocationOverrideParameters;
+          import org.openqa.selenium.bidi.module.Network;
+          import org.openqa.selenium.bidi.module.Permission;
+          import org.openqa.selenium.bidi.permissions.PermissionState;
+          import org.openqa.selenium.chrome.ChromeDriver;
+          import org.openqa.selenium.chrome.ChromeOptions;
+
+          class EmulationTest extends WidgetsBase {
+
+              @Override
+              ChromeOptions options() {
+                  ChromeOptions options = super.options();
+                  options.enableBiDi();                                         // opens the WebDriver BiDi connection
+                  return options;
+              }
+
+              @Test
+              void fakeTheGeolocation() {
+                  open("/geolocation");
+                  new Permission(driver).setPermission(Map.of("name", "geolocation"), PermissionState.GRANTED, BASE_URL);
+                  new Emulation(driver).setGeolocationOverride(
+                      new SetGeolocationOverrideParameters(new GeolocationCoordinates(12.9716, 77.5946)) // Bangalore
+                          .contexts(List.of(driver.getWindowHandle())));            // the tab to apply it to
+
+                  driver.findElement(By.id("locate")).click();
+                  wait.until(d -> !d.findElement(By.id("coords")).getText().equals("unknown"));
+                  assertEquals("12.9716,77.5946", driver.findElement(By.id("coords")).getText());
+              }
+
+              @Test
+              void emulateAPhoneWithDevToolsCommands() {
+                  ChromeDriver chrome = (ChromeDriver) driver;
+                  chrome.executeCdpCommand("Emulation.setDeviceMetricsOverride",
+                      Map.of("width", 390, "height", 844, "deviceScaleFactor", 3, "mobile", true));
+                  chrome.executeCdpCommand("Emulation.setTouchEmulationEnabled", Map.of("enabled", true, "maxTouchPoints", 5));
+                  chrome.executeCdpCommand("Network.setUserAgentOverride", Map.of("userAgent", "Mozilla/5.0 (iPhone) QA-Emulated"));
+
+                  open("/device");
+                  assertEquals("390x844", driver.findElement(By.id("viewport")).getText());
+                  assertEquals("mobile", driver.findElement(By.id("layout")).getText());
+                  assertEquals("5", driver.findElement(By.id("touch")).getText());
+                  assertEquals("3", driver.findElement(By.id("dpr")).getText());
+                  assertTrue(driver.findElement(By.id("ua")).getText().contains("QA-Emulated"));
+              }
+
+              @Test
+              void mobileEmulationThroughChromeOptions() {
+                  driver.quit();
+                  ChromeOptions options = new ChromeOptions().addArguments("--headless=new");
+                  options.setExperimentalOption("mobileEmulation", Map.of(
+                      "deviceMetrics", Map.of("width", 360, "height", 740, "pixelRatio", 2.0, "touch", true, "mobile", true)));
+                  driver = new ChromeDriver(options);
+
+                  open("/device");
+                  assertEquals("360x740", driver.findElement(By.id("viewport")).getText());
+                  assertEquals("mobile", driver.findElement(By.id("layout")).getText());
+              }
+          }
+      - type: code
+        language: python
+        caption: tests/test_emulation.py
+        code: |
+          from selenium import webdriver
+          from selenium.webdriver.common.by import By
+          from selenium.webdriver.support.ui import WebDriverWait
+
+          from conftest import BASE_URL
+
+
+          def test_mobile_emulation_and_geolocation():
+              options = webdriver.ChromeOptions()
+              options.add_argument("--headless=new")
+              options.add_experimental_option("mobileEmulation", {
+                  "deviceMetrics": {"width": 360, "height": 740, "pixelRatio": 2.0, "touch": True, "mobile": True}})
+              driver = webdriver.Chrome(options=options)
+              try:
+                  driver.get(BASE_URL + "/geolocation")
+                  driver.execute_cdp_cmd("Browser.grantPermissions", {"permissions": ["geolocation"], "origin": BASE_URL})
+                  driver.execute_cdp_cmd("Emulation.setGeolocationOverride", {"latitude": 51.5072, "longitude": -0.1276, "accuracy": 10})
+                  driver.find_element(By.ID, "locate").click()
+                  WebDriverWait(driver, 5).until(lambda d: d.find_element(By.ID, "coords").text != "unknown")
+                  assert driver.find_element(By.ID, "coords").text == "51.5072,-0.1276"
+
+                  driver.get(BASE_URL + "/device")
+                  assert driver.find_element(By.ID, "viewport").text == "360x740"
+                  assert driver.find_element(By.ID, "layout").text == "mobile"
+              finally:
+                  driver.quit()
+      - type: callout
+        tone: note
+        text: The Python example uses the Chrome DevTools commands for the permission and the position; the Java example uses
+          BiDi.
+      - type: callout
+        tone: tip
+        text: 'When a tester uses this: Run your most important journeys once at a phone size with touch and a mobile user
+          agent. For location features, test inside and outside the service area and with the permission denied.'
+    common_mistakes:
+      blocks:
+      - type: list
+        items:
+        - '**Faking the position without granting the permission** — the page gets a permission error instead of coordinates.'
+        - '**BiDi geolocation without a context** → `IllegalStateException: Must specify either contexts or userContexts`.'
+        - '**Shrinking the window to test phones** — Chrome stops at about 500 px and has no touch or mobile user agent.'
+        - '**Treating emulation as a real device test** — fonts, performance, on-screen keyboards and OS behaviour differ.'
+    exercises_beginner:
+      blocks:
+      - type: exercise
+        prompt: Fake the position of Sydney (-33.8688, 151.2093) and assert the text on /geolocation.
+        solution: 'Grant the permission, call setGeolocationOverride with those coordinates for the current window handle,
+          click #locate and wait for `-33.8688,151.2093`.'
+    topic_assessment:
+      blocks:
+      - type: qa
+        items:
+        - q: Which settings make /device report `mobile`?
+          a: A viewport of 600 px or less, for example 390×844 through device metrics or mobile emulation.
+  intermediate:
+    internals:
+      blocks:
+      - type: paragraph
+        text: BiDi emulation commands apply to browsing contexts (tabs) or user contexts; you pass the window handle, which
+          is the context id. The DevTools `Emulation` domain changes the renderer's metrics directly; it is Chromium-only.
+          ChromeOptions `mobileEmulation` applies the same metrics to every tab from the start.
+    scenarios:
+      blocks:
+      - type: paragraph
+        text: A food-delivery site showed "We deliver to you" for any address in the city centre. Geolocation tests with three
+          fixed coordinates — inside, at the edge and outside the delivery area — caught a rounding bug that put the edge
+          address inside.
+    exercises_intermediate:
+      blocks:
+      - type: exercise
+        prompt: Emulate a 768×1024 tablet with touch and check /device's layout text.
+        solution: Use setDeviceMetricsOverride with width 768, height 1024, mobile true and touch emulation. The layout is
+          `desktop`, because the page's breakpoint is 600 px — a good reminder to know the app's breakpoints.

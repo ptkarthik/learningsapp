@@ -1,0 +1,156 @@
+slug: rest-assured-digest-auth
+title: 'REST Assured: HTTP Digest Authentication'
+summary: How Digest authentication proves knowledge of a password without sending it, the nonce challenge, how REST Assured handles it automatically, and how to compute a Digest response by hand to test edge cases.
+baseDifficulty: intermediate
+estMinutes: 30
+technologies:
+- api-testing
+- java
+techVersionNote: REST Assured 7.0.0 (json-path-gpath, xml-path-gpath), Jackson 2.23.0, JUnit 6.1.3, Java 17+. Written for the API labs; not yet run (audit pending).
+provenance:
+  authorKind: ai
+  model: claude-opus-5-5
+  promptVersion: deep-api-2
+prerequisites:
+- slug: api-practice-labs-setup
+  strength: required
+- slug: rest-assured-api-testing
+  strength: recommended
+objectives:
+  beginner:
+  - Authenticate with Digest in REST Assured.
+  - Explain realm, nonce, qop and the response hash.
+  - Test replayed and wrong digests.
+references:
+- url: https://github.com/rest-assured/rest-assured/wiki/Usage
+  title: REST Assured — Usage guide
+  publisher: REST Assured
+  isOfficial: true
+- url: https://www.rfc-editor.org/rfc/rfc7616
+  title: RFC 7616 — HTTP Digest Access Authentication
+  publisher: IETF
+  isOfficial: true
+levels:
+  beginner:
+    what_is:
+      blocks:
+      - type: paragraph
+        text: '**Digest** authentication avoids sending the password. The server answers the first request with 401 and a challenge containing a **nonce** (a one-time random value). The client hashes the username, realm, password, nonce, method and URI together and sends the hash. The server does the same calculation and compares. It is rarer today (HTTPS plus tokens replaced it), but still appears in devices, cameras and older enterprise systems.'
+    why_exists:
+      blocks:
+      - type: heading
+        text: When a tester uses this
+      - type: list
+        items:
+        - Hardware devices, IP cameras, routers and older SOAP services.
+        - 'Security reviews: Digest with MD5 is weak; it does not replace HTTPS.'
+    simple_explanation:
+      blocks:
+      - type: steps
+        items:
+        - title: Challenge
+          text: 'GET /digest/profile → 401, WWW-Authenticate: Digest realm="lab", qop="auth", algorithm=MD5, nonce="..."'
+        - title: Compute
+          text: HA1 = MD5(user:realm:password); HA2 = MD5(method:uri); response = MD5(HA1:nonce:nc:cnonce:qop:HA2)
+        - title: Answer
+          text: 'Authorization: Digest username="alice", realm="lab", nonce="...", uri="/digest/profile", qop=auth, nc=00000001, cnonce="...", response="..."'
+        - title: Verify
+          text: The server recomputes the hash and returns 200 if it matches
+    practical_implementation:
+      blocks:
+      - type: paragraph
+        text: 'Start the auth lab first (`node auth-lab.mjs`, port 3463) — see *API Practice Labs: Setup*.'
+      - type: code
+        language: java
+        caption: src/test/java/com/example/api/DigestAuthTest.java
+        code: |
+          package com.example.api;
+
+          import static io.restassured.RestAssured.*;
+          import static org.hamcrest.Matchers.*;
+          import static org.junit.jupiter.api.Assertions.*;
+
+          import io.restassured.response.Response;
+          import java.nio.charset.StandardCharsets;
+          import java.security.MessageDigest;
+          import java.util.HexFormat;
+          import java.util.regex.Matcher;
+          import java.util.regex.Pattern;
+          import org.junit.jupiter.api.Test;
+
+          class DigestAuthTest extends AuthLabTest {
+
+              static String md5(String s) throws Exception {
+                  return HexFormat.of().formatHex(MessageDigest.getInstance("MD5").digest(s.getBytes(StandardCharsets.UTF_8)));
+              }
+
+              @Test // Example 1: REST Assured does the whole handshake
+              void automatic() {
+                  given().auth().digest("alice", "alice-pass")
+                      .when().get("/digest/profile")
+                      .then().statusCode(200).body("scheme", equalTo("Digest"));
+              }
+
+              @Test // Example 2: the challenge
+              void challenge() {
+                  get("/digest/profile").then().statusCode(401)
+                      .header("WWW-Authenticate", allOf(startsWith("Digest"), containsString("qop=\"auth\""), containsString("nonce=")));
+              }
+
+              @Test // Example 3: wrong password
+              void wrongPassword() {
+                  given().auth().digest("alice", "wrong").get("/digest/profile").then().statusCode(401);
+              }
+
+              @Test // Example 4: compute the digest by hand (useful for edge-case tests)
+              void manualDigest() throws Exception {
+                  Response challenge = get("/digest/profile");
+                  Matcher m = Pattern.compile("nonce=\"([^\"]+)\"").matcher(challenge.header("WWW-Authenticate"));
+                  assertTrue(m.find());
+                  String nonce = m.group(1), nc = "00000001", cnonce = "abc123", uri = "/digest/profile";
+                  String ha1 = md5("alice:lab:alice-pass"), ha2 = md5("GET:" + uri);
+                  String response = md5(ha1 + ":" + nonce + ":" + nc + ":" + cnonce + ":auth:" + ha2);
+                  String header = String.format("Digest username=\"alice\", realm=\"lab\", nonce=\"%s\", uri=\"%s\", qop=auth, nc=%s, cnonce=\"%s\", response=\"%s\"",
+                      nonce, uri, nc, cnonce, response);
+                  given().header("Authorization", header).get(uri).then().statusCode(200);
+              }
+
+              @Test // Example 5: a nonce the server never issued is refused
+              void unknownNonce() {
+                  given().header("Authorization", "Digest username=\"alice\", realm=\"lab\", nonce=\"made-up\", uri=\"/digest/profile\", qop=auth, nc=00000001, cnonce=\"x\", response=\"0\"")
+                      .get("/digest/profile").then().statusCode(401);
+              }
+          }
+    common_mistakes:
+      blocks:
+      - type: list
+        items:
+        - '**Treating Digest as a replacement for HTTPS.** It hides the password but not the data, and MD5 is weak.'
+        - '**Forgetting the nonce changes.** Hard-coded headers fail; get a fresh challenge each time.'
+        - '**Not testing replay.** A server should limit how long and how often a nonce can be used (the lab accepts reuse — a finding).'
+    exercises_beginner:
+      blocks:
+      - type: exercise
+        prompt: Reuse the same manual Digest header twice. What happens in the lab, and what would you expect from a hardened server?
+        solution: |
+          The lab accepts it again because it never retires nonces or checks `nc` — a replay weakness. A hardened server tracks the nonce count and rejects a repeated `nc` (or uses short-lived nonces with `stale=true`).
+    interview_questions:
+      blocks:
+      - type: qa
+        items:
+        - q: How does Digest avoid sending the password?
+          a: The client sends a hash computed from the password, a server nonce and request details; the server recomputes and compares.
+        - q: What is the purpose of the nonce?
+          a: It makes each hash unique and limits replay of captured headers.
+        - q: Why is Digest rarely used for new APIs?
+          a: TLS plus token-based schemes (OAuth 2.0, API keys) are simpler and stronger; Digest relies on weak MD5 in practice.
+    topic_assessment:
+      blocks:
+      - type: qa
+        items:
+        - q: Which REST Assured call does Digest?
+          a: '`auth().digest(u, p)`.'
+        - q: What value from the server makes each Digest response unique?
+          a: The nonce.
+        - q: Which status carries the Digest challenge?
+          a: '401.'

@@ -1,0 +1,292 @@
+slug: selenium-with-cucumber
+title: Selenium with Cucumber — Feature Files, Step Definitions, Shared Driver per Scenario, Hooks and Page Objects
+summary: 'Drive Selenium from Gherkin scenarios: feature files with Background and Scenario Outline, step definitions that
+  call page objects, a per-scenario World injected with PicoContainer, hooks that attach screenshots, and a JUnit Platform
+  runner.'
+baseDifficulty: intermediate
+estMinutes: 40
+technologies:
+- selenium
+- java
+techVersionNote: Examples not yet run. Written for Selenium 4.54.0, Java 17+, Chrome 158.
+provenance:
+  authorKind: ai
+  model: claude-opus-5-5
+  promptVersion: deep-selenium-1
+prerequisites:
+- slug: cucumber-bdd-with-java
+  strength: recommended
+- slug: cucumber-hooks-tags-di-and-parallel
+  strength: recommended
+- slug: selenium-page-object-model-deep
+  strength: recommended
+- slug: selenium-practice-widgets-site
+  strength: recommended
+objectives:
+  beginner:
+  - Write a feature and step definitions that drive Selenium through page objects.
+  intermediate:
+  - Share a per-scenario driver with dependency injection and run in parallel.
+references:
+- url: https://cucumber.io/docs/cucumber/
+  title: Cucumber documentation
+  publisher: Cucumber
+  isOfficial: true
+levels:
+  beginner:
+    what_is:
+      blocks:
+      - type: paragraph
+        text: Cucumber runs scenarios written in Gherkin (Given/When/Then) by matching each step to a Java method (a step
+          definition). With Selenium, those methods drive the browser — ideally through page objects, so steps read like the
+          business and the page details live in one place.
+    why_exists:
+      blocks:
+      - type: paragraph
+        text: Teams practising BDD write acceptance criteria together with product owners. Cucumber turns those criteria into
+          executable tests, and the HTML report shows non-programmers what was checked.
+    simple_explanation:
+      blocks:
+      - type: table
+        headers:
+        - File
+        - Job
+        rows:
+        - - '*.feature'
+          - Scenarios in plain language with tags (@smoke)
+        - - Step definitions
+          - Map step text (Cucumber expressions like {string}) to Java methods
+        - - World / test context
+          - Holds the driver and data for one scenario; injected by PicoContainer
+        - - Hooks
+          - '@Before/@After per scenario: start/stop browser, screenshots'
+        - - Page objects
+          - Locators and page actions used by steps
+        - - Runner
+          - JUnit Platform @Suite with the cucumber engine; glue and plugins
+    practical_implementation:
+      blocks:
+      - type: callout
+        tone: note
+        text: These examples use the practice widgets site (selenium-practice-widgets-site) at `WIDGETS_URL`, default http://localhost:3335,
+          and the same pom.xml as the other Selenium lessons plus the extra dependencies shown.
+      - type: code
+        language: xml
+        caption: pom.xml (Cucumber dependencies)
+        code: |
+          <dependency><groupId>io.cucumber</groupId><artifactId>cucumber-java</artifactId><version>7.30.0</version><scope>test</scope></dependency>
+          <dependency><groupId>io.cucumber</groupId><artifactId>cucumber-junit-platform-engine</artifactId><version>7.30.0</version><scope>test</scope></dependency>
+          <dependency><groupId>io.cucumber</groupId><artifactId>cucumber-picocontainer</artifactId><version>7.30.0</version><scope>test</scope></dependency>
+          <dependency><groupId>org.junit.platform</groupId><artifactId>junit-platform-suite</artifactId><version>6.1.3</version><scope>test</scope></dependency>
+          <!-- check the latest versions on Maven Central before use -->
+      - type: code
+        language: gherkin
+        caption: src/test/resources/features/login.feature
+        code: |
+          Feature: Account login
+            As a registered user I want to log in so that I can see my account.
+
+            Background:
+              Given I am on the account page
+
+            @smoke
+            Scenario: Valid user logs in
+              When I log in as "tester" with password "tester-pass"
+              Then I see the welcome message
+
+            @regression
+            Scenario Outline: Invalid logins are rejected
+              When I log in as "<user>" with password "<password>"
+              Then I see the error message
+
+              Examples:
+                | user    | password    |
+                | tester  | wrong       |
+                | nobody  | tester-pass |
+      - type: code
+        language: java
+        caption: src/test/java/com/example/cucumber/World.java
+        code: |
+          package com.example.cucumber;
+
+          import java.time.Duration;
+          import org.openqa.selenium.WebDriver;
+          import org.openqa.selenium.chrome.ChromeDriver;
+          import org.openqa.selenium.chrome.ChromeOptions;
+          import org.openqa.selenium.support.ui.WebDriverWait;
+
+          /** Shared state for one scenario. PicoContainer creates one per scenario and injects it into step classes. */
+          public class World {
+              public static final String BASE_URL = System.getenv().getOrDefault("WIDGETS_URL", "http://localhost:3335");
+              private WebDriver driver;
+
+              public WebDriver driver() {
+                  if (driver == null) {
+                      ChromeOptions options = new ChromeOptions();
+                      options.addArguments("--headless=new", "--window-size=1280,900");
+                      driver = new ChromeDriver(options);
+                  }
+                  return driver;
+              }
+
+              public WebDriverWait waitFor() { return new WebDriverWait(driver(), Duration.ofSeconds(5)); }
+
+              public boolean started() { return driver != null; }
+          }
+      - type: code
+        language: java
+        caption: src/test/java/com/example/cucumber/Hooks.java
+        code: |
+          package com.example.cucumber;
+
+          import io.cucumber.java.After;
+          import io.cucumber.java.Scenario;
+          import org.openqa.selenium.OutputType;
+          import org.openqa.selenium.TakesScreenshot;
+
+          public class Hooks {
+              private final World world;
+              public Hooks(World world) { this.world = world; }
+
+              @After
+              public void closeBrowser(Scenario scenario) {
+                  if (!world.started()) return;
+                  if (scenario.isFailed()) {
+                      byte[] png = ((TakesScreenshot) world.driver()).getScreenshotAs(OutputType.BYTES);
+                      scenario.attach(png, "image/png", "failure");               // appears in the HTML report
+                  }
+                  world.driver().quit();
+              }
+          }
+      - type: code
+        language: java
+        caption: src/test/java/com/example/cucumber/AccountPage.java
+        code: |
+          package com.example.cucumber;
+
+          import org.openqa.selenium.By;
+
+          public class AccountPage {
+              private final World world;
+              public AccountPage(World world) { this.world = world; }
+
+              public void open() { world.driver().get(World.BASE_URL + "/account"); }
+
+              public void logIn(String user, String password) {
+                  world.driver().findElement(By.id("username")).sendKeys(user);
+                  world.driver().findElement(By.id("password")).sendKeys(password);
+                  world.driver().findElement(By.cssSelector("button[type=submit]")).click();
+              }
+          }
+      - type: code
+        language: java
+        caption: src/test/java/com/example/cucumber/LoginSteps.java
+        code: |
+          package com.example.cucumber;
+
+          import static org.junit.jupiter.api.Assertions.assertTrue;
+
+          import io.cucumber.java.en.Given;
+          import io.cucumber.java.en.Then;
+          import io.cucumber.java.en.When;
+          import org.openqa.selenium.By;
+          import org.openqa.selenium.support.ui.ExpectedConditions;
+
+          public class LoginSteps {
+              private final World world;
+              private final AccountPage account;
+
+              public LoginSteps(World world) {
+                  this.world = world;
+                  this.account = new AccountPage(world);      // steps stay thin; the page object knows the locators
+              }
+
+              @Given("I am on the account page")
+              public void openAccount() { account.open(); }
+
+              @When("I log in as {string} with password {string}")
+              public void logIn(String user, String password) { account.logIn(user, password); }
+
+              @Then("I see the welcome message")
+              public void welcome() {
+                  assertTrue(world.waitFor().until(ExpectedConditions.visibilityOfElementLocated(By.id("welcome"))).isDisplayed());
+              }
+
+              @Then("I see the error message")
+              public void error() {
+                  assertTrue(world.waitFor().until(ExpectedConditions.visibilityOfElementLocated(By.id("message"))).isDisplayed());
+              }
+          }
+      - type: code
+        language: java
+        caption: src/test/java/com/example/cucumber/RunCucumberTest.java
+        code: |
+          package com.example.cucumber;
+
+          import static io.cucumber.junit.platform.engine.Constants.GLUE_PROPERTY_NAME;
+          import static io.cucumber.junit.platform.engine.Constants.PLUGIN_PROPERTY_NAME;
+
+          import org.junit.platform.suite.api.ConfigurationParameter;
+          import org.junit.platform.suite.api.IncludeEngines;
+          import org.junit.platform.suite.api.SelectPackages;
+          import org.junit.platform.suite.api.Suite;
+
+          @Suite
+          @IncludeEngines("cucumber")
+          @SelectPackages("features")                       // src/test/resources/features
+          @ConfigurationParameter(key = GLUE_PROPERTY_NAME, value = "com.example.cucumber")
+          @ConfigurationParameter(key = PLUGIN_PROPERTY_NAME, value = "pretty, html:target/cucumber.html")
+          public class RunCucumberTest {}
+      - type: code
+        language: bash
+        caption: Run
+        code: |
+          mvn test
+          mvn test -Dcucumber.filter.tags="@smoke"
+      - type: callout
+        tone: tip
+        text: 'When a tester uses this: Use Cucumber with Selenium when scenarios are agreed with the business and someone
+          reads the report. Keep step definitions thin (one call to a page object), share state through an injected World
+          rather than static fields, and quit the browser in an @After hook.'
+    common_mistakes:
+      blocks:
+      - type: list
+        items:
+        - '**Static WebDriver shared by step classes** — breaks parallel runs; inject a World instead.'
+        - '**Selenium code inside step definitions** — locators duplicated across steps; use page objects.'
+        - '**UI-level steps** ("When I click the button with id save") — write business steps ("When I save the profile").'
+        - '**Steps that depend on the previous scenario** — each scenario must set up its own state.'
+        - '**Mixing cucumber-junit (JUnit 4) and the platform engine** — tests are not found or run twice.'
+    exercises_beginner:
+      blocks:
+      - type: exercise
+        prompt: Add a scenario "Empty login is rejected" using the existing steps.
+        solution: '`Scenario: Empty login is rejected` / `When I log in as "" with password ""` / `Then I see the error message`
+          — no new Java needed.'
+    topic_assessment:
+      blocks:
+      - type: qa
+        items:
+        - q: How do two step classes share the same browser?
+          a: Both take the World in their constructor; PicoContainer creates one World per scenario and injects the same instance
+            into both.
+  intermediate:
+    internals:
+      blocks:
+      - type: paragraph
+        text: The cucumber JUnit Platform engine discovers feature files, parses Gherkin into pickles (one per scenario or
+          example row), matches each step to a glue method and runs them. For every pickle, the dependency-injection container
+          creates fresh glue and World instances, so state never leaks between scenarios.
+    scenarios:
+      blocks:
+      - type: paragraph
+        text: A team's 400 Cucumber scenarios took 70 minutes. Setting `cucumber.execution.parallel.enabled=true` failed at
+          first because the driver was static. Moving it into the World and adding a fixed parallelism of 4 brought the run
+          to 20 minutes.
+    exercises_intermediate:
+      blocks:
+      - type: exercise
+        prompt: Turn on parallel execution.
+        solution: In src/test/resources/junit-platform.properties set `cucumber.execution.parallel.enabled=true` and `cucumber.execution.parallel.config.strategy=fixed`
+          with `cucumber.execution.parallel.config.fixed.parallelism=4`. This is safe because each scenario has its own World
+          and driver.

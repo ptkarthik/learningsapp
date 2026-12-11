@@ -1,0 +1,270 @@
+slug: docker-dockerfile
+title: 'Docker: Writing a Dockerfile for an App or a Test Suite'
+summary: Every common Dockerfile instruction (FROM, ARG, LABEL, ENV, WORKDIR, COPY, RUN, USER, EXPOSE, HEALTHCHECK, ENTRYPOINT,
+  CMD), multi-stage builds with targets, .dockerignore, layer caching order and a non-root user.
+baseDifficulty: intermediate
+estMinutes: 35
+technologies:
+- docker
+techVersionNote: Docker Engine 29.10.1, Compose v5.8.1 on Windows (Git Bash); node:24-alpine, python:3.13-slim, postgres:18.
+  All commands run on 2026-12-07.
+provenance:
+  authorKind: ai
+  model: claude-opus-5-5
+  promptVersion: deep-devops-1
+prerequisites:
+- slug: docker-for-testers
+  strength: recommended
+objectives:
+  beginner:
+  - Write a Dockerfile for a small service.
+  - Explain ENTRYPOINT vs CMD.
+  intermediate:
+  - Use multi-stage targets for test and debug images.
+  - Order instructions for fast rebuilds.
+references:
+- url: https://docs.docker.com/reference/dockerfile/
+  title: Dockerfile reference
+  publisher: Docker Docs
+  isOfficial: true
+- url: https://docs.docker.com/build/building/multi-stage/
+  title: Multi-stage builds
+  publisher: Docker Docs
+  isOfficial: true
+- url: https://docs.docker.com/build/building/best-practices/
+  title: Building best practices
+  publisher: Docker Docs
+  isOfficial: true
+levels:
+  beginner:
+    what_is:
+      blocks:
+      - type: paragraph
+        text: A Dockerfile is a list of instructions that build an image layer by layer. Testers write them to package an
+          app for testing, or to package the test suite itself so it runs identically everywhere.
+    why_exists:
+      blocks:
+      - type: paragraph
+        text: '"Works on my machine" disappears when the test runner, its interpreter and its tools are in an image.'
+      - type: callout
+        tone: tip
+        text: A test-runner image for CI, an image of a mock service, a debug variant of the test image with curl and psql.
+        title: When a tester uses this
+    analogy:
+      blocks:
+      - type: paragraph
+        text: 'A recipe: start from a base (FROM), add ingredients (COPY), cook (RUN), and write on the label how to serve
+          it (CMD).'
+    simple_explanation:
+      blocks:
+      - type: table
+        headers:
+        - Instruction
+        - Purpose
+        rows:
+        - - '`FROM image AS name`'
+          - Base image; names a stage
+        - - '`ARG NAME=default`'
+          - Build-time variable (`--build-arg`)
+        - - '`LABEL k=v`'
+          - Metadata
+        - - '`ENV K=v`'
+          - Environment for build and runtime
+        - - '`WORKDIR /app`'
+          - Working directory
+        - - '`COPY src dst`'
+          - Copy files from the build context
+        - - '`RUN cmd`'
+          - Run at build time, creates a layer
+        - - '`USER node`'
+          - Run as this user from here on
+        - - '`EXPOSE 3480`'
+          - Documents the port (does not publish)
+        - - '`HEALTHCHECK CMD …`'
+          - How Docker checks the service is healthy
+        - - '`ENTRYPOINT ["node"]`'
+          - The executable
+        - - '`CMD ["app.mjs"]`'
+          - Default arguments (replaced by `docker run image args`)
+    practical_implementation:
+      blocks:
+      - type: heading
+        text: Worked example 1 — service image
+      - type: code
+        language: dockerfile
+        caption: api/Dockerfile
+        code: |
+          # syntax=docker/dockerfile:1
+          ARG NODE_VERSION=24
+          FROM node:${NODE_VERSION}-alpine
+
+          LABEL org.opencontainers.image.title="practice-api"
+          ENV PORT=3480
+          WORKDIR /app
+          COPY practice-api.mjs .
+
+          # run as the unprivileged user that the node image already has
+          USER node
+          EXPOSE 3480
+          HEALTHCHECK --interval=3s --timeout=2s --retries=10 \
+            CMD wget -q -O /dev/null http://localhost:3480/health || exit 1
+
+          ENTRYPOINT ["node"]
+          CMD ["practice-api.mjs"]
+      - type: paragraph
+        text: ENTRYPOINT + CMD means `docker run practice-api:1.0` runs `node practice-api.mjs`, and `docker run practice-api:1.0
+          missing.mjs` runs `node missing.mjs` — only CMD is replaced.
+      - type: heading
+        text: Worked example 2 — test image with targets
+      - type: code
+        language: dockerfile
+        caption: tests/Dockerfile
+        code: |
+          # syntax=docker/dockerfile:1
+          FROM python:3.13-slim AS base
+          WORKDIR /suite
+          ENV PYTHONUNBUFFERED=1
+          COPY smoke.py .
+
+          # target "smoke": quick checks, used on every commit
+          FROM base AS smoke
+          CMD ["python", "smoke.py"]
+
+          # target "debug": same files plus curl for poking around
+          FROM base AS debug
+          RUN apt-get update && apt-get install -y --no-install-recommends curl \
+           && rm -rf /var/lib/apt/lists/*
+          CMD ["sleep", "infinity"]
+      - type: code
+        language: python
+        caption: tests/smoke.py
+        code: |
+          """Smoke checks against the practice API. Standard library only."""
+          import json
+          import os
+          import sys
+          import urllib.request
+
+          BASE = os.environ["API_BASE_URL"]
+          results = []
+
+
+          def check(name, condition):
+              results.append((name, condition))
+              print(("PASS " if condition else "FAIL ") + name)
+
+
+          with urllib.request.urlopen(f"{BASE}/health", timeout=5) as r:
+              check("health returns 200", r.status == 200)
+
+          with urllib.request.urlopen(f"{BASE}/books", timeout=5) as r:
+              books = json.load(r)["items"]
+              check("three seed books", len(books) == 3)
+
+          os.makedirs("/results", exist_ok=True)
+          with open("/results/smoke.txt", "w") as f:
+              f.writelines(f"{'PASS' if ok else 'FAIL'} {name}\n" for name, ok in results)
+
+          sys.exit(0 if all(ok for _, ok in results) else 1)
+      - type: code
+        language: bash
+        caption: Build a specific stage
+        code: |
+          docker build --target smoke -t dcref-tests:smoke ./tests
+          docker build --target debug -t dcref-tests:debug ./tests
+      - type: heading
+        text: Worked example 3 — .dockerignore
+      - type: code
+        language: text
+        caption: .dockerignore
+        code: |
+          .git
+          node_modules
+          .venv
+          __pycache__
+          reports/
+          results/
+          playwright-report/
+          test-results/
+          .env
+          *.log
+    common_mistakes:
+      blocks:
+      - type: list
+        items:
+        - '`COPY . .` before installing dependencies, so every code change reinstalls everything.'
+        - Shell form `CMD node app.mjs` — the app is not PID 1 and does not get SIGTERM; use the JSON (exec) form.
+        - Running as root by default.
+        - Secrets in `ARG`/`ENV` — they are visible in `docker history`; use build secrets (`RUN --mount=type=secret`).
+    exercises_beginner:
+      blocks:
+      - type: exercise
+        prompt: Make the tests image install dependencies only when requirements.txt changes.
+        solution: '`COPY requirements.txt .` then `RUN pip install -r requirements.txt`, and only then `COPY . .`.'
+      - type: exercise
+        prompt: Override the default command of the tests image to run one test file.
+        solution: '`docker run --rm dcref-tests:smoke python -c ...` or for pytest images `docker run --rm img pytest tests/test_x.py`.'
+    interview_questions:
+      blocks:
+      - type: qa
+        items:
+        - q: ENTRYPOINT vs CMD?
+          a: ENTRYPOINT is the fixed executable; CMD provides default arguments that `docker run` arguments replace.
+        - q: Why multi-stage builds?
+          a: Build tools stay in early stages; the final image is small and contains only what runs; targets give smoke/debug
+            variants from one file.
+    topic_assessment:
+      blocks:
+      - type: qa
+        items:
+        - q: Does EXPOSE publish a port?
+          a: No, it only documents it; `-p` publishes.
+        - q: What does `--target` select?
+          a: The named stage to build up to.
+  intermediate:
+    internals:
+      blocks:
+      - type: paragraph
+        text: Each `RUN`, `COPY` and `ADD` creates a layer; BuildKit caches a layer if the instruction and its inputs (files
+          for COPY) are unchanged, and everything after a changed layer is rebuilt — hence the dependency-first order. BuildKit
+          builds only the stages the target needs, in parallel where possible. The first line `# syntax=docker/dockerfile:1`
+          pins the Dockerfile frontend.
+    practical_implementation:
+      blocks:
+      - type: code
+        language: dockerfile
+        caption: Java test-runner image with Maven cache
+        code: |
+          # syntax=docker/dockerfile:1
+          FROM maven:3-eclipse-temurin-21 AS deps
+          WORKDIR /suite
+          COPY pom.xml .
+          RUN --mount=type=cache,target=/root/.m2 mvn -q -B dependency:go-offline
+
+          FROM deps AS tests
+          COPY src ./src
+          ENTRYPOINT ["mvn", "-B", "test"]
+          CMD ["-Dgroups=smoke"]
+    scenarios:
+      blocks:
+      - type: qa
+        items:
+        - q: The test image is 2.1 GB and CI pulls it every run.
+          a: Use a slim base, multi-stage builds, clean package caches in the same RUN, `.dockerignore` reports and `.git`,
+            and push to a registry close to CI.
+    common_mistakes:
+      blocks:
+      - type: list
+        items:
+        - '`apt-get update` and `install` in separate RUN lines — the cached update layer gets stale.'
+    exercises_intermediate:
+      blocks:
+      - type: exercise
+        prompt: Pass a private package-registry token at build time without leaving it in the image.
+        solution: '`RUN --mount=type=secret,id=npmrc,target=/root/.npmrc npm ci` and build with `--secret id=npmrc,src=$HOME/.npmrc`.'
+    interview_questions:
+      blocks:
+      - type: qa
+        items:
+        - q: How do you speed up Docker builds in CI?
+          a: Dependency-first layer order, `.dockerignore`, BuildKit cache mounts and registry/remote cache (`--cache-from`/`--cache-to`).

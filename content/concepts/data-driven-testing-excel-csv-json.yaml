@@ -1,0 +1,795 @@
+slug: data-driven-testing-excel-csv-json
+title: Data-Driven Testing in Java with Excel, CSV and JSON
+summary: Drive Java tests from external data files the way enterprise QA teams do — reading Excel workbooks with Apache POI (cell types, formulas, dates, header mapping), CSV files with OpenCSV (bean binding, quoting, validation) and JSON with Jackson, then feeding the rows into JUnit 6 @MethodSource and TestNG data providers with filtering, naming and good file design.
+baseDifficulty: intermediate
+estMinutes: 60
+technologies: [java, junit, testng]
+techVersionNote: Written for Apache POI 6.0.0, OpenCSV 5.12.0, Jackson 3.3.0 (tools.jackson), JUnit 6.1.3, TestNG 7.12.0, Surefire 3.6.1, JDK 21 compiling for Java 17. Examples not yet run.
+provenance:
+  authorKind: ai
+  model: claude-opus-5-5
+  promptVersion: deep-java-stack-1
+prerequisites:
+  - { slug: java-files-io-and-properties, strength: required }
+  - { slug: java-json-with-jackson, strength: recommended }
+  - { slug: junit-advanced, strength: recommended }
+  - { slug: testng-dataproviders-factories-and-listeners, strength: recommended }
+objectives:
+  beginner:
+    - Read an Excel sheet with Apache POI into header-keyed rows, getting every cell as the text the user sees.
+    - Read a CSV file into Java beans with OpenCSV and a JSON file into records with Jackson.
+    - Feed external rows into a JUnit parameterized test and a TestNG data provider.
+  intermediate:
+    - Handle numeric, date, boolean, formula and blank cells correctly and evaluate formulas.
+    - Validate data files, filter rows by a run flag or environment, and give every row a readable name.
+    - Decide between Excel, CSV and JSON for a team and design data files that stay maintainable.
+references:
+  - url: https://poi.apache.org/components/spreadsheet/quick-guide.html
+    title: Apache POI — Busy Developers' Guide to HSSF and XSSF Features
+    publisher: Apache POI
+    isOfficial: true
+  - url: https://opencsv.sourceforge.net/
+    title: OpenCSV documentation
+    publisher: OpenCSV
+    isOfficial: true
+  - url: https://github.com/FasterXML/jackson-databind
+    title: jackson-databind
+    publisher: FasterXML
+    isOfficial: true
+  - url: https://docs.junit.org/current/user-guide/#writing-tests-parameterized-tests-sources-MethodSource
+    title: JUnit User Guide — @MethodSource
+    publisher: JUnit team
+    isOfficial: true
+  - url: https://testng.org/parameters.html
+    title: TestNG — Data providers
+    publisher: TestNG
+    isOfficial: true
+
+levels:
+  beginner:
+    what_is:
+      blocks:
+        - type: paragraph
+          text: >-
+            **Data-driven testing** separates the test logic (log in, place an order, check the total) from the test
+            data (which user, which products, which expected total). The data lives in a file that testers and business
+            analysts can edit — most often **Excel** in enterprise teams, **CSV** for simple tables and **JSON** for nested
+            API payloads — and the framework reads it and runs the same test once per row.
+        - type: table
+          caption: Which format, when
+          headers: [Format, Library, Strengths, Weaknesses]
+          rows:
+            - ['Excel (.xlsx)', 'Apache POI', 'Business-friendly, several sheets, colours and comments, formulas', 'Binary — hard to review in pull requests; cell types surprise you']
+            - ['CSV', 'OpenCSV (or plain Java)', 'Plain text, diffable, tiny', 'Flat only; quoting and separators vary by locale']
+            - ['JSON', 'Jackson', 'Nested data, types (numbers, booleans, null), same shape as API payloads', 'Less friendly for non-developers']
+    why_exists:
+      blocks:
+        - type: paragraph
+          text: >-
+            A checkout rule may have 40 combinations of country, membership and basket value. Writing 40 test methods is
+            copying; hard-coding 40 rows in Java hides them from the people who own the rules. An external file lets a
+            business analyst add row 41 without touching code, and lets the same test run against different data sets
+            per environment.
+    analogy:
+      blocks:
+        - type: paragraph
+          text: >-
+            The test method is a **form letter** and the data file is the **mailing list**. Mail merge prints one
+            letter per address; a data-driven test runs one test per row. The readers in this lesson (POI, OpenCSV,
+            Jackson) are the importers that understand each address-book format.
+    simple_explanation:
+      blocks:
+        - type: heading
+          text: The pattern in four parts
+        - type: steps
+          items:
+            - title: Data file
+              text: Under `src/test/resources/testdata/`, with a header row (or JSON field names) that names every column.
+            - title: Reader
+              text: One small class per format that turns the file into `List<Map<String,String>>` or into typed objects.
+            - title: Source / provider
+              text: A JUnit `@MethodSource` or TestNG `@DataProvider` method that calls the reader, filters rows and returns them.
+            - title: Test
+              text: A parameterized test that receives one row and does not know where it came from.
+        - type: heading
+          text: Excel basics with POI
+        - type: list
+          items:
+            - '`WorkbookFactory.create(inputStream)` opens `.xlsx` (XSSF) and old `.xls` (HSSF) files alike.'
+            - 'A `Workbook` has `Sheet`s (by name: `getSheet("Logins")`), a sheet has `Row`s, a row has `Cell`s; indexes start at 0.'
+            - 'Cells have types: STRING, NUMERIC (also dates!), BOOLEAN, FORMULA, BLANK, ERROR. `cell.getStringCellValue()` on a numeric cell throws.'
+            - '**`DataFormatter.formatCellValue(cell, evaluator)`** returns the text exactly as Excel shows it ("00123", "12.50", "07/12/2026") — the safest way to read test data.'
+            - 'Always close the workbook (try-with-resources).'
+    practical_implementation:
+      blocks:
+        - type: paragraph
+          text: >-
+            The project tests a `LoginService` and a `PricingService` with data from three files. Because a real `.xlsx`
+            file cannot be shown as text, the project includes `SampleWorkbook`, which writes `logins.xlsx` the first
+            time the tests run — in a real project the business would maintain that file in Excel.
+        - type: code
+          language: xml
+          caption: pom.xml
+          code: |
+            <?xml version="1.0" encoding="UTF-8"?>
+            <project xmlns="http://maven.apache.org/POM/4.0.0"
+                     xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+                     xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
+              <modelVersion>4.0.0</modelVersion>
+              <groupId>com.example</groupId>
+              <artifactId>data-driven</artifactId>
+              <version>1.0-SNAPSHOT</version>
+
+              <properties>
+                <maven.compiler.release>17</maven.compiler.release>
+                <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
+              </properties>
+
+              <dependencyManagement>
+                <dependencies>
+                  <dependency>
+                    <groupId>org.junit</groupId>
+                    <artifactId>junit-bom</artifactId>
+                    <version>6.1.3</version>
+                    <type>pom</type>
+                    <scope>import</scope>
+                  </dependency>
+                </dependencies>
+              </dependencyManagement>
+
+              <dependencies>
+                <dependency>
+                  <groupId>org.apache.poi</groupId>
+                  <artifactId>poi-ooxml</artifactId>   <!-- .xlsx support; brings poi for .xls -->
+                  <version>6.0.0</version>
+                  <scope>test</scope>
+                </dependency>
+                <dependency>
+                  <groupId>com.opencsv</groupId>
+                  <artifactId>opencsv</artifactId>
+                  <version>5.12.0</version>
+                  <scope>test</scope>
+                </dependency>
+                <dependency>
+                  <groupId>tools.jackson.core</groupId>
+                  <artifactId>jackson-databind</artifactId>
+                  <version>3.3.0</version>
+                  <scope>test</scope>
+                </dependency>
+                <dependency>
+                  <groupId>org.junit.jupiter</groupId>
+                  <artifactId>junit-jupiter</artifactId>
+                  <scope>test</scope>
+                </dependency>
+                <!-- POI logs through Log4j 2 API; this sends it to the console quietly -->
+                <dependency>
+                  <groupId>org.apache.logging.log4j</groupId>
+                  <artifactId>log4j-core</artifactId>
+                  <version>2.26.1</version>
+                  <scope>test</scope>
+                </dependency>
+              </dependencies>
+
+              <build>
+                <plugins>
+                  <plugin>
+                    <groupId>org.apache.maven.plugins</groupId>
+                    <artifactId>maven-compiler-plugin</artifactId>
+                    <version>3.16.0</version>
+                  </plugin>
+                  <plugin>
+                    <groupId>org.apache.maven.plugins</groupId>
+                    <artifactId>maven-surefire-plugin</artifactId>
+                    <version>3.6.1</version>
+                  </plugin>
+                </plugins>
+              </build>
+            </project>
+        - type: heading
+          text: The system under test
+        - type: code
+          language: java
+          caption: src/main/java/com/example/data/LoginService.java
+          code: |
+            package com.example.data;
+
+            import java.util.Map;
+
+            public class LoginService {
+                public enum Result { OK, WRONG_PASSWORD, LOCKED, UNKNOWN_USER }
+
+                private static final Map<String, String> PASSWORDS = Map.of(
+                        "admin", "admin-pass", "ana", "Secret#1", "00123", "pin-4711");
+                private static final Map<String, Boolean> LOCKED = Map.of("lisa", true);
+
+                public Result login(String user, String password) {
+                    if (LOCKED.getOrDefault(user, false)) {
+                        return Result.LOCKED;
+                    }
+                    String expected = PASSWORDS.get(user);
+                    if (expected == null) {
+                        return Result.UNKNOWN_USER;
+                    }
+                    return expected.equals(password) ? Result.OK : Result.WRONG_PASSWORD;
+                }
+            }
+        - type: code
+          language: java
+          caption: src/main/java/com/example/data/PricingService.java
+          code: |
+            package com.example.data;
+
+            import java.math.BigDecimal;
+            import java.math.RoundingMode;
+            import java.util.List;
+
+            public class PricingService {
+
+                public record Line(String sku, int quantity, BigDecimal unitPrice) { }
+
+                public BigDecimal total(List<Line> lines, String country, String coupon) {
+                    BigDecimal net = lines.stream()
+                            .map(l -> l.unitPrice().multiply(BigDecimal.valueOf(l.quantity())))
+                            .reduce(BigDecimal.ZERO, BigDecimal::add);
+                    if ("SAVE10".equals(coupon)) {
+                        net = net.multiply(new BigDecimal("0.90"));
+                    }
+                    BigDecimal vat = switch (country) {
+                        case "DE" -> new BigDecimal("1.19");
+                        case "FR" -> new BigDecimal("1.20");
+                        default -> BigDecimal.ONE;
+                    };
+                    return net.multiply(vat).setScale(2, RoundingMode.HALF_UP);
+                }
+            }
+        - type: heading
+          text: Excel with Apache POI
+        - type: code
+          language: java
+          caption: src/test/java/com/example/data/readers/ExcelReader.java
+          code: |
+            package com.example.data.readers;
+
+            import org.apache.poi.ss.usermodel.Cell;
+            import org.apache.poi.ss.usermodel.DataFormatter;
+            import org.apache.poi.ss.usermodel.FormulaEvaluator;
+            import org.apache.poi.ss.usermodel.Row;
+            import org.apache.poi.ss.usermodel.Sheet;
+            import org.apache.poi.ss.usermodel.Workbook;
+            import org.apache.poi.ss.usermodel.WorkbookFactory;
+
+            import java.io.IOException;
+            import java.io.InputStream;
+            import java.io.UncheckedIOException;
+            import java.nio.file.Files;
+            import java.nio.file.Path;
+            import java.util.ArrayList;
+            import java.util.LinkedHashMap;
+            import java.util.List;
+            import java.util.Map;
+
+            /** Reads one sheet into rows keyed by the header row; every value is the text Excel displays. */
+            public final class ExcelReader {
+                private ExcelReader() { }
+
+                public static List<Map<String, String>> read(Path file, String sheetName) {
+                    try (InputStream in = Files.newInputStream(file);
+                         Workbook workbook = WorkbookFactory.create(in)) {
+                        Sheet sheet = workbook.getSheet(sheetName);
+                        if (sheet == null) {
+                            throw new IllegalArgumentException("No sheet '" + sheetName + "' in " + file);
+                        }
+                        DataFormatter formatter = new DataFormatter();
+                        FormulaEvaluator evaluator = workbook.getCreationHelper().createFormulaEvaluator();
+
+                        Row header = sheet.getRow(sheet.getFirstRowNum());
+                        List<String> columns = new ArrayList<>();
+                        for (Cell cell : header) {
+                            columns.add(formatter.formatCellValue(cell).trim());
+                        }
+
+                        List<Map<String, String>> rows = new ArrayList<>();
+                        for (int r = sheet.getFirstRowNum() + 1; r <= sheet.getLastRowNum(); r++) {
+                            Row row = sheet.getRow(r);
+                            if (row == null) {
+                                continue;                       // completely empty row
+                            }
+                            Map<String, String> values = new LinkedHashMap<>();
+                            for (int c = 0; c < columns.size(); c++) {
+                                Cell cell = row.getCell(c, Row.MissingCellPolicy.RETURN_BLANK_AS_NULL);
+                                values.put(columns.get(c), cell == null ? "" : formatter.formatCellValue(cell, evaluator).trim());
+                            }
+                            if (values.values().stream().allMatch(String::isEmpty)) {
+                                continue;                       // row with only blank cells
+                            }
+                            rows.add(values);
+                        }
+                        return rows;
+                    } catch (IOException e) {
+                        throw new UncheckedIOException("Cannot read " + file, e);
+                    }
+                }
+            }
+        - type: code
+          language: java
+          caption: src/test/java/com/example/data/readers/SampleWorkbook.java
+          code: |
+            package com.example.data.readers;
+
+            import org.apache.poi.ss.usermodel.Cell;
+            import org.apache.poi.ss.usermodel.CellStyle;
+            import org.apache.poi.ss.usermodel.Row;
+            import org.apache.poi.ss.usermodel.Sheet;
+            import org.apache.poi.ss.usermodel.Workbook;
+            import org.apache.poi.xssf.usermodel.XSSFWorkbook;
+
+            import java.io.IOException;
+            import java.io.OutputStream;
+            import java.io.UncheckedIOException;
+            import java.nio.file.Files;
+            import java.nio.file.Path;
+
+            /** Writes the sample workbook the business would normally maintain by hand. */
+            public final class SampleWorkbook {
+                private SampleWorkbook() { }
+
+                public static Path create(Path file) {
+                    try (Workbook wb = new XSSFWorkbook()) {
+                        Sheet sheet = wb.createSheet("Logins");
+                        String[][] data = {
+                                {"run", "case", "user", "password", "expected", "attempts"},
+                                {"Y", "valid admin", "admin", "admin-pass", "OK", null},
+                                {"Y", "wrong password", "ana", "secret#1", "WRONG_PASSWORD", null},
+                                {"Y", "locked account", "lisa", "whatever", "LOCKED", null},
+                                {"N", "not ready yet", "bob", "x", "OK", null},
+                                {"Y", "numeric user id", null, "pin-4711", "OK", null},
+                        };
+                        for (int r = 0; r < data.length; r++) {
+                            Row row = sheet.createRow(r);
+                            for (int c = 0; c < data[r].length; c++) {
+                                if (data[r][c] != null) {
+                                    row.createCell(c).setCellValue(data[r][c]);
+                                }
+                            }
+                        }
+                        // A number formatted with leading zeros - typed in Excel as 123 with format 00000
+                        CellStyle zeros = wb.createCellStyle();
+                        zeros.setDataFormat(wb.createDataFormat().getFormat("00000"));
+                        Cell id = sheet.getRow(5).createCell(2);
+                        id.setCellValue(123);
+                        id.setCellStyle(zeros);
+                        // A formula: attempts = length of the password
+                        for (int r = 1; r < data.length; r++) {
+                            sheet.getRow(r).createCell(5).setCellFormula("LEN(D" + (r + 1) + ")");
+                        }
+                        Files.createDirectories(file.getParent());
+                        try (OutputStream out = Files.newOutputStream(file)) {
+                            wb.write(out);
+                        }
+                        return file;
+                    } catch (IOException e) {
+                        throw new UncheckedIOException(e);
+                    }
+                }
+            }
+        - type: code
+          language: java
+          caption: src/test/java/com/example/data/ExcelLoginTest.java
+          code: |
+            package com.example.data;
+
+            import com.example.data.readers.ExcelReader;
+            import com.example.data.readers.SampleWorkbook;
+            import org.junit.jupiter.params.ParameterizedTest;
+            import org.junit.jupiter.params.provider.Arguments;
+            import org.junit.jupiter.params.provider.MethodSource;
+
+            import java.nio.file.Files;
+            import java.nio.file.Path;
+            import java.util.Map;
+            import java.util.stream.Stream;
+
+            import static org.junit.jupiter.api.Assertions.assertEquals;
+            import static org.junit.jupiter.params.provider.Arguments.argumentSet;
+
+            class ExcelLoginTest {
+                private static final Path WORKBOOK = Path.of("target", "testdata", "logins.xlsx");
+
+                static Stream<Arguments> logins() {
+                    if (!Files.exists(WORKBOOK)) {
+                        SampleWorkbook.create(WORKBOOK);
+                    }
+                    return ExcelReader.read(WORKBOOK, "Logins").stream()
+                            .filter(row -> "Y".equalsIgnoreCase(row.get("run")))   // the run flag column
+                            .map(row -> argumentSet(row.get("case"), row));        // the row's name in reports
+                }
+
+                @ParameterizedTest
+                @MethodSource("logins")
+                void loginBehavesAsSpecified(Map<String, String> row) {
+                    LoginService.Result actual = new LoginService().login(row.get("user"), row.get("password"));
+                    assertEquals(LoginService.Result.valueOf(row.get("expected")), actual,
+                            () -> "row " + row);
+                    // the formula column arrives evaluated, as Excel shows it
+                    assertEquals(String.valueOf(row.get("password").length()), row.get("attempts"));
+                }
+            }
+        - type: paragraph
+          text: >-
+            Four rows run (the "N" row is filtered out), each named after its `case` column. The user id `00123` is
+            stored as the number 123 with a display format — `DataFormatter` returns "00123", whereas
+            `getNumericCellValue()` would return `123.0`. The formula column is evaluated by the `FormulaEvaluator`.
+        - type: heading
+          text: CSV with OpenCSV
+        - type: code
+          language: text
+          caption: src/test/resources/testdata/prices.csv
+          code: |
+            case,country,sku,quantity,unitPrice,coupon,expectedTotal
+            one book in Germany,DE,BOOK-1,1,10.00,,11.90
+            two books with coupon,DE,BOOK-1,2,10.00,SAVE10,21.42
+            "France, three pens",FR,PEN-7,3,1.50,,5.40
+            export outside the EU,US,BOOK-1,1,10.00,,10.00
+        - type: code
+          language: java
+          caption: src/test/java/com/example/data/readers/PriceCase.java
+          code: |
+            package com.example.data.readers;
+
+            import com.opencsv.bean.CsvBindByName;
+
+            import java.math.BigDecimal;
+
+            /** One CSV row; OpenCSV fills the fields by header name and converts the types. */
+            public class PriceCase {
+                @CsvBindByName(column = "case", required = true)
+                public String name;
+                @CsvBindByName(required = true)
+                public String country;
+                @CsvBindByName(required = true)
+                public String sku;
+                @CsvBindByName(required = true)
+                public int quantity;
+                @CsvBindByName(required = true)
+                public BigDecimal unitPrice;
+                @CsvBindByName
+                public String coupon;
+                @CsvBindByName(required = true)
+                public BigDecimal expectedTotal;
+
+                @Override
+                public String toString() {
+                    return name;
+                }
+            }
+        - type: code
+          language: java
+          caption: src/test/java/com/example/data/readers/CsvReader.java
+          code: |
+            package com.example.data.readers;
+
+            import com.opencsv.bean.CsvToBeanBuilder;
+
+            import java.io.IOException;
+            import java.io.InputStream;
+            import java.io.InputStreamReader;
+            import java.io.Reader;
+            import java.io.UncheckedIOException;
+            import java.nio.charset.StandardCharsets;
+            import java.util.List;
+
+            public final class CsvReader {
+                private CsvReader() { }
+
+                public static <T> List<T> read(String classpathResource, Class<T> type) {
+                    InputStream in = CsvReader.class.getResourceAsStream(classpathResource);
+                    if (in == null) {
+                        throw new IllegalArgumentException("Not on the class path: " + classpathResource);
+                    }
+                    try (Reader reader = new InputStreamReader(in, StandardCharsets.UTF_8)) {
+                        return new CsvToBeanBuilder<T>(reader)
+                                .withType(type)
+                                .withIgnoreEmptyLine(true)
+                                .withIgnoreLeadingWhiteSpace(true)
+                                .build()
+                                .parse();      // throws when a required column is empty or a number is invalid
+                    } catch (IOException e) {
+                        throw new UncheckedIOException(e);
+                    }
+                }
+            }
+        - type: code
+          language: java
+          caption: src/test/java/com/example/data/CsvPricingTest.java
+          code: |
+            package com.example.data;
+
+            import com.example.data.readers.CsvReader;
+            import com.example.data.readers.PriceCase;
+            import org.junit.jupiter.params.ParameterizedTest;
+            import org.junit.jupiter.params.provider.MethodSource;
+
+            import java.util.List;
+
+            import static org.junit.jupiter.api.Assertions.assertEquals;
+
+            class CsvPricingTest {
+
+                static List<PriceCase> prices() {
+                    return CsvReader.read("/testdata/prices.csv", PriceCase.class);
+                }
+
+                @ParameterizedTest(name = "{0}")
+                @MethodSource("prices")
+                void totalMatchesPriceList(PriceCase c) {
+                    var line = new PricingService.Line(c.sku, c.quantity, c.unitPrice);
+                    String coupon = c.coupon == null || c.coupon.isBlank() ? null : c.coupon;
+                    assertEquals(c.expectedTotal, new PricingService().total(List.of(line), c.country, coupon));
+                }
+            }
+        - type: paragraph
+          text: >-
+            The quoted `"France, three pens"` keeps its comma, the empty `coupon` arrives as an empty string or `null`,
+            and `quantity` and the prices are converted to `int` and `BigDecimal`. The test name is the `case` column
+            thanks to `toString()` and `name = "{0}"`.
+    common_mistakes:
+      blocks:
+        - type: list
+          items:
+            - '**`getStringCellValue()` on whatever is in the cell.** Numeric cells throw `IllegalStateException`, and a user id typed as 00123 becomes `123.0`. Use `DataFormatter`.'
+            - '**Reading formula cells without an evaluator.** `formatCellValue(cell)` returns the formula text ("LEN(D2)"); pass a `FormulaEvaluator` to get the result.'
+            - '**Data files outside the class path** (`C:\data\logins.xlsx`). The tests then fail on every other machine. Keep files in `src/test/resources` or resolve them from a configured folder.'
+            - '**One giant sheet for everything.** Split by feature (one sheet or file per test class) and keep columns that the test actually uses.'
+            - '**Expected values computed by Excel formulas.** Then the test checks the formula against the code — two implementations of the same rule. Expected results should be typed in by someone who knows the rule.'
+            - '**Saving the CSV from Excel in a German locale.** It uses `;` as separator and may change the encoding. Agree on UTF-8 and `,` (or configure the separator explicitly).'
+    exercises_beginner:
+      blocks:
+        - type: exercise
+          prompt: Add a row "unknown user" to the Logins sheet (user ghost, any password, expected UNKNOWN_USER). Which code changes?
+          solution: None. Add the row with run = Y in the workbook (here in `SampleWorkbook`) — the reader, the source and the test stay the same, and a fifth test appears named "unknown user".
+        - type: exercise
+          prompt: Read only the rows whose `expected` column is OK from the Logins sheet.
+          solution: |
+            ```java
+            ExcelReader.read(WORKBOOK, "Logins").stream()
+                    .filter(row -> "Y".equalsIgnoreCase(row.get("run")))
+                    .filter(row -> "OK".equals(row.get("expected")))
+            ```
+        - type: exercise
+          prompt: Your CSV file uses semicolons. Change CsvReader to accept a separator.
+          solution: |
+            ```java
+            new CsvToBeanBuilder<T>(reader)
+                    .withType(type)
+                    .withSeparator(';')
+                    .build()
+                    .parse();
+            ```
+    topic_assessment:
+      blocks:
+        - type: qa
+          items:
+            - q: Which POI class turns any cell into the text Excel displays?
+              a: '`DataFormatter` — with a `FormulaEvaluator` for formula cells.'
+            - q: Why does every test row get a name from a "case" column?
+              a: So a failure in the report says which business case broke ("locked account") instead of "[3]".
+            - q: Why is a run flag column useful, and what is its risk?
+              a: It lets the business switch rows on and off without deleting them. The risk is rows staying "N" forever — report how many rows were skipped.
+  intermediate:
+    internals:
+      blocks:
+        - type: heading
+          text: Cell types in POI
+        - type: table
+          caption: How to read each CellType
+          headers: [Type, Raw getter, Notes]
+          rows:
+            - ['STRING', '`getStringCellValue()`', 'Rich text via `getRichStringCellValue()`.']
+            - ['NUMERIC', '`getNumericCellValue()` (double)', 'Dates are numbers too: check `DateUtil.isCellDateFormatted(cell)`, then `getLocalDateTimeCellValue()`.']
+            - ['BOOLEAN', '`getBooleanCellValue()`', '']
+            - ['FORMULA', '`getCellFormula()`; cached result via `getCachedFormulaResultType()`', 'Use a `FormulaEvaluator` for the current result.']
+            - ['BLANK', '—', '`row.getCell(i)` may also return `null` for cells never created — use a `MissingCellPolicy`.']
+            - ['ERROR', '`getErrorCellValue()`', '`#DIV/0!` etc. — fail the data validation.']
+        - type: paragraph
+          text: >-
+            `XSSFWorkbook` loads the whole file into memory, which is fine for test data (hundreds or thousands of
+            rows). For very large sheets POI offers streaming (`SXSSFWorkbook` for writing, the event API for
+            reading) — if test data needs that, question whether it is really test data.
+        - type: heading
+          text: JSON with Jackson
+        - type: paragraph
+          text: >-
+            JSON fits API tests: a row can contain a nested request body and the expected response fields. Jackson 3
+            (`tools.jackson`) reads it straight into records; `JsonMapper` is immutable and its exceptions are
+            unchecked (`JacksonException`).
+    practical_implementation:
+      blocks:
+        - type: code
+          language: json
+          caption: src/test/resources/testdata/orders.json
+          code: |
+            [
+              {
+                "name": "two lines in Germany",
+                "country": "DE",
+                "coupon": null,
+                "lines": [
+                  { "sku": "BOOK-1", "quantity": 1, "unitPrice": 10.00 },
+                  { "sku": "PEN-7", "quantity": 2, "unitPrice": 1.50 }
+                ],
+                "expectedTotal": 15.47,
+                "tags": ["smoke"]
+              },
+              {
+                "name": "coupon on a French order",
+                "country": "FR",
+                "coupon": "SAVE10",
+                "lines": [
+                  { "sku": "BOOK-1", "quantity": 3, "unitPrice": 10.00 }
+                ],
+                "expectedTotal": 32.40,
+                "tags": []
+              }
+            ]
+        - type: code
+          language: java
+          caption: src/test/java/com/example/data/readers/OrderCase.java
+          code: |
+            package com.example.data.readers;
+
+            import com.example.data.PricingService;
+
+            import java.math.BigDecimal;
+            import java.util.List;
+
+            /** One JSON test case. Jackson maps fields by name, including the nested list of lines. */
+            public record OrderCase(String name, String country, String coupon,
+                                    List<PricingService.Line> lines, BigDecimal expectedTotal, List<String> tags) {
+                @Override
+                public String toString() {
+                    return name;
+                }
+            }
+        - type: code
+          language: java
+          caption: src/test/java/com/example/data/readers/JsonReader.java
+          code: |
+            package com.example.data.readers;
+
+            import tools.jackson.databind.DeserializationFeature;
+            import tools.jackson.databind.json.JsonMapper;
+
+            import java.io.InputStream;
+            import java.util.List;
+
+            public final class JsonReader {
+                private static final JsonMapper JSON = JsonMapper.builder()
+                        .enable(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES)   // a typo in the file fails loudly
+                        .enable(DeserializationFeature.USE_BIG_DECIMAL_FOR_FLOATS)
+                        .build();
+
+                private JsonReader() { }
+
+                public static <T> List<T> readList(String classpathResource, Class<T> elementType) {
+                    InputStream in = JsonReader.class.getResourceAsStream(classpathResource);
+                    if (in == null) {
+                        throw new IllegalArgumentException("Not on the class path: " + classpathResource);
+                    }
+                    return JSON.readValue(in, JSON.getTypeFactory().constructCollectionType(List.class, elementType));
+                }
+            }
+        - type: code
+          language: java
+          caption: src/test/java/com/example/data/JsonOrderTest.java
+          code: |
+            package com.example.data;
+
+            import com.example.data.readers.JsonReader;
+            import com.example.data.readers.OrderCase;
+            import org.junit.jupiter.params.ParameterizedTest;
+            import org.junit.jupiter.params.provider.MethodSource;
+
+            import java.util.stream.Stream;
+
+            import static org.junit.jupiter.api.Assertions.assertEquals;
+
+            class JsonOrderTest {
+
+                static Stream<OrderCase> orders() {
+                    String onlyTag = System.getProperty("data.tag");     // -Ddata.tag=smoke runs a subset
+                    return JsonReader.readList("/testdata/orders.json", OrderCase.class).stream()
+                            .filter(c -> onlyTag == null || c.tags().contains(onlyTag));
+                }
+
+                @ParameterizedTest(name = "{0}")
+                @MethodSource("orders")
+                void orderTotal(OrderCase c) {
+                    assertEquals(0, c.expectedTotal().compareTo(
+                            new PricingService().total(c.lines(), c.country(), c.coupon())));
+                }
+            }
+        - type: heading
+          text: The same data in TestNG
+        - type: code
+          language: java
+          caption: A TestNG data provider over the same readers (snippet)
+          code: |
+            public class TestNgPricingTest {
+
+                @DataProvider(name = "prices")
+                public static Iterator<Object[]> prices() {
+                    return CsvReader.read("/testdata/prices.csv", PriceCase.class).stream()
+                            .map(c -> new Object[] {c})
+                            .iterator();
+                }
+
+                @DataProvider(name = "logins")
+                public static Object[][] logins() {
+                    return ExcelReader.read(Path.of("src/test/resources/testdata/logins.xlsx"), "Logins").stream()
+                            .filter(r -> "Y".equalsIgnoreCase(r.get("run")))
+                            .map(r -> new Object[] {r.get("user"), r.get("password"), r.get("expected")})
+                            .toArray(Object[][]::new);
+                }
+
+                @Test(dataProvider = "prices")
+                public void totalMatchesPriceList(PriceCase c) { ... }
+            }
+        - type: heading
+          text: Validating data files
+        - type: paragraph
+          text: >-
+            A broken data file should fail fast with a clear message, not produce 40 confusing test failures. Add one
+            test (or a check in the reader) that loads every data file and verifies the header, required columns,
+            allowed values (expected must be a valid enum name) and unique case names. OpenCSV's `required = true` and
+            Jackson's `FAIL_ON_UNKNOWN_PROPERTIES` already catch many mistakes.
+    scenarios:
+      blocks:
+        - type: qa
+          items:
+            - q: The business keeps test data in a shared Excel file on a network drive and edits it during test runs.
+              a: Move a copy into the repository (or an artifact store) so every run is reproducible and reviewed; give the business a simple process to propose changes (pull request, or an export step that commits the file). Never read a file that can change mid-run.
+            - q: An API suite needs 30 variations of a large JSON request that differ in one or two fields.
+              a: Keep one base payload file and a data table of differences (field path → value) per case, or JSON cases with only the overriding fields merged onto the base with Jackson's `readerForUpdating`. Duplicating 30 full payloads makes every schema change a 30-file edit.
+            - q: Data-driven tests became slow because each row opens the workbook again.
+              a: Read the file once in the source method (it runs once per test method) and return all rows; or cache the parsed rows in a static field keyed by file name.
+    common_mistakes:
+      blocks:
+        - type: list
+          items:
+            - '**Writing results back into the Excel file.** It mixes input with output, makes runs non-repeatable and conflicts in parallel runs. Write results to reports.'
+            - '**Floating point in JSON test data.** `15.47` as a `double` may not compare equal to a `BigDecimal`. Enable `USE_BIG_DECIMAL_FOR_FLOATS` and compare with `compareTo`.'
+            - '**Silent empty data sets.** A filter typo returns zero rows and the parameterized test fails with "no arguments" (good) — or, with `allowZeroInvocations`, passes silently (bad). Keep the default.'
+            - '**Personal data in test files.** Real customer names and e-mails do not belong in a repository. Use generated or masked data.'
+    exercises_intermediate:
+      blocks:
+        - type: exercise
+          prompt: Extend ExcelReader so that date cells are returned in ISO format (2026-12-07) instead of the locale format Excel shows.
+          solution: |
+            ```java
+            String text;
+            if (cell.getCellType() == CellType.NUMERIC && DateUtil.isCellDateFormatted(cell)) {
+                text = cell.getLocalDateTimeCellValue().toLocalDate().toString();
+            } else {
+                text = formatter.formatCellValue(cell, evaluator);
+            }
+            ```
+        - type: exercise
+          prompt: Write a validation test that fails when two rows in prices.csv have the same case name.
+          solution: |
+            ```java
+            @Test
+            void caseNamesAreUnique() {
+                List<String> names = CsvReader.read("/testdata/prices.csv", PriceCase.class)
+                        .stream().map(c -> c.name).toList();
+                assertEquals(names.size(), new HashSet<>(names).size(), "duplicate case names: " + names);
+            }
+            ```
+        - type: exercise
+          prompt: Make the Excel source choose the sheet by environment (sheet "Logins-qa" when -Dtest.env=qa, otherwise "Logins").
+          solution: |
+            ```java
+            String env = System.getProperty("test.env", "local");
+            String sheet = env.equals("local") ? "Logins" : "Logins-" + env;
+            return ExcelReader.read(WORKBOOK, sheet).stream()...
+            ```
+            The reader already fails with a clear message when the sheet does not exist.

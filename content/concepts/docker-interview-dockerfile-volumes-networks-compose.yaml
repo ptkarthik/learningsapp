@@ -1,0 +1,232 @@
+slug: docker-interview-dockerfile-volumes-networks-compose
+title: 'Docker Interview Questions: Dockerfile, Volumes, Networks and Docker Compose'
+summary: Building and composing with Docker — Dockerfile instructions (FROM, RUN, COPY vs ADD, CMD vs ENTRYPOINT, ARG vs ENV, USER, HEALTHCHECK), layer caching, multi-stage builds, .dockerignore, image size optimisation, volumes vs bind mounts vs tmpfs, network drivers and DNS, and Docker Compose services, depends_on, healthchecks, profiles and overrides.
+baseDifficulty: intermediate
+estMinutes: 33
+technologies:
+- docker
+techVersionNote: Docker Engine 27+, Compose v2 (Compose Specification). Written content-first; answers not yet audited.
+provenance:
+  authorKind: ai
+  model: claude-opus-5-5
+  promptVersion: iq-1
+prerequisites:
+- slug: docker-dockerfile
+  strength: recommended
+objectives:
+  beginner:
+  - Answer the fresher-level questions on this topic clearly, with a small example.
+  intermediate:
+  - Answer 2–5-year-experience questions, including output and coding questions.
+  advanced:
+  - 'Handle senior and scenario questions: trade-offs, internals and design.'
+references:
+- url: https://docs.docker.com/reference/dockerfile/
+  title: Dockerfile reference
+  publisher: Docker
+  isOfficial: true
+- url: https://docs.docker.com/reference/compose-file/
+  title: Compose file reference
+  publisher: Docker
+  isOfficial: true
+- url: https://docs.docker.com/
+  title: Docker documentation
+  publisher: Docker
+  isOfficial: true
+levels:
+  beginner:
+    simple_explanation:
+      blocks:
+      - type: heading
+        text: How to use this bank
+      - type: list
+        items:
+        - ★ marks the most-asked questions.
+        - CMD vs ENTRYPOINT, COPY vs ADD, ARG vs ENV and multi-stage builds are classics.
+        - Expect to write a Dockerfile and a docker-compose.yml from scratch.
+        - Volumes vs bind mounts and how containers talk to each other (service names as DNS) are very common.
+    interview_questions:
+      blocks:
+      - type: heading
+        text: Dockerfile
+      - type: qa
+        items:
+        - q: ★ What is a Dockerfile? Write a simple one.
+          a: |
+            A text file of instructions to build an image.
+            ```dockerfile
+            FROM eclipse-temurin:21-jre
+            WORKDIR /app
+            COPY target/app.jar app.jar
+            EXPOSE 8080
+            USER 10001
+            ENTRYPOINT ["java", "-jar", "app.jar"]
+            ```
+            Build with `docker build -t myapp:1.0 .` and run with `docker run -p 8080:8080 myapp:1.0`.
+        - q: ★ What are the most common Dockerfile instructions?
+          a: |
+            `FROM` (base image), `WORKDIR`, `COPY`, `ADD`, `RUN` (execute at build time), `ENV`, `ARG`, `EXPOSE`, `USER`, `VOLUME`, `CMD`, `ENTRYPOINT`, `HEALTHCHECK`, `LABEL`, `SHELL`, `ONBUILD`, `STOPSIGNAL`.
+        - q: ★ What is the difference between CMD and ENTRYPOINT?
+          a: |
+            ENTRYPOINT defines the executable that always runs; CMD supplies default arguments (or a default command if there is no ENTRYPOINT). Arguments to `docker run image args` replace CMD; ENTRYPOINT is replaced only with `--entrypoint`.
+            ```dockerfile
+            ENTRYPOINT ["mvn"]
+            CMD ["test"]
+            # docker run img            -> mvn test
+            # docker run img -Dgroups=smoke test  -> mvn -Dgroups=smoke test
+            ```
+        - q: ★ What is the difference between exec form and shell form?
+          a: |
+            Exec form `["java", "-jar", "app.jar"]` runs the binary directly as PID 1, receiving signals. Shell form `java -jar app.jar` runs through `/bin/sh -c`, enabling variable expansion but making the shell PID 1 (signals may not reach the app). Prefer exec form for CMD and ENTRYPOINT.
+        - q: ★ What is the difference between COPY and ADD?
+          a: |
+            COPY copies local files and directories into the image. ADD also extracts local tar archives and can download URLs. Prefer COPY for clarity; use ADD only for automatic tar extraction.
+        - q: ★ What is the difference between RUN, CMD and ENTRYPOINT?
+          a: |
+            RUN executes during the build and commits the result as a layer (installing packages). CMD and ENTRYPOINT define what runs when a container starts.
+        - q: ★ What is the difference between ARG and ENV?
+          a: |
+            ARG is a build-time variable (`docker build --build-arg VERSION=1.2`), not available in the running container (and visible in image history — not for secrets). ENV sets environment variables in the image, available at build time after declaration and at runtime, overridable with `-e`.
+        - q: What is `.dockerignore`?
+          a: |
+            A file listing paths to exclude from the build context (like `.gitignore`): `.git`, `node_modules`, `target`, logs, `.env`. It speeds builds, keeps images small and avoids leaking secrets.
+        - q: What does WORKDIR do?
+          a: |
+            Sets the working directory for following instructions and for the container; it creates the directory if missing. Prefer it over `RUN cd ...`.
+        - q: Why should containers not run as root, and how do you change the user?
+          a: |
+            A root process in a container is root on the host kernel (with fewer capabilities), so a breakout or misconfigured mount is more dangerous. Create and switch to a user: `RUN useradd -r -u 10001 app` then `USER app`.
+      - type: heading
+        text: Volumes and networks
+      - type: qa
+        items:
+        - q: ★ What are volumes? Why use them?
+          a: |
+            Docker-managed storage outside the container's writable layer that persists after the container is removed and can be shared between containers: `docker volume create pgdata` and `docker run -v pgdata:/var/lib/postgresql/data postgres:16`. Used for databases, caches and test artifacts.
+        - q: ★ What is the difference between volumes, bind mounts and tmpfs mounts?
+          a: |
+            Volumes: managed by Docker in its storage area, portable, best for persistent data. Bind mounts: map a specific host path (`-v $(pwd)/reports:/app/reports`) — great for source code or extracting test reports, but depend on host paths and permissions. tmpfs: in-memory only, never written to disk, removed with the container.
+        - q: ★ What network drivers does Docker have?
+          a: |
+            `bridge` (default; private network on one host), `host` (container shares the host network stack, no port mapping; Linux), `none` (no networking), `overlay` (multi-host networks for Swarm), `macvlan`/`ipvlan` (containers get addresses on the physical network).
+        - q: ★ How do containers communicate with each other?
+          a: |
+            Put them on the same user-defined network; Docker's embedded DNS resolves container (or Compose service) names: the app connects to `postgres:5432`, tests connect to `http://selenium-hub:4444`. The default bridge network does not provide name resolution — use user-defined networks.
+            ```bash
+            docker network create qa
+            docker run -d --network qa --name api myapi:1.0
+            docker run --rm --network qa curlimages/curl http://api:8080/health
+            ```
+        - q: How does a container reach a service on the host machine?
+          a: |
+            On Docker Desktop, use `host.docker.internal`. On Linux, add `--add-host=host.docker.internal:host-gateway`, or use `--network host`.
+  intermediate:
+    interview_questions:
+      blocks:
+      - type: heading
+        text: Build optimisation and Compose
+      - type: qa
+        items:
+        - q: ★ How does the build cache work? How do you order instructions to use it well?
+          a: |
+            Each instruction's layer is reused if the instruction and its inputs (files copied) are unchanged; once one step changes, all later steps rebuild. Put rarely changing steps first: copy dependency manifests and install dependencies before copying source code.
+            ```dockerfile
+            COPY pom.xml .
+            RUN mvn -q dependency:go-offline
+            COPY src ./src
+            RUN mvn -q package -DskipTests
+            ```
+        - q: ★ What is a multi-stage build?
+          a: |
+            Several `FROM` stages in one Dockerfile; later stages copy only the needed artifacts from earlier ones, so build tools stay out of the final image.
+            ```dockerfile
+            FROM maven:3.9-eclipse-temurin-21 AS build
+            WORKDIR /src
+            COPY . .
+            RUN mvn -q package -DskipTests
+            FROM eclipse-temurin:21-jre
+            COPY --from=build /src/target/app.jar /app/app.jar
+            ENTRYPOINT ["java", "-jar", "/app/app.jar"]
+            ```
+        - q: ★ How do you reduce image size?
+          a: |
+            Use small base images (slim, alpine, distroless), multi-stage builds, combine related RUN commands and clean package caches in the same layer (`apt-get install -y --no-install-recommends ... && rm -rf /var/lib/apt/lists/*`), use `.dockerignore`, and avoid copying unnecessary files. Inspect with `docker history` or tools like dive.
+        - q: What is HEALTHCHECK?
+          a: |
+            An instruction (or Compose option) that runs a command periodically to report whether the container is healthy:
+            ```dockerfile
+            HEALTHCHECK --interval=10s --timeout=3s --retries=5 CMD curl -f http://localhost:8080/health || exit 1
+            ```
+            Status appears in `docker ps` (healthy/unhealthy) and Compose can wait for it.
+        - q: ★ What is Docker Compose? Write a compose file for an app with a database.
+          a: |
+            A tool to define and run multi-container applications in YAML with one command.
+            ```yaml
+            services:
+              db:
+                image: postgres:16
+                environment:
+                  POSTGRES_PASSWORD: test
+                volumes: [pgdata:/var/lib/postgresql/data]
+                healthcheck:
+                  test: ["CMD-SHELL", "pg_isready -U postgres"]
+                  interval: 5s
+                  retries: 10
+              api:
+                build: .
+                ports: ["8080:8080"]
+                environment:
+                  DB_URL: jdbc:postgresql://db:5432/postgres
+                depends_on:
+                  db:
+                    condition: service_healthy
+            volumes:
+              pgdata:
+            ```
+            `docker compose up -d`, `docker compose logs -f api`, `docker compose down -v`.
+        - q: ★ Does `depends_on` wait for a service to be ready?
+          a: |
+            Plain `depends_on` only controls start order — it does not wait for the dependency to be ready. Use the long form with `condition: service_healthy` and a healthcheck, or retry logic in the application/tests.
+        - q: What is the difference between `docker compose down` and `docker compose stop`?
+          a: |
+            `stop` stops containers but keeps them; `down` stops and removes containers and the default network; `down -v` also removes named volumes (data loss); `--rmi` removes images.
+        - q: How do you scale a service with Compose?
+          a: |
+            `docker compose up -d --scale chrome=4` starts four replicas of the `chrome` service (do not set a fixed `container_name` or a fixed host port for scaled services).
+        - q: What are Compose profiles and override files?
+          a: |
+            Profiles mark optional services (`profiles: ["debug"]`) started only with `--profile debug`. Override files (`docker-compose.override.yml` loaded automatically, or `-f base.yml -f ci.yml`) adjust configuration per environment.
+        - q: How do you use environment variables in a Compose file?
+          a: |
+            Variable substitution `${TAG:-latest}` from the shell or a `.env` file next to the compose file; `env_file:` passes a file of variables into a container.
+        - q: What is the difference between `docker compose run` and `docker compose exec`?
+          a: |
+            `run` starts a new one-off container for a service (e.g. running the test suite: `docker compose run --rm tests mvn test`); `exec` runs a command in an already running service container.
+        - q: What is the difference between `image` and `build` in Compose?
+          a: |
+            `image:` uses an existing image from a registry; `build:` builds from a Dockerfile (context, dockerfile, args); with both, the built image is tagged with the `image` name.
+  advanced:
+    interview_questions:
+      blocks:
+      - type: heading
+        text: Senior questions
+      - type: qa
+        items:
+        - q: How do you pass secrets securely at build time?
+          a: |
+            Use BuildKit secret mounts so the secret is never stored in a layer: `RUN --mount=type=secret,id=npmrc,target=/root/.npmrc npm ci` with `docker build --secret id=npmrc,src=$HOME/.npmrc .`. Never use ARG/ENV or COPY for secrets — they remain in the image history.
+        - q: What is BuildKit and buildx?
+          a: |
+            BuildKit is the modern build engine (default in current Docker): parallel stages, better caching, cache mounts (`RUN --mount=type=cache,target=/root/.m2`), secrets and SSH mounts. `docker buildx` extends builds to multiple platforms (`--platform linux/amd64,linux/arm64`) and remote cache backends for CI.
+        - q: Why might the build cache not work in CI, and how do you fix it?
+          a: |
+            CI runners are often fresh machines with no local cache. Use `--cache-from`/`--cache-to` with a registry or the CI cache (e.g. GitHub Actions cache backend for buildx), keep dependency layers early, and avoid busting the cache with changing build arguments or timestamps in early layers.
+        - q: What is a distroless or scratch image?
+          a: |
+            `scratch` is an empty base for static binaries. Distroless images contain only the application runtime and its libraries — no shell or package manager — reducing size and attack surface; debugging needs ephemeral debug containers or a debug variant.
+        - q: What happens to data written inside a container without a volume?
+          a: |
+            It lives in the container's writable layer: it survives restarts of that container but is lost when the container is removed, cannot easily be shared, and writing to it is slower due to copy-on-write. Use volumes for anything that must persist, and bind mounts for test reports you need on the host.
+        - q: How do you debug a build failure in the middle of a Dockerfile?
+          a: |
+            Read the failing step's output (`--progress=plain`), build up to an earlier stage with `--target`, run a shell in the last successful image layer or an intermediate stage, add temporary `RUN ls -la` steps, and check the build context and `.dockerignore` (a file not found in COPY is usually excluded or outside the context).

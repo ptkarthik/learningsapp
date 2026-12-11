@@ -1,0 +1,208 @@
+slug: java-interview-multithreading-and-concurrency
+title: 'Java Interview Questions: Multithreading and Concurrency'
+summary: Threads, synchronisation and java.util.concurrent from basic to senior — creating threads, life cycle, synchronized, volatile, wait/notify, deadlock, ExecutorService, Callable and Future, CompletableFuture, locks, atomics, ThreadLocal (and its role in parallel Selenium tests), virtual threads, and concurrency design questions.
+baseDifficulty: intermediate
+estMinutes: 35
+technologies:
+- java
+techVersionNote: Java 17/21 LTS. Written content-first; answers not yet audited.
+provenance:
+  authorKind: ai
+  model: claude-opus-5-5
+  promptVersion: iq-1
+prerequisites:
+- slug: java-concurrency-for-testers
+  strength: recommended
+objectives:
+  beginner:
+  - Answer the fresher-level questions on this topic clearly, with a small example.
+  intermediate:
+  - Answer 2–5-year-experience questions, including output and coding questions.
+  advanced:
+  - 'Handle senior and scenario questions: trade-offs, internals and design.'
+references:
+- url: https://docs.oracle.com/en/java/javase/21/core/concurrency.html
+  title: Concurrency (Java SE 21 Core Libraries)
+  publisher: Oracle
+  isOfficial: true
+- url: https://docs.oracle.com/en/java/javase/21/docs/api/index.html
+  title: Java SE 21 API documentation
+  publisher: Oracle
+  isOfficial: true
+- url: https://openjdk.org/jeps/444
+  title: 'JEP 444: Virtual Threads'
+  publisher: OpenJDK
+  isOfficial: true
+levels:
+  beginner:
+    simple_explanation:
+      blocks:
+      - type: heading
+        text: How to use this bank
+      - type: list
+        items:
+        - ★ marks the most-asked questions.
+        - 'For SDET roles, connect concurrency to parallel test execution: ThreadLocal<WebDriver>, thread-safe reporting, shared test data.'
+        - 'Explain the three problems concurrency tools solve: atomicity, visibility and ordering.'
+        - Deadlock and race-condition questions usually want a concrete example and a fix.
+    interview_questions:
+      blocks:
+      - type: heading
+        text: Threads basics
+      - type: qa
+        items:
+        - q: ★ What is the difference between a process and a thread?
+          a: |
+            A process is a running program with its own memory space; processes are isolated from each other. A thread is a path of execution inside a process; threads of the same process share the heap (objects) but each has its own stack. Threads are lighter to create and switch, but sharing memory brings synchronisation problems.
+        - q: ★ How do you create a thread in Java?
+          a: |
+            Implement `Runnable` (or `Callable`) and pass it to a `Thread` or, preferably, an `ExecutorService`; or extend `Thread` and override `run()`.
+            ```java
+            Thread t1 = new Thread(() -> System.out.println("running in " + Thread.currentThread().getName()));
+            t1.start();
+            ExecutorService pool = Executors.newFixedThreadPool(4);
+            pool.submit(() -> doWork());
+            ```
+            Implementing `Runnable` is preferred: the class can still extend another class, and the task is separated from the thread mechanics.
+        - q: ★ What is the difference between `start()` and `run()`?
+          a: |
+            `start()` creates a new thread and the JVM calls `run()` on it. Calling `run()` directly just executes the method on the current thread — no new thread. Calling `start()` twice on the same thread throws `IllegalThreadStateException`.
+        - q: ★ What are the states of a thread (life cycle)?
+          a: |
+            `NEW` (created, not started), `RUNNABLE` (running or ready to run), `BLOCKED` (waiting for a monitor lock), `WAITING` (waiting indefinitely, e.g. `wait()`, `join()`), `TIMED_WAITING` (`sleep(ms)`, `wait(ms)`, `join(ms)`), and `TERMINATED` (finished). Visible via `thread.getState()` and in thread dumps.
+        - q: ★ What is the difference between `sleep()` and `wait()`?
+          a: |
+            `Thread.sleep(ms)` pauses the current thread for a time and **keeps** any locks it holds; it is a static method of `Thread`. `wait()` is a method of `Object`, must be called inside a `synchronized` block on that object, **releases** the lock and waits until `notify`/`notifyAll` (or a timeout). In tests, `Thread.sleep` for synchronisation is an anti-pattern — use explicit waits.
+        - q: What does `join()` do?
+          a: |
+            `t.join()` makes the current thread wait until thread `t` finishes (optionally with a timeout). Used to wait for worker threads before collecting results.
+        - q: ★ What is synchronization? What does the `synchronized` keyword do?
+          a: |
+            It ensures that only one thread at a time executes a block of code protected by the same lock (monitor), giving **mutual exclusion** and **visibility** (changes made inside are visible to the next thread acquiring the lock). A synchronized instance method locks `this`; a synchronized static method locks the `Class` object; a synchronized block locks the object you specify.
+            ```java
+            private final Object lock = new Object();
+            private int count;
+            void increment() { synchronized (lock) { count++; } }
+            ```
+        - q: ★ What is a race condition?
+          a: |
+            When the result depends on the timing of threads accessing shared data, and at least one writes. Example: two threads run `count++` (read, add, write) at the same time and one update is lost. Fixes: synchronisation, atomic classes, or avoiding shared mutable state.
+        - q: What is a daemon thread?
+          a: |
+            A background thread that does not keep the JVM alive: when only daemon threads remain, the JVM exits. Set with `setDaemon(true)` before `start()`. The garbage collector threads are daemons. Do not run tasks that must finish (like writing a report) on daemon threads.
+        - q: What is thread priority? Should you rely on it?
+          a: |
+            An int from 1 to 10 hinting to the scheduler. Its effect depends on the operating system; never rely on it for correctness.
+  intermediate:
+    interview_questions:
+      blocks:
+      - type: heading
+        text: Synchronisation and java.util.concurrent
+      - type: qa
+        items:
+        - q: ★ What is the `volatile` keyword? Is it enough for `count++`?
+          a: |
+            `volatile` guarantees **visibility** (every read sees the latest write) and prevents certain reorderings, but not **atomicity**. `count++` is read-modify-write, so two threads can still lose updates. Use `AtomicInteger.incrementAndGet()` or a lock. Correct use of volatile: a stop flag (`volatile boolean running`) or safely publishing an immutable object.
+        - q: ★ What is a deadlock? How do you prevent it?
+          a: |
+            Two or more threads wait forever for locks held by each other. Example: thread A holds lock 1 and waits for lock 2; thread B holds lock 2 and waits for lock 1. Prevention: always acquire locks in a fixed global order, hold locks for as short a time as possible, use `tryLock` with a timeout (`ReentrantLock`), avoid calling unknown code while holding a lock. Diagnose with a thread dump (`jstack <pid>`), which reports "Found one Java-level deadlock".
+        - q: ★ What is the ExecutorService? Why use it instead of creating threads?
+          a: |
+            A thread-pool abstraction: you submit tasks and it reuses a set of worker threads. Benefits: avoids the cost of creating threads per task, limits concurrency, queues work, returns `Future`s, and allows orderly shutdown. Always shut it down (`shutdown()` then `awaitTermination`), or use try-with-resources since Java 19 (`ExecutorService` is `AutoCloseable`).
+        - q: ★ What is the difference between Runnable and Callable?
+          a: |
+            `Runnable.run()` returns nothing and cannot throw checked exceptions. `Callable<V>.call()` returns a value and can throw checked exceptions. Submitting a `Callable` to an executor returns a `Future<V>`.
+        - q: ★ What is a Future? What are its limitations?
+          a: |
+            A handle to the result of an asynchronous task: `get()` blocks until it completes (or a timeout), `isDone()`, `cancel()`. Limitations: `get()` blocks, you cannot chain further steps or combine several futures easily, and you cannot complete it manually — addressed by `CompletableFuture`.
+        - q: What is CompletableFuture?
+          a: |
+            A future you can chain and combine without blocking: `supplyAsync`, `thenApply`, `thenCompose`, `thenCombine`, `allOf`, `anyOf`, `exceptionally`, `handle`, `orTimeout`.
+            ```java
+            CompletableFuture<User> user = CompletableFuture.supplyAsync(() -> api.getUser(1));
+            CompletableFuture<List<Order>> orders = CompletableFuture.supplyAsync(() -> api.getOrders(1));
+            String summary = user.thenCombine(orders, (u, o) -> u.name() + ": " + o.size()).join();
+            ```
+            QA angle: setting up several pieces of test data in parallel before a test.
+        - q: ★ What is ThreadLocal? How is it used in parallel Selenium tests?
+          a: |
+            `ThreadLocal<T>` gives each thread its own independent copy of a variable. In parallel test execution, a `ThreadLocal<WebDriver>` gives each test thread its own browser instance, so tests do not share or close each other's driver.
+            ```java
+            public final class DriverManager {
+                private static final ThreadLocal<WebDriver> DRIVER = new ThreadLocal<>();
+                public static WebDriver get() { return DRIVER.get(); }
+                public static void set(WebDriver d) { DRIVER.set(d); }
+                public static void quit() { DRIVER.get().quit(); DRIVER.remove(); }
+            }
+            ```
+            Always call `remove()` at the end — with thread pools, threads are reused and a stale value (or a memory leak) carries over to the next test.
+        - q: What is the difference between `synchronized` and `ReentrantLock`?
+          a: |
+            Both give mutual exclusion and visibility and are reentrant. `ReentrantLock` adds: `tryLock()` (with timeout), interruptible locking, optional fairness, and multiple `Condition`s; but you must release it in `finally`. `synchronized` is simpler and released automatically. Use `synchronized` unless you need the extra features.
+        - q: What are atomic classes?
+          a: |
+            Classes in `java.util.concurrent.atomic` (`AtomicInteger`, `AtomicLong`, `AtomicBoolean`, `AtomicReference`) that provide lock-free, thread-safe operations using compare-and-swap (CAS): `incrementAndGet`, `compareAndSet`, `updateAndGet`. `LongAdder` is faster than `AtomicLong` for counters under heavy contention.
+        - q: What are `CountDownLatch`, `CyclicBarrier` and `Semaphore`?
+          a: |
+            `CountDownLatch`: threads wait until a count reaches zero; one-time use (e.g. start N requests at the same moment in a concurrency test). `CyclicBarrier`: a group of threads waits until all arrive, then all continue; reusable. `Semaphore`: limits how many threads access a resource at once (e.g. at most 5 concurrent browser sessions against a Grid).
+        - q: Which thread pools does `Executors` provide, and what are their risks?
+          a: |
+            `newFixedThreadPool(n)` (unbounded queue — tasks can pile up and exhaust memory), `newCachedThreadPool()` (unbounded number of threads — can create thousands), `newSingleThreadExecutor()`, `newScheduledThreadPool(n)`, `newWorkStealingPool()` and `newVirtualThreadPerTaskExecutor()` (Java 21). For production-grade control, construct a `ThreadPoolExecutor` with a bounded queue and a rejection policy.
+        - q: What are `wait()`, `notify()` and `notifyAll()`? Why call `wait` in a loop?
+          a: |
+            Low-level coordination on an object's monitor: `wait` releases the lock and sleeps; `notify` wakes one waiting thread; `notifyAll` wakes all. Always call `wait` inside `while (!condition)` because of spurious wake-ups and because another thread may have changed the condition before this one reacquired the lock. Modern code uses `BlockingQueue` or `Condition` instead.
+        - q: What is the difference between `shutdown()` and `shutdownNow()`?
+          a: |
+            `shutdown()` stops accepting new tasks and lets queued and running tasks finish. `shutdownNow()` attempts to stop running tasks by interrupting them, and returns the tasks that never started. Follow either with `awaitTermination(timeout)`.
+        - q: What is thread interruption?
+          a: |
+            A cooperative cancellation mechanism: `t.interrupt()` sets a flag; blocking methods (`sleep`, `wait`, `join`, many I/O and queue operations) throw `InterruptedException` and clear the flag. Correct handling: stop work, or restore the flag with `Thread.currentThread().interrupt()` if you cannot propagate the exception — never swallow it silently.
+        - q: What is the output, and is the program correct?
+          a: |
+            ```java
+            static int count = 0;
+            public static void main(String[] a) throws Exception {
+                Thread t1 = new Thread(() -> { for (int i = 0; i < 10_000; i++) count++; });
+                Thread t2 = new Thread(() -> { for (int i = 0; i < 10_000; i++) count++; });
+                t1.start(); t2.start(); t1.join(); t2.join();
+                System.out.println(count);
+            }
+            ```
+            The output is unpredictable — often less than 20000 — because `count++` is not atomic and updates are lost. Fix with `AtomicInteger` or synchronising the increment.
+  advanced:
+    interview_questions:
+      blocks:
+      - type: heading
+        text: Senior questions
+      - type: qa
+        items:
+        - q: ★ What is the Java Memory Model and "happens-before"?
+          a: |
+            The JMM defines when writes by one thread become visible to others. Without synchronisation, threads may see stale values or reordered operations. A happens-before relationship guarantees visibility and ordering: unlocking a monitor happens-before every later lock of it; a volatile write happens-before later reads of that variable; `Thread.start()` happens-before the started thread's actions; a thread's actions happen-before another thread's successful `join()` on it; completing a `Future` happens-before `get()` returns.
+        - q: ★ What are virtual threads (Java 21)? When do they help?
+          a: |
+            Lightweight threads managed by the JVM rather than the operating system (JEP 444). Millions can exist; when a virtual thread blocks on I/O, it is unmounted from its carrier platform thread, which runs another virtual thread. They help for many concurrent, blocking, I/O-bound tasks (HTTP calls, database queries) written in a simple thread-per-task style: `Executors.newVirtualThreadPerTaskExecutor()`. They do not speed up CPU-bound work. Pitfalls: pinning (in Java 21, blocking inside `synchronized` pinned the carrier; fixed in later versions), and `ThreadLocal`-heavy code using a lot of memory.
+        - q: How would you design thread-safe parallel test execution for a Selenium framework?
+          a: |
+            One driver per thread (`ThreadLocal<WebDriver>` or a driver passed through the test context), created in `@BeforeMethod` and quit plus removed in `@AfterMethod`. No shared mutable static state in page objects. Thread-safe reporting (`ThreadLocal<ExtentTest>` or a reporter designed for parallelism). Independent test data per test (unique users, or a pool via a `BlockingQueue`). Configure parallelism in TestNG (`parallel="methods" thread-count="4"`) or JUnit 5 (`junit.jupiter.execution.parallel.enabled`), matched to Grid capacity.
+        - q: What is the difference between `ConcurrentHashMap`, `Collections.synchronizedMap` and `Hashtable` for concurrency?
+          a: |
+            `Hashtable` and `synchronizedMap` lock the whole map on every operation, so threads serialise; iteration requires external locking and can throw `ConcurrentModificationException`. `ConcurrentHashMap` locks per bucket (with CAS for empty buckets), allows fully concurrent reads, provides atomic compound operations (`computeIfAbsent`, `merge`) and weakly consistent iterators.
+        - q: What is false sharing?
+          a: |
+            Two threads updating different variables that sit on the same CPU cache line cause the line to bounce between cores, slowing both, even though there is no logical sharing. Mitigations: padding or `@jdk.internal.vm.annotation.Contended` (internal), or structures like `LongAdder` that spread counters across cells.
+        - q: What is livelock and starvation?
+          a: |
+            Livelock: threads keep reacting to each other and changing state, but no progress happens (two people repeatedly stepping aside in a corridor) — fix with randomised back-off. Starvation: a thread never gets the resource because others always win (unfair locks, high-priority threads) — fix with fair locks or redesign.
+        - q: How do you make a class thread-safe? List strategies in order of preference.
+          a: |
+            1) Immutability (final fields, no setters) — safe to share freely. 2) Thread confinement (each thread has its own object, e.g. ThreadLocal or local variables). 3) Use thread-safe library classes (`ConcurrentHashMap`, atomics, `BlockingQueue`). 4) Synchronise access with locks, keeping critical sections small and documenting the locking policy.
+        - q: How does the ForkJoinPool work, and how is it related to parallel streams and CompletableFuture?
+          a: |
+            A pool designed for divide-and-conquer tasks that uses work stealing: idle threads steal tasks from the queues of busy ones. `parallelStream()` and `CompletableFuture.supplyAsync` without an executor use the shared `ForkJoinPool.commonPool()`, sized to the number of CPU cores minus one. Running blocking I/O in it can starve the whole JVM's parallel work — pass a dedicated executor for blocking tasks.
+        - q: How do you test concurrent code?
+          a: |
+            Run the operation from many threads started simultaneously (`CountDownLatch` as a start gate), repeat many times, and assert invariants (no lost updates, no duplicates). Use stress tools such as jcstress for low-level memory-model behaviour, thread dumps to investigate hangs, and timeouts on every test so a deadlock fails instead of hanging CI.
+        - q: What is structured concurrency?
+          a: |
+            A model (preview APIs in Java 21+, `StructuredTaskScope`) that treats a group of concurrent subtasks as one unit: they start within a scope, and the scope waits for all of them, cancels the rest if one fails, and propagates errors — avoiding leaked threads and lost exceptions. It pairs naturally with virtual threads.

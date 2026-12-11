@@ -1,0 +1,675 @@
+slug: testng-xml-suites-groups-and-parallel
+title: testng.xml — Suites, Groups, Parameters and Parallel Runs
+summary: Control a TestNG run from testng.xml — suites and tests, classes, packages and method include/exclude, group include/exclude and meta-groups, suite and test parameters with @Optional, the parallel modes with thread-count, suite-of-suites files and choosing the suite from Maven.
+baseDifficulty: intermediate
+estMinutes: 50
+technologies: [testng, java, maven]
+techVersionNote: TestNG 7.12.0 with Maven Surefire 3.5.6 (the last line that reads testng.xml; 3.6.x rejects suiteXmlFiles), Maven 3.9.9, JDK 21.0.3 compiling for Java 17.
+provenance:
+  authorKind: ai
+  model: claude-opus-5-5
+  promptVersion: deep-java-stack-1
+prerequisites:
+  - { slug: testng-annotations-and-attributes-reference, strength: required }
+  - { slug: maven-for-testers, strength: recommended }
+objectives:
+  beginner:
+    - Read and write a testng.xml with a suite, several tests, classes and packages.
+    - Select tests with group include/exclude, meta-groups and method include/exclude.
+    - Pass values from testng.xml into tests with @Parameters and @Optional, at suite and test level.
+  intermediate:
+    - Choose between the parallel modes methods, classes, tests and instances and size thread-count.
+    - Combine suites with suite-files and pick the suite from the Maven command line.
+    - Know how Surefire 3.6 changed suite-file support and what to do about it.
+references:
+  - url: https://testng.org/testng_xml.html
+    title: TestNG — testng.xml
+    publisher: TestNG
+    isOfficial: true
+  - url: https://testng.org/test_groups.html
+    title: TestNG — Test groups
+    publisher: TestNG
+    isOfficial: true
+  - url: https://testng.org/parallelism.html
+    title: TestNG — Parallelism and time-outs
+    publisher: TestNG
+    isOfficial: true
+  - url: https://maven.apache.org/surefire/maven-surefire-plugin/examples/testng.html
+    title: Maven Surefire — Using TestNG
+    publisher: Apache Maven
+    isOfficial: true
+
+levels:
+  beginner:
+    what_is:
+      blocks:
+        - type: paragraph
+          text: >-
+            **testng.xml** is TestNG's run description. It names a **suite**, splits it into one or more **`<test>`**
+            blocks, and in each block lists which classes, packages, methods and groups to run, which parameters to
+            pass and whether to run in parallel. The Java code says *what* a test does; the XML says *which* tests run
+            *where* and *how*.
+        - type: table
+          caption: The elements of testng.xml
+          headers: [Element, Purpose]
+          rows:
+            - ['`<suite name parallel thread-count verbose configfailurepolicy …>`', 'The root. One suite = one report.']
+            - ['`<suite-files><suite-file path/>`', 'Run other suite files from this one.']
+            - ['`<parameter name value/>`', 'A value for `@Parameters` — at suite level or inside a `<test>` (the test level wins).']
+            - ['`<listeners><listener class-name/>`', 'Listeners for the whole suite.']
+            - ['`<test name parallel thread-count preserve-order …>`', 'A named block of classes. `@BeforeTest`/`@AfterTest` run once per block.']
+            - ['`<groups><define>` / `<run><include|exclude>`', 'Meta-groups and the group filter for this test.']
+            - ['`<classes><class name>` with `<methods><include|exclude>`', 'Exact classes, optionally narrowed to methods.']
+            - ['`<packages><package name>`', 'All classes of a package; `com.example.*` also covers sub-packages.']
+    why_exists:
+      blocks:
+        - type: paragraph
+          text: >-
+            Teams rarely run "everything" in one way. The pull-request pipeline runs a fast smoke suite, the nightly
+            job runs regression without the known-broken tests, the cross-browser job runs the same classes three times
+            with a different `browser` parameter. Without testng.xml each of these would need code changes; with it
+            they are three small files under version control.
+    analogy:
+      blocks:
+        - type: paragraph
+          text: >-
+            testng.xml is a **playlist**. Your test classes are the music library. A playlist does not change the
+            songs; it picks some (classes, groups), skips others (exclude), sets the volume (parameters) and decides
+            whether two speakers play at once (parallel). You can even make a playlist of playlists (`suite-files`).
+    simple_explanation:
+      blocks:
+        - type: heading
+          text: How groups are selected
+        - type: list
+          items:
+            - 'A method runs if it is in at least one **included** group and in no **excluded** group — exclude wins.'
+            - 'With no `<include>` at all, every method of the listed classes runs (minus excluded groups).'
+            - '`<define name="nightly">` creates a meta-group from other groups, so the run section can say `<include name="nightly"/>`.'
+            - 'Group filters only look at methods of the classes/packages in that `<test>` — they do not search the class path.'
+        - type: heading
+          text: How parameters reach a test
+        - type: paragraph
+          text: >-
+            `@Parameters({"baseUrl", "browser"})` on a test or configuration method asks TestNG for those names. TestNG
+            looks in the current `<test>` first, then in the `<suite>`. If a name is missing, the run fails — unless the
+            argument has `@Optional("default")`.
+    practical_implementation:
+      blocks:
+        - type: paragraph
+          text: >-
+            The project has three test classes in two packages, a helper that prints which `<test>`, method and thread
+            is running, and three suite files. The suite file is chosen with the Maven property `suite`.
+        - type: code
+          language: xml
+          caption: pom.xml
+          code: |
+            <?xml version="1.0" encoding="UTF-8"?>
+            <project xmlns="http://maven.apache.org/POM/4.0.0"
+                     xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+                     xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
+              <modelVersion>4.0.0</modelVersion>
+              <groupId>com.example</groupId>
+              <artifactId>testng-suites</artifactId>
+              <version>1.0-SNAPSHOT</version>
+
+              <properties>
+                <maven.compiler.release>17</maven.compiler.release>
+                <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
+                <!-- default suite; override with: mvn test -Dsuite=testng-parallel.xml -->
+                <suite>testng.xml</suite>
+              </properties>
+
+              <dependencies>
+                <dependency>
+                  <groupId>org.testng</groupId>
+                  <artifactId>testng</artifactId>
+                  <version>7.12.0</version>
+                  <scope>test</scope>
+                </dependency>
+              </dependencies>
+
+              <build>
+                <plugins>
+                  <plugin>
+                    <groupId>org.apache.maven.plugins</groupId>
+                    <artifactId>maven-compiler-plugin</artifactId>
+                    <version>3.16.0</version>
+                  </plugin>
+                  <plugin>
+                    <!-- 3.5.x: the last Surefire line that reads testng.xml suite files -->
+                    <groupId>org.apache.maven.plugins</groupId>
+                    <artifactId>maven-surefire-plugin</artifactId>
+                    <version>3.5.6</version>
+                    <configuration>
+                      <suiteXmlFiles>
+                        <suiteXmlFile>${suite}</suiteXmlFile>
+                      </suiteXmlFiles>
+                    </configuration>
+                  </plugin>
+                </plugins>
+              </build>
+            </project>
+        - type: code
+          language: java
+          caption: src/main/java/com/example/suite/Catalog.java
+          code: |
+            package com.example.suite;
+
+            import java.util.List;
+            import java.util.Locale;
+
+            /** A fixed book catalogue used by the suite examples. */
+            public class Catalog {
+                private static final List<String> TITLES = List.of(
+                        "Clean Code", "Effective Java", "Java Concurrency in Practice", "Refactoring", "Test Driven Development");
+
+                public List<String> search(String term) {
+                    String needle = term.toLowerCase(Locale.ROOT);
+                    return TITLES.stream().filter(t -> t.toLowerCase(Locale.ROOT).contains(needle)).toList();
+                }
+
+                public int size() {
+                    return TITLES.size();
+                }
+            }
+        - type: code
+          language: java
+          caption: src/test/java/com/example/suite/RunLog.java
+          code: |
+            package com.example.suite;
+
+            import org.testng.ITestContext;
+            import org.testng.Reporter;
+
+            /** Prints which <test>, class, method and thread ran - so the suite structure is visible. */
+            public final class RunLog {
+                private RunLog() { }
+
+                public static void line(String method) {
+                    ITestContext ctx = Reporter.getCurrentTestResult().getTestContext();
+                    System.out.printf("[%s] %-28s %-14s on %s%n",
+                            ctx.getName(), method, Reporter.getCurrentTestResult().getTestClass().getRealClass().getSimpleName(),
+                            Thread.currentThread().getName());
+                }
+            }
+        - type: code
+          language: java
+          caption: src/test/java/com/example/suite/cart/CartTest.java
+          code: |
+            package com.example.suite.cart;
+
+            import com.example.suite.RunLog;
+            import org.testng.annotations.Test;
+
+            public class CartTest {
+
+                @Test(groups = {"smoke", "cart"})
+                public void addsBook() { RunLog.line("addsBook"); }
+
+                @Test(groups = {"regression", "cart"})
+                public void removesBook() { RunLog.line("removesBook"); }
+
+                @Test(groups = {"regression", "cart", "slow"})
+                public void keepsCartForThirtyDays() { RunLog.line("keepsCartForThirtyDays"); }
+
+                @Test(groups = {"regression", "cart", "broken"})
+                public void mergesGuestCart() { RunLog.line("mergesGuestCart"); }
+            }
+        - type: code
+          language: java
+          caption: src/test/java/com/example/suite/search/SearchTest.java
+          code: |
+            package com.example.suite.search;
+
+            import com.example.suite.Catalog;
+            import com.example.suite.RunLog;
+            import org.testng.annotations.Test;
+
+            import static org.testng.Assert.assertEquals;
+
+            public class SearchTest {
+                private final Catalog catalog = new Catalog();
+
+                @Test(groups = {"smoke", "search"})
+                public void findsByWord() {
+                    RunLog.line("findsByWord");
+                    assertEquals(catalog.search("java").size(), 2);
+                }
+
+                @Test(groups = {"regression", "search"})
+                public void ignoresCase() {
+                    RunLog.line("ignoresCase");
+                    assertEquals(catalog.search("CLEAN"), java.util.List.of("Clean Code"));
+                }
+
+                @Test(groups = {"regression", "search"})
+                public void unknownTermFindsNothing() {
+                    RunLog.line("unknownTermFindsNothing");
+                    assertEquals(catalog.search("cobol").size(), 0);
+                }
+
+                // Depends on a group from another class. When that class is not part of the run,
+                // ignoreMissingDependencies lets this test run instead of stopping the suite.
+                @Test(groups = "regression", dependsOnGroups = "seed", ignoreMissingDependencies = true)
+                public void searchAfterSeeding() {
+                    RunLog.line("searchAfterSeeding");
+                }
+            }
+        - type: code
+          language: java
+          caption: src/test/java/com/example/suite/search/SeedDataTest.java
+          code: |
+            package com.example.suite.search;
+
+            import com.example.suite.Catalog;
+            import com.example.suite.RunLog;
+            import org.testng.annotations.Test;
+
+            import static org.testng.Assert.assertEquals;
+
+            public class SeedDataTest {
+
+                @Test(groups = "seed")
+                public void catalogHasFiveBooks() {
+                    RunLog.line("catalogHasFiveBooks");
+                    assertEquals(new Catalog().size(), 5);
+                }
+            }
+        - type: code
+          language: java
+          caption: src/test/java/com/example/suite/EnvironmentTest.java
+          code: |
+            package com.example.suite;
+
+            import org.testng.annotations.BeforeClass;
+            import org.testng.annotations.Optional;
+            import org.testng.annotations.Parameters;
+            import org.testng.annotations.Test;
+
+            import static org.testng.Assert.assertTrue;
+
+            public class EnvironmentTest {
+                private String baseUrl;
+                private String browser;
+
+                @BeforeClass(alwaysRun = true)
+                @Parameters({"baseUrl", "browser"})
+                public void configure(String baseUrl, @Optional("chrome") String browser) {
+                    this.baseUrl = baseUrl;
+                    this.browser = browser;
+                }
+
+                @Test(groups = "smoke")
+                @Parameters("timeoutSeconds")
+                public void printsSettings(@Optional("10") int timeoutSeconds) {
+                    RunLog.line("printsSettings");
+                    System.out.printf("    baseUrl=%s browser=%s timeout=%ds%n", baseUrl, browser, timeoutSeconds);
+                    assertTrue(baseUrl.startsWith("http"));
+                }
+            }
+        - type: heading
+          text: The default suite
+        - type: code
+          language: xml
+          caption: testng.xml
+          code: |
+            <!DOCTYPE suite SYSTEM "https://testng.org/testng-1.0.dtd">
+            <suite name="Bookshop" verbose="1" configfailurepolicy="skip">
+
+              <!-- Suite-level parameter: every <test> sees it unless it overrides it -->
+              <parameter name="baseUrl" value="https://staging.shop.example.test"/>
+
+              <test name="Smoke on Firefox">
+                <parameter name="browser" value="firefox"/>
+                <groups>
+                  <run>
+                    <include name="smoke"/>
+                  </run>
+                </groups>
+                <packages>
+                  <package name="com.example.suite.*"/>
+                </packages>
+                <classes>
+                  <class name="com.example.suite.EnvironmentTest"/>
+                </classes>
+              </test>
+
+              <test name="Regression without slow and broken">
+                <groups>
+                  <!-- a meta-group made from other groups -->
+                  <define name="nightly">
+                    <include name="regression"/>
+                    <include name="smoke"/>
+                  </define>
+                  <run>
+                    <include name="nightly"/>
+                    <exclude name="slow"/>
+                    <exclude name="broken"/>
+                  </run>
+                </groups>
+                <classes>
+                  <class name="com.example.suite.cart.CartTest"/>
+                  <class name="com.example.suite.search.SearchTest">
+                    <methods>
+                      <exclude name="unknownTermFindsNothing"/>
+                    </methods>
+                  </class>
+                </classes>
+              </test>
+            </suite>
+        - type: code
+          language: text
+          caption: Output of mvn test (test lines and summary)
+          code: |
+            [Smoke on Firefox] printsSettings               EnvironmentTest on main
+                baseUrl=https://staging.shop.example.test browser=firefox timeout=10s
+            [Smoke on Firefox] addsBook                     CartTest       on main
+            [Smoke on Firefox] findsByWord                  SearchTest     on main
+            [Regression without slow and broken] addsBook                     CartTest       on main
+            [Regression without slow and broken] removesBook                  CartTest       on main
+            [Regression without slow and broken] findsByWord                  SearchTest     on main
+            [Regression without slow and broken] ignoresCase                  SearchTest     on main
+            [Regression without slow and broken] searchAfterSeeding           SearchTest     on main
+            [INFO] Tests run: 8, Failures: 0, Errors: 0, Skipped: 0
+        - type: list
+          items:
+            - '**Smoke on Firefox** found `CartTest` and `SearchTest` through the package pattern and `EnvironmentTest` through `<classes>`; only the three `smoke` methods ran.'
+            - '`baseUrl` came from the suite, `browser` from the test (`firefox` overrides the `@Optional("chrome")` default), and `timeoutSeconds` was not defined anywhere, so `@Optional("10")` supplied it.'
+            - '**Regression** ran the `nightly` meta-group, dropped `slow` and `broken` methods, and the `<methods><exclude>` removed `unknownTermFindsNothing`.'
+            - '`searchAfterSeeding` depends on the group `seed`, whose class is not in this `<test>`. Thanks to `ignoreMissingDependencies = true` it simply ran.'
+        - type: callout
+          tone: note
+          text: >-
+            Without `ignoreMissingDependencies` the same suite does not run at all. We removed the attribute once and
+            Surefire stopped with `depends on nonexistent group "seed"` and `Tests run: 0`.
+        - type: heading
+          text: Choosing another suite from the command line
+        - type: code
+          language: text
+          caption: Commands
+          code: |
+            mvn test                                  # testng.xml (the default in <properties>)
+            mvn test -Dsuite=testng-parallel.xml      # the parallel suite
+            mvn test -Dsuite=testng-all.xml           # both suites through suite-files
+    common_mistakes:
+      blocks:
+        - type: list
+          items:
+            - '**Excluding a group and expecting its configuration methods to run.** `@BeforeClass` methods without `alwaysRun = true` (or the right group) are filtered out with the tests — then fields are null. Give set-up methods `alwaysRun = true`.'
+            - '**A typo in a class or method name.** TestNG fails for unknown classes, but a misspelt method in `<include>` simply matches nothing. Check the "Tests run" count after editing a suite.'
+            - '**Parameter declared only in one `<test>`.** Other tests then fail with a missing-parameter error. Put shared values at suite level, or use `@Optional`.'
+            - '**Expecting `<package name="com.example">` to include sub-packages.** Use `com.example.*`.'
+            - '**Different suite files drifting apart.** Keep shared parameters in one place (a parent suite with suite-files, or a config file read by the tests).'
+    exercises_beginner:
+      blocks:
+        - type: exercise
+          prompt: Write a suite that runs only the search tests that are in "regression" but not in "slow", against `https://qa.shop.example.test`.
+          solution: |
+            ```xml
+            <suite name="Search regression">
+              <parameter name="baseUrl" value="https://qa.shop.example.test"/>
+              <test name="Search">
+                <groups>
+                  <run>
+                    <include name="regression"/>
+                    <exclude name="slow"/>
+                  </run>
+                </groups>
+                <packages>
+                  <package name="com.example.suite.search"/>
+                </packages>
+              </test>
+            </suite>
+            ```
+        - type: exercise
+          prompt: Run `EnvironmentTest` twice in one suite — once with browser chrome, once with edge.
+          solution: |
+            ```xml
+            <suite name="Cross browser">
+              <parameter name="baseUrl" value="https://staging.shop.example.test"/>
+              <test name="Chrome">
+                <parameter name="browser" value="chrome"/>
+                <classes><class name="com.example.suite.EnvironmentTest"/></classes>
+              </test>
+              <test name="Edge">
+                <parameter name="browser" value="edge"/>
+                <classes><class name="com.example.suite.EnvironmentTest"/></classes>
+              </test>
+            </suite>
+            ```
+        - type: exercise
+          prompt: Only `addsBook` from CartTest should run in a test block. Write the class element.
+          solution: |
+            ```xml
+            <class name="com.example.suite.cart.CartTest">
+              <methods>
+                <include name="addsBook"/>
+              </methods>
+            </class>
+            ```
+            `<include>` also accepts regular expressions, for example `name="adds.*"`.
+    interview_questions:
+      blocks:
+        - type: qa
+          items:
+            - q: What is the difference between a <suite> and a <test> in testng.xml?
+              a: The suite is the whole run (one report, `@BeforeSuite` once). A `<test>` is a named block of classes inside it with its own groups, parameters and parallel settings; `@BeforeTest` runs once per block.
+            - q: A method is in groups smoke and broken. The suite includes smoke and excludes broken. Does it run?
+              a: No. Exclusion wins over inclusion.
+            - q: How do you pass the browser name to tests without changing code?
+              a: '`<parameter name="browser" value="firefox"/>` in testng.xml and `@Parameters("browser")` on a method (often `@BeforeClass`), with `@Optional("chrome")` for a default. Many teams also allow a `-Dbrowser=` system property to override it.'
+            - q: What does <define> do in the groups section?
+              a: It creates a meta-group — a name for a set of other groups — so suites can include "nightly" instead of repeating the list everywhere.
+    topic_assessment:
+      blocks:
+        - type: qa
+          items:
+            - q: Where does TestNG look first for a parameter value, the suite or the test?
+              a: In the current `<test>`, then in the `<suite>`. A test-level value overrides the suite value.
+            - q: What happens if a @Parameters name is defined nowhere and the argument has no @Optional?
+              a: TestNG reports an error for that method saying the parameter is required but not defined, and the method does not run.
+            - q: How do you run two suite files in one Maven run?
+              a: Either list both in `<suiteXmlFiles>`, or create a suite with `<suite-files>` that points to both — the project's testng-all.xml ran 8 + 10 = 18 tests.
+  intermediate:
+    internals:
+      blocks:
+        - type: heading
+          text: The parallel modes
+        - type: table
+          caption: Values of the parallel attribute (on <suite> or <test>)
+          headers: [Mode, What runs at the same time, Use it when]
+          rows:
+            - ['`methods`', 'Any two test methods (of the same or different classes)', 'Tests are fully independent and keep state in locals or ThreadLocal.']
+            - ['`classes`', 'Different classes; methods of one class stay on one thread', 'Each class owns a browser/driver in fields — the most common choice for UI suites.']
+            - ['`tests`', 'Different `<test>` blocks; everything inside one block is sequential', 'Cross-browser: one `<test>` per browser.']
+            - ['`instances`', 'Different instances (for example from a @Factory); methods of one instance on one thread', 'Factories that create one object per user/browser.']
+            - ['`none` (default)', 'Nothing — one thread', 'Order-dependent or shared-state suites.']
+        - type: list
+          items:
+            - '`thread-count` (default 5) is the size of the pool for that suite/test.'
+            - '`data-provider-thread-count` (default 10) is a separate pool for `@DataProvider(parallel = true)`.'
+            - '`preserve-order="true"` (default) keeps classes and methods in the order of the XML when nothing else decides; parallel modes and priorities still apply.'
+            - '`group-by-instances="true"` runs all methods of one instance before moving to the next — useful with factories that open a session per instance.'
+            - 'A `@Test(singleThreaded = true)` class ignores `parallel="methods"` for its own methods.'
+        - type: heading
+          text: Surefire versions and suite files
+        - type: paragraph
+          text: >-
+            Up to Surefire 3.5.x, the TestNG provider hands the files in `<suiteXmlFiles>` to TestNG. From 3.6.0 Surefire
+            runs TestNG on the JUnit Platform with the testng-engine, which cannot read suite files: 3.6.0 ignores
+            `suiteXmlFiles` and 3.6.1 fails the build with "Parameter suiteXmlFiles is not supported since 3.6.0"
+            (observed by a sibling lesson session on the same date). That is why this project pins 3.5.6.
+        - type: code
+          language: xml
+          caption: The 3.6.x way — suite settings as Surefire configuration (snippet)
+          code: |
+            <plugin>
+              <groupId>org.apache.maven.plugins</groupId>
+              <artifactId>maven-surefire-plugin</artifactId>
+              <version>3.6.1</version>
+              <configuration>
+                <groups>smoke</groups>              <!-- or -Dgroups=smoke -->
+                <excludedGroups>broken</excludedGroups>
+                <parallel>classes</parallel>
+                <threadCount>3</threadCount>
+                <properties>
+                  <property>
+                    <name>listener</name>
+                    <value>com.example.listeners.LoggingListener</value>
+                  </property>
+                </properties>
+              </configuration>
+            </plugin>
+        - type: paragraph
+          text: >-
+            Parameters for `@Parameters` have no place in this style — teams that move to 3.6 usually switch to system
+            properties (`-DbaseUrl=…`) read by a config class. Decide per project; there is nothing wrong with staying on
+            3.5.6 while you depend on suite files.
+    practical_implementation:
+      blocks:
+        - type: heading
+          text: A parallel suite
+        - type: code
+          language: xml
+          caption: testng-parallel.xml
+          code: |
+            <!DOCTYPE suite SYSTEM "https://testng.org/testng-1.0.dtd">
+            <suite name="Bookshop parallel" parallel="classes" thread-count="2" verbose="1">
+              <parameter name="baseUrl" value="http://localhost:3470"/>
+              <test name="All classes, two threads">
+                <classes>
+                  <class name="com.example.suite.cart.CartTest"/>
+                  <class name="com.example.suite.search.SearchTest"/>
+                  <class name="com.example.suite.search.SeedDataTest"/>
+                  <class name="com.example.suite.EnvironmentTest"/>
+                </classes>
+              </test>
+            </suite>
+        - type: code
+          language: text
+          caption: Output of mvn test -Dsuite=testng-parallel.xml (thread names from a real run; order varies)
+          code: |
+            [All classes, two threads] findsByWord                  SearchTest     on TestNG-test-All classes, two threads-2
+            [All classes, two threads] addsBook                     CartTest       on TestNG-test-All classes, two threads-1
+            [All classes, two threads] keepsCartForThirtyDays       CartTest       on TestNG-test-All classes, two threads-1
+            [All classes, two threads] ignoresCase                  SearchTest     on TestNG-test-All classes, two threads-2
+            [All classes, two threads] mergesGuestCart              CartTest       on TestNG-test-All classes, two threads-1
+            [All classes, two threads] removesBook                  CartTest       on TestNG-test-All classes, two threads-1
+            [All classes, two threads] unknownTermFindsNothing      SearchTest     on TestNG-test-All classes, two threads-2
+            [All classes, two threads] catalogHasFiveBooks          SeedDataTest   on TestNG-test-All classes, two threads-2
+            [All classes, two threads] searchAfterSeeding           SearchTest     on TestNG-test-All classes, two threads-2
+            [All classes, two threads] printsSettings               EnvironmentTest on TestNG-test-All classes, two threads-1
+                baseUrl=http://localhost:3470 browser=chrome timeout=10s
+            [INFO] Tests run: 10, Failures: 0, Errors: 0, Skipped: 0
+        - type: paragraph
+          text: >-
+            Every method of `CartTest` stayed on thread 1, and with `parallel="classes"` that is guaranteed. Look at
+            `searchAfterSeeding`: it waited until `catalogHasFiveBooks` (group `seed`) had run, because this time
+            `SeedDataTest` is part of the `<test>` and the dependency is real. There are no group filters, so all ten
+            methods ran — including `slow` and `broken` ones.
+        - type: heading
+          text: A suite of suites
+        - type: code
+          language: xml
+          caption: testng-all.xml
+          code: |
+            <!DOCTYPE suite SYSTEM "https://testng.org/testng-1.0.dtd">
+            <suite name="Everything">
+              <suite-files>
+                <suite-file path="testng.xml"/>
+                <suite-file path="testng-parallel.xml"/>
+              </suite-files>
+            </suite>
+        - type: code
+          language: text
+          caption: Output of mvn test -Dsuite=testng-all.xml (summary)
+          code: |
+            [INFO] Tests run: 18, Failures: 0, Errors: 0, Skipped: 0
+        - type: paragraph
+          text: >-
+            Paths in `suite-file` are relative to the file that contains them. Each child keeps its own name, parameters
+            and parallel settings, and appears as its own entry under `target/surefire-reports/` (here `Bookshop` and
+            `Bookshop parallel`).
+        - type: heading
+          text: Running a suite without Maven
+        - type: code
+          language: text
+          caption: TestNG's own command line (after mvn test-compile and mvn dependency:build-classpath)
+          code: |
+            java -cp "target/test-classes;target/classes;<the printed class path>" org.testng.TestNG testng.xml
+            # -groups smoke  -excludegroups broken  -parallel classes -threadcount 2  are also accepted
+        - type: paragraph
+          text: >-
+            On Linux and macOS separate class-path entries with `:` instead of `;`. IDEs do the same thing when you
+            right-click a testng.xml and choose Run.
+    scenarios:
+      blocks:
+        - type: qa
+          items:
+            - q: The nightly suite takes 90 minutes on one thread. You switch to parallel="methods" with 8 threads and half the tests fail. What happened and what is a safer first step?
+              a: 'With `methods`, methods of the same class run at the same time, so they share the class''s fields (driver, page objects, test data). Start with `parallel="classes"` — each class stays on one thread — and make sure no static fields hold a driver. Move to `methods` only after state is in ThreadLocals or locals.'
+            - q: You need the same suite against three browsers, at the same time, in one Maven run.
+              a: One `<test>` per browser, each with `<parameter name="browser" …>`, and `parallel="tests" thread-count="3"` on the suite. Inside each test the classes run sequentially unless you also set `parallel` on the `<test>`.
+            - q: The team wants a smoke subset for pull requests without maintaining a second list of classes.
+              a: 'Tag the tests with `groups = "smoke"` and create testng-smoke.xml with `<packages><package name="com.example.*"/></packages>` and `<include name="smoke"/>`. New smoke tests are picked up automatically by their group.'
+    common_mistakes:
+      blocks:
+        - type: list
+          items:
+            - '**`thread-count` larger than the grid or machine can serve.** Ten threads on a 4-node Selenium Grid queue anyway and time out. Match thread-count to real capacity.'
+            - '**`parallel` on the suite *and* the test.** The `<test>` value wins for that test; mixing them confuses readers. Set it in one place.'
+            - '**Upgrading Surefire to 3.6.x in a suite-file project.** The build fails (3.6.1) or silently ignores the suites (3.6.0). Pin 3.5.x or migrate.'
+            - '**Static report collectors in parallel runs.** Two threads appending to one `ArrayList` lose entries — use concurrent collections or the listener APIs.'
+    exercises_intermediate:
+      blocks:
+        - type: exercise
+          prompt: Write a suite that runs CartTest and SearchTest for "chrome" and "firefox" at the same time (one thread per browser), and inside each browser runs the classes one after another.
+          solution: |
+            ```xml
+            <suite name="Cross browser" parallel="tests" thread-count="2">
+              <parameter name="baseUrl" value="https://staging.shop.example.test"/>
+              <test name="Chrome">
+                <parameter name="browser" value="chrome"/>
+                <classes>
+                  <class name="com.example.suite.cart.CartTest"/>
+                  <class name="com.example.suite.search.SearchTest"/>
+                </classes>
+              </test>
+              <test name="Firefox">
+                <parameter name="browser" value="firefox"/>
+                <classes>
+                  <class name="com.example.suite.cart.CartTest"/>
+                  <class name="com.example.suite.search.SearchTest"/>
+                </classes>
+              </test>
+            </suite>
+            ```
+        - type: exercise
+          prompt: Your project must upgrade to Surefire 3.6.1. Translate testng-parallel.xml into Surefire configuration and say what you lose.
+          solution: |
+            ```xml
+            <configuration>
+              <parallel>classes</parallel>
+              <threadCount>2</threadCount>
+              <systemPropertyVariables>
+                <baseUrl>http://localhost:3470</baseUrl>
+              </systemPropertyVariables>
+            </configuration>
+            ```
+            You lose `@Parameters` injection (tests must read `System.getProperty("baseUrl")` instead), named `<test>` blocks with their own parameters, `<define>` meta-groups and suite-files.
+        - type: exercise
+          prompt: Make the regression block of testng.xml continue with other classes when one class's @BeforeClass fails, instead of skipping later configuration.
+          solution: 'Add `configfailurepolicy="continue"` to the `<suite>` element. Tests of the class whose set-up failed are still skipped; other classes try their own set-up.'
+    interview_questions:
+      blocks:
+        - type: qa
+          items:
+            - q: Explain parallel="methods", "classes", "tests" and "instances".
+              a: '`methods` runs any test methods concurrently; `classes` runs classes concurrently but each class on one thread; `tests` runs `<test>` blocks concurrently; `instances` runs object instances concurrently (useful with `@Factory`). `thread-count` sizes the pool.'
+            - q: How do you make a suite run a group that is the union of several groups?
+              a: With `<define name="nightly"><include name="regression"/><include name="smoke"/></define>` and `<include name="nightly"/>` in `<run>`.
+            - q: What is the difference between thread-count and data-provider-thread-count?
+              a: '`thread-count` sizes the pool for parallel tests/classes/methods; `data-provider-thread-count` sizes the separate pool that runs rows of parallel data providers.'
+            - q: Why might a team still pin Surefire 3.5.x in 2026?
+              a: Because Surefire 3.6 runs TestNG on the JUnit Platform and no longer reads testng.xml suite files; projects that rely on suite parameters, meta-groups or several `<test>` blocks must stay on 3.5.x or migrate those features.
+

@@ -1,0 +1,313 @@
+slug: playwright-select-option
+title: 'Drop-downs in Playwright: selectOption and Custom Selects'
+summary: Choose from native selects by value, label and index, read the return value, handle multi-selects and disabled options,
+  and drive custom drop-downs that are not real <select> elements.
+baseDifficulty: intermediate
+estMinutes: 30
+technologies:
+- playwright
+- typescript
+techVersionNote: '@playwright/test 1.65.2 with bundled Chromium, Node.js 24, Windows 11; practice web (port 3450) and practice
+  widgets (port 3453) started by webServer. Examples run.'
+provenance:
+  authorKind: ai
+  model: claude-opus-5-5
+  promptVersion: deep-playwright-2
+prerequisites:
+- slug: playwright-role-locators
+  strength: recommended
+objectives:
+  beginner:
+  - Select options by value, label and index.
+  - Assert the selected value.
+  intermediate:
+  - Handle multi-selects and disabled options.
+  - Recognise and drive custom drop-downs.
+references:
+- url: https://playwright.dev/docs/input
+  title: Actions
+  publisher: Playwright
+  isOfficial: true
+- url: https://playwright.dev/docs/actionability
+  title: Auto-waiting and actionability
+  publisher: Playwright
+  isOfficial: true
+- url: https://playwright.dev/docs/api/class-locator#locator-select-option
+  title: locator.selectOption
+  publisher: Playwright
+  isOfficial: true
+levels:
+  beginner:
+    what_is:
+      blocks:
+      - type: paragraph
+        text: '`locator.selectOption(values)` chooses options in a native `<select>`. A value can be a string (matched against
+          value or label), `{ value }`, `{ label }`, `{ index }`, or an array for multi-selects. It returns the values that
+          ended up selected.'
+    why_exists:
+      blocks:
+      - type: paragraph
+        text: Country, currency, quantity and role pickers drive whole flows. Testers need to choose options reliably, prove
+          unavailable ones are disabled, and recognise when a "select" is really a custom component that needs clicks.
+    analogy:
+      blocks:
+      - type: paragraph
+        text: 'A vending machine: press the code (value), point at the picture (label) or count along the row (index).'
+    simple_explanation:
+      blocks:
+      - type: table
+        headers:
+        - Call
+        - Selects
+        rows:
+        - - '`selectOption(''uk'')`'
+          - Option whose value (or label) is uk
+        - - '`selectOption({ label: ''Netherlands'' })`'
+          - By visible text
+        - - '`selectOption({ index: 1 })`'
+          - By position
+        - - '`selectOption([{ value: ''java'' }, { label: ''TypeScript'' }])`'
+          - Several (multi-select)
+        - - '`selectOption([])`'
+          - Clear a multi-select
+    practical_implementation:
+      blocks:
+      - type: paragraph
+        text: 'Setup for every example in this lesson: one npm project with `@playwright/test`, the practice web shop (`practice-web.mjs`,
+          from the Selenium introduction lesson) and the practice widgets site (`practice-widgets.mjs`, published with the
+          Selenium deep-dive lessons) next to this config. `webServer` starts both. Install with `npm install` and `npx playwright
+          install chromium`, run with `npx playwright test`.'
+      - type: code
+        language: json
+        caption: package.json
+        code: |
+          {
+            "name": "playwright-deep-practice",
+            "private": true,
+            "scripts": {
+              "test": "playwright test"
+            },
+            "devDependencies": {
+              "@playwright/test": "1.65.2",
+              "@types/node": "26.6.11"
+            }
+          }
+      - type: code
+        language: typescript
+        caption: playwright.config.ts
+        code: |
+          import { defineConfig, devices } from '@playwright/test';
+
+          export default defineConfig({
+            testDir: './tests',
+            fullyParallel: true,
+            reporter: 'list',
+            use: { baseURL: 'http://localhost:3450', trace: 'retain-on-failure' },
+            webServer: [
+              { command: 'node practice-web.mjs', url: 'http://localhost:3450', env: { PORT: '3450' }, reuseExistingServer: !process.env.CI },
+              { command: 'node practice-widgets.mjs', url: 'http://localhost:3453', env: { PORT: '3453' }, reuseExistingServer: !process.env.CI },
+            ],
+            projects: [{ name: 'chromium', use: { ...devices['Desktop Chrome'] } }],
+          });
+      - type: paragraph
+        text: Three ways to pick an option. Value is stable across translations; label reads like the test case; index is
+          for "the first real option" style checks.
+      - type: code
+        language: typescript
+        caption: Worked example 1 — by value, by label, by index
+        code: |
+          test('by value, by label, by index', async ({ page }) => {
+            await page.goto(`${W}/select`);
+            const country = page.getByLabel('Country');
+            await country.selectOption('uk');                      // value
+            await expect(page.locator('#country-result')).toHaveText('uk');
+            await country.selectOption({ label: 'Netherlands' });  // visible text
+            await expect(country).toHaveValue('nl');
+            await country.selectOption({ index: 1 });              // position (0 is "Choose…")
+            await expect(country).toHaveValue('in');
+          });
+      - type: paragraph
+        text: selectOption returns the selected values — a quick way to confirm a label mapped to the value you expected.
+      - type: code
+        language: typescript
+        caption: Worked example 2 — selectOption returns what was selected
+        code: |
+          test('selectOption returns what was selected', async ({ page }) => {
+            await page.goto(`${W}/select`);
+            expect(await page.getByLabel('Country').selectOption({ label: 'United States' })).toEqual(['us']);
+          });
+      - type: paragraph
+        text: 'A multi-select: the array replaces the whole selection (the preselected Python is gone), and an empty array
+          clears it. One array may not mix strings and objects — the run failed with "expected string, got object" until both
+          entries were objects.'
+      - type: code
+        language: typescript
+        caption: 'Worked example 3 — multi-select: an array replaces the whole selection'
+        code: |
+          test('multi-select: an array replaces the whole selection', async ({ page }) => {
+            await page.goto(`${W}/select`);
+            const langs = page.getByLabel('Languages');
+            await expect(langs).toHaveValues(['python']); // preselected
+            // one array may not mix strings and objects: use objects throughout
+            await langs.selectOption([{ value: 'java' }, { label: 'TypeScript' }]);
+            await expect(langs).toHaveValues(['java', 'ts']);
+            await langs.selectOption([]); // clear the selection
+            await expect(langs).toHaveValues([]);
+          });
+      - type: paragraph
+        text: 'A disabled option: `toBeDisabled` states it plainly; selectOption on it waits and times out.'
+      - type: code
+        language: typescript
+        caption: Worked example 4 — a disabled option cannot be chosen
+        code: |
+          test('a disabled option cannot be chosen', async ({ page }) => {
+            await page.goto(`${W}/select`);
+            await expect(page.getByRole('option', { name: 'Germany (unavailable)' })).toBeDisabled();
+            const error = await page.getByLabel('Country').selectOption('de', { timeout: 1000 }).catch((e) => e);
+            expect(error.message).toContain('Timeout');
+          });
+      - type: paragraph
+        text: A custom drop-down built from a button and a list. selectOption fails with "Element is not a <select> element";
+          click the toggle, then the option by role.
+      - type: code
+        language: typescript
+        caption: 'Worked example 5 — custom drop-downs are not <select>: click instead'
+        code: |
+          test('custom drop-downs are not <select>: click instead', async ({ page }) => {
+            await page.goto(`${W}/dropdown`);
+            const error = await page.getByRole('button', { name: 'Choose a fruit' }).selectOption('mango', { timeout: 1000 }).catch((e) => e);
+            expect(error.message).toContain('Element is not a <select> element');
+            await page.getByRole('button', { name: 'Choose a fruit' }).click();
+            await page.getByRole('option', { name: 'Mango' }).click();
+            await expect(page.locator('#chosen-fruit')).toHaveText('mango');
+          });
+      - type: paragraph
+        text: 'The complete file, ready to run:'
+      - type: code
+        language: typescript
+        caption: tests/select-option.spec.ts
+        code: |
+          import { test, expect } from '@playwright/test';
+
+          const W = 'http://localhost:3453';
+
+          test('by value, by label, by index', async ({ page }) => {
+            await page.goto(`${W}/select`);
+            const country = page.getByLabel('Country');
+            await country.selectOption('uk');                      // value
+            await expect(page.locator('#country-result')).toHaveText('uk');
+            await country.selectOption({ label: 'Netherlands' });  // visible text
+            await expect(country).toHaveValue('nl');
+            await country.selectOption({ index: 1 });              // position (0 is "Choose…")
+            await expect(country).toHaveValue('in');
+          });
+
+          test('selectOption returns what was selected', async ({ page }) => {
+            await page.goto(`${W}/select`);
+            expect(await page.getByLabel('Country').selectOption({ label: 'United States' })).toEqual(['us']);
+          });
+
+          test('multi-select: an array replaces the whole selection', async ({ page }) => {
+            await page.goto(`${W}/select`);
+            const langs = page.getByLabel('Languages');
+            await expect(langs).toHaveValues(['python']); // preselected
+            // one array may not mix strings and objects: use objects throughout
+            await langs.selectOption([{ value: 'java' }, { label: 'TypeScript' }]);
+            await expect(langs).toHaveValues(['java', 'ts']);
+            await langs.selectOption([]); // clear the selection
+            await expect(langs).toHaveValues([]);
+          });
+
+          test('a disabled option cannot be chosen', async ({ page }) => {
+            await page.goto(`${W}/select`);
+            await expect(page.getByRole('option', { name: 'Germany (unavailable)' })).toBeDisabled();
+            const error = await page.getByLabel('Country').selectOption('de', { timeout: 1000 }).catch((e) => e);
+            expect(error.message).toContain('Timeout');
+          });
+
+          test('custom drop-downs are not <select>: click instead', async ({ page }) => {
+            await page.goto(`${W}/dropdown`);
+            const error = await page.getByRole('button', { name: 'Choose a fruit' }).selectOption('mango', { timeout: 1000 }).catch((e) => e);
+            expect(error.message).toContain('Element is not a <select> element');
+            await page.getByRole('button', { name: 'Choose a fruit' }).click();
+            await page.getByRole('option', { name: 'Mango' }).click();
+            await expect(page.locator('#chosen-fruit')).toHaveText('mango');
+          });
+      - type: table
+        caption: When a tester uses these
+        headers:
+        - Case
+        - When a tester uses it
+        - Typical failure
+        rows:
+        - - value
+          - Stable data-driven tests
+          - Values differ between environments (ids)
+        - - label
+          - Readable tests, translation checks
+          - Label text changes in copy edits
+        - - index
+          - First/last option checks
+          - Order changes
+        - - multi
+          - Skills, tags, permissions
+          - Mixing strings and objects in one array
+        - - custom drop-down
+          - Component-library selects
+          - Using selectOption → "not a <select> element"
+    common_mistakes:
+      blocks:
+      - type: list
+        items:
+        - Clicking a native `<select>` and then an option — native option lists are not part of the page; use selectOption.
+        - Asserting the label with `toHaveValue` — it checks the value.
+        - Forgetting that a multi-select array replaces, not adds.
+    exercises_beginner:
+      blocks:
+      - type: exercise
+        prompt: Choose India by label and assert the result text.
+        solution: '`selectOption({ label: ''India'' })`, then `expect(page.locator(''#country-result'')).toHaveText(''in'')`.'
+      - type: exercise
+        prompt: Select Java and Kotlin together.
+        solution: '`await page.getByLabel(''Languages'').selectOption([''java'', ''kotlin'']);`'
+    topic_assessment:
+      blocks:
+      - type: qa
+        items:
+        - q: What does selectOption return?
+          a: An array of the selected values.
+        - q: How do you clear a multi-select?
+          a: '`selectOption([])`.'
+        - q: What error does selectOption give on a custom drop-down?
+          a: '"Element is not a <select> element".'
+  intermediate:
+    internals:
+      blocks:
+      - type: paragraph
+        text: selectOption waits for the select and the matching options to be present and enabled, sets `selected` on them,
+          and fires `input` and `change` events, so frameworks update. Matching by plain string tries value first, then label.
+    practical_implementation:
+      blocks:
+      - type: steps
+        items:
+        - title: Detect the widget
+          text: Native select → selectOption. Button + listbox → click + `getByRole('option')`.
+        - title: Page-object method
+          text: Hide the difference behind `chooseCountry(name)` so tests do not change when the widget does.
+    scenarios:
+      blocks:
+      - type: qa
+        items:
+        - q: A redesign swaps the native country select for a searchable combobox.
+          a: 'The page-object method changes to: click, type the name, choose the option; tests stay the same.'
+    common_mistakes:
+      blocks:
+      - type: list
+        items:
+        - Waiting for options to load with sleeps — assert the option exists with `toBeAttached` first if needed.
+    exercises_intermediate:
+      blocks:
+      - type: exercise
+        prompt: Write a page-object method that works for both the native select and the custom fruit drop-down.
+        solution: 'Check `await locator.evaluate(el => el.tagName)`: if `SELECT`, use selectOption; otherwise click it and
+          click `getByRole(''option'', { name })`.'

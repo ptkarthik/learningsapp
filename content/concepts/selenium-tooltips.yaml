@@ -1,0 +1,214 @@
+slug: selenium-tooltips
+title: Selenium Tooltips — Native title Attributes and Custom role=tooltip Pop-ups
+summary: 'Read native tooltips from the title attribute and test custom tooltips: hover, wait for the tooltip, follow aria-describedby,
+  and check that it hides again.'
+baseDifficulty: intermediate
+estMinutes: 20
+technologies:
+- selenium
+- java
+- python
+techVersionNote: Selenium 4.54.0 (Java and Python), JUnit 6.1.3, Surefire 3.6.1, Java 21 (release 17), pytest 9.2.0, Chrome
+  158 headless.
+provenance:
+  authorKind: ai
+  model: claude-opus-5-5
+  promptVersion: deep-selenium-1
+prerequisites:
+- slug: selenium-actions-mouse
+  strength: recommended
+- slug: selenium-practice-widgets-site
+  strength: recommended
+objectives:
+  beginner:
+  - Read native and custom tooltips.
+references:
+- url: https://www.w3.org/WAI/ARIA/apg/patterns/tooltip/
+  title: Tooltip pattern
+  publisher: W3C WAI
+  isOfficial: true
+- url: https://www.selenium.dev/documentation/webdriver/
+  title: WebDriver documentation
+  publisher: Selenium
+  isOfficial: true
+levels:
+  beginner:
+    what_is:
+      blocks:
+      - type: paragraph
+        text: A native tooltip is the browser's small box for an element's `title` attribute; it is never part of the page,
+          so you read the attribute. A custom tooltip is a page element (often `role="tooltip"`) shown on hover or focus and
+          linked with `aria-describedby`.
+    why_exists:
+      blocks:
+      - type: paragraph
+        text: Tooltips carry rules users need ("Your password must have 12 characters"). Testers check the text, that it appears
+          on hover and on keyboard focus, and that it goes away.
+    simple_explanation:
+      blocks:
+      - type: table
+        headers:
+        - Kind
+        - How to test
+        rows:
+        - - Native (title)
+          - '`el.getDomAttribute("title")` — do not hover, the browser draws it outside the DOM'
+        - - Custom
+          - Hover with Actions, wait for visibility, read text; move away and wait for invisibility
+        - - Accessible link
+          - Follow `aria-describedby` from the trigger to the tooltip id
+    practical_implementation:
+      blocks:
+      - type: callout
+        tone: note
+        text: 'Run the practice widgets site first (`node practice-widgets.mjs`, lesson selenium-practice-widgets-site). The
+          tests read its address from the `WIDGETS_URL` environment variable and default to http://localhost:3335. Java: `mvn
+          test -Dtest=ClassName`. Python: `pip install selenium pytest`, then `pytest tests/` from the project folder.'
+      - type: code
+        language: xml
+        caption: pom.xml
+        code: |
+          <?xml version="1.0" encoding="UTF-8"?>
+          <project xmlns="http://maven.apache.org/POM/4.0.0">
+            <modelVersion>4.0.0</modelVersion>
+            <groupId>com.example</groupId>
+            <artifactId>widget-tests</artifactId>
+            <version>1.0-SNAPSHOT</version>
+
+            <properties>
+              <maven.compiler.release>17</maven.compiler.release>
+              <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
+            </properties>
+
+            <dependencies>
+              <dependency>
+                <groupId>org.seleniumhq.selenium</groupId>
+                <artifactId>selenium-java</artifactId>
+                <version>4.54.0</version>
+                <scope>test</scope>
+              </dependency>
+              <dependency>
+                <groupId>org.junit.jupiter</groupId>
+                <artifactId>junit-jupiter</artifactId>
+                <version>6.1.3</version>
+                <scope>test</scope>
+              </dependency>
+            </dependencies>
+
+            <build>
+              <plugins>
+                <plugin>
+                  <groupId>org.apache.maven.plugins</groupId>
+                  <artifactId>maven-surefire-plugin</artifactId>
+                  <version>3.6.1</version>
+                </plugin>
+              </plugins>
+            </build>
+          </project>
+      - type: code
+        language: java
+        caption: src/test/java/com/example/widgets/WidgetsBase.java
+        code: |
+          package com.example.widgets;
+
+          import java.time.Duration;
+          import org.junit.jupiter.api.AfterEach;
+          import org.junit.jupiter.api.BeforeEach;
+          import org.openqa.selenium.WebDriver;
+          import org.openqa.selenium.chrome.ChromeDriver;
+          import org.openqa.selenium.chrome.ChromeOptions;
+          import org.openqa.selenium.support.ui.WebDriverWait;
+
+          /** Starts a headless Chrome for each test and points it at the practice widgets site. */
+          abstract class WidgetsBase {
+
+              static final String BASE_URL = System.getenv().getOrDefault("WIDGETS_URL", "http://localhost:3335");
+              WebDriver driver;
+              WebDriverWait wait;
+
+              ChromeOptions options() {
+                  return new ChromeOptions().addArguments("--headless=new", "--window-size=1280,900");
+              }
+
+              @BeforeEach
+              void startBrowser() {
+                  driver = new ChromeDriver(options());
+                  wait = new WebDriverWait(driver, Duration.ofSeconds(5));
+              }
+
+              @AfterEach
+              void quitBrowser() {
+                  if (driver != null) {
+                      driver.quit();
+                  }
+              }
+
+              void open(String path) {
+                  driver.get(BASE_URL + path);
+              }
+          }
+      - type: code
+        language: java
+        caption: src/test/java/com/example/widgets/TooltipTest.java
+        code: |
+          package com.example.widgets;
+
+          import static org.junit.jupiter.api.Assertions.assertEquals;
+
+          import org.junit.jupiter.api.Test;
+          import org.openqa.selenium.By;
+          import org.openqa.selenium.WebElement;
+          import org.openqa.selenium.interactions.Actions;
+          import org.openqa.selenium.support.ui.ExpectedConditions;
+
+          class TooltipTest extends WidgetsBase {
+
+              @Test
+              void readNativeAndCustomTooltips() {
+                  open("/tooltip");
+                  assertEquals("Saves your draft", driver.findElement(By.id("native-tip")).getDomAttribute("title")); // never rendered in the DOM
+
+                  WebElement icon = driver.findElement(By.id("info-icon"));
+                  new Actions(driver).moveToElement(icon).perform();
+                  WebElement tip = wait.until(ExpectedConditions.visibilityOfElementLocated(By.id(icon.getDomAttribute("aria-describedby"))));
+                  assertEquals("Your password must have 12 characters", tip.getText());
+
+                  new Actions(driver).moveByOffset(300, 300).perform();                  // move away: it hides again
+                  wait.until(ExpectedConditions.invisibilityOf(tip));
+              }
+          }
+      - type: callout
+        tone: tip
+        text: 'When a tester uses this: Locate the tooltip through the trigger''s aria-describedby, not by its position —
+          that also tests the accessibility link. Test focus as well as hover (`element.sendKeys("")` or Tab), because keyboard
+          users never hover.'
+    common_mistakes:
+      blocks:
+      - type: list
+        items:
+        - '**Waiting for a native tooltip to appear** → `TimeoutException`; it is not in the DOM.'
+        - '**Reading the custom tooltip before its show delay (200 ms here)** → empty text or `NoSuchElementException`.'
+        - '**Leaving the mouse over the trigger** — later screenshots include the tooltip.'
+    exercises_beginner:
+      blocks:
+      - type: exercise
+        prompt: Show the custom tooltip on /tooltip without the mouse.
+        solution: 'Focus #info-icon (it has tabindex=0), e.g. click elsewhere then press Tab until it is active, and wait
+          for #custom-tip to be visible.'
+    topic_assessment:
+      blocks:
+      - type: qa
+        items:
+        - q: How do you read a native tooltip?
+          a: Read the element's title attribute with getDomAttribute("title").
+  intermediate:
+    scenarios:
+      blocks:
+      - type: paragraph
+        text: A redesign replaced title attributes with a custom tooltip component that appeared only on mouse hover. A focus-based
+          tooltip test failed, the team added focus handling, and keyboard users got the help text back.
+    exercises_intermediate:
+      blocks:
+      - type: exercise
+        prompt: Assert that the tooltip and the trigger are linked for assistive technology.
+        solution: '`assertEquals("custom-tip", icon.getDomAttribute("aria-describedby"))` and `assertEquals("tooltip", tip.getAriaRole())`.'

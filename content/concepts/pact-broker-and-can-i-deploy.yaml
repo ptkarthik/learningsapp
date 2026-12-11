@@ -1,0 +1,151 @@
+slug: pact-broker-and-can-i-deploy
+title: 'Pact: Pact Broker, Versions, Environments and can-i-deploy'
+summary: How teams share pacts and verification results through a Pact Broker, how versions, branches and environments are recorded, how can-i-deploy decides whether a release is safe, and how this fits into CI/CD pipelines.
+baseDifficulty: intermediate
+estMinutes: 35
+technologies:
+- api-testing
+- java
+techVersionNote: Pact JVM 4.7.7 (junit5 consumer/provider, Pact spec V4), JUnit 6.1.3 via junit-bom, Java 17+. Not yet run (audit pending).
+provenance:
+  authorKind: ai
+  model: claude-opus-5-5
+  promptVersion: deep-api-2
+prerequisites:
+- slug: pact-consumer-tests
+  strength: required
+- slug: wiremock-stubbing-and-request-matching
+  strength: recommended
+objectives:
+  beginner:
+  - Explain what the Pact Broker stores.
+  - Publish pacts and results with versions and branches.
+  - Use can-i-deploy and record-deployment in a pipeline.
+references:
+- url: https://docs.pact.io/
+  title: Pact documentation
+  publisher: Pact Foundation
+  isOfficial: true
+- url: https://docs.pact.io/implementation_guides/jvm/provider/junit5
+  title: Pact JVM — JUnit 5 provider
+  publisher: Pact Foundation
+  isOfficial: true
+levels:
+  beginner:
+    what_is:
+      blocks:
+      - type: paragraph
+        text: 'Copying pact files between repositories does not scale. A **Pact Broker** (open source, or the hosted PactFlow) stores every pact by consumer version, every verification result by provider version, plus **branches** and **environments** (which versions run in test, production). From that matrix, **can-i-deploy** answers: "is version X of this service compatible with everything already in production?" — the gate that makes contract testing safe for independent releases.'
+    why_exists:
+      blocks:
+      - type: heading
+        text: When a tester uses this
+      - type: list
+        items:
+        - Several teams releasing services independently.
+        - CI/CD pipelines that need an automatic compatibility gate.
+        - Seeing which consumers use an API before changing it.
+    simple_explanation:
+      blocks:
+      - type: steps
+        items:
+        - title: Consumer CI
+          text: Run consumer tests → publish pact with version (git SHA) and branch
+        - title: Broker webhook
+          text: Triggers provider verification for the changed pact
+        - title: Provider CI
+          text: Verify pacts for main branch and deployed versions → publish results
+        - title: Before deploy
+          text: can-i-deploy --pacticipant shop --version SHA --to-environment production
+        - title: After deploy
+          text: record-deployment --pacticipant shop --version SHA --environment production
+      - type: callout
+        tone: note
+        text: This lesson describes the broker workflow; it is not part of the local practice labs. You can run a broker locally with the `pactfoundation/pact-broker` Docker image and a database if you want to try it.
+    practical_implementation:
+      blocks:
+      - type: code
+        language: bash
+        caption: Publishing and gating with the Pact CLI (Example 1)
+        code: |+
+          # consumer pipeline, after consumer tests
+          pact-broker publish target/pacts --consumer-app-version "$GIT_SHA" --branch "$GIT_BRANCH" \
+            --broker-base-url "$PACT_BROKER_URL" --broker-token "$PACT_BROKER_TOKEN"
+
+          # before deploying the consumer to production
+          pact-broker can-i-deploy --pacticipant shop --version "$GIT_SHA" --to-environment production \
+            --broker-base-url "$PACT_BROKER_URL" --broker-token "$PACT_BROKER_TOKEN" --retry-while-unknown 6 --retry-interval 10
+
+          # after a successful deployment
+          pact-broker record-deployment --pacticipant shop --version "$GIT_SHA" --environment production \
+            --broker-base-url "$PACT_BROKER_URL" --broker-token "$PACT_BROKER_TOKEN"
+
+      - type: code
+        language: bash
+        caption: Provider verification publishing results (Example 2)
+        code: |+
+          mvn test -Dtest=BooksApiProviderPactTest \
+            -Dpact.verifier.publishResults=true -Dpact.provider.version="$GIT_SHA" -Dpact.provider.branch="$GIT_BRANCH"
+
+      - type: table
+        caption: 'The broker matrix (Example 3: how can-i-deploy reads it)'
+        headers:
+        - shop version
+        - books-api version
+        - Verified?
+        - books-api in production?
+        rows:
+        - - a1b2
+          - 9f00
+          - 'yes'
+          - 'yes'
+        - - c3d4 (new)
+          - 9f00
+          - no — new field `isbn` missing
+          - 'yes'
+      - type: paragraph
+        text: 'can-i-deploy for shop `c3d4` to production answers **no**: the production books-api (9f00) failed its pact. The shop team waits for books-api to add `isbn` and deploy, or removes the expectation.'
+      - type: code
+        language: yaml
+        caption: Pipeline outline (Example 4)
+        code: |+
+          stages: [test, publish, verify, gate, deploy]
+          consumer-test:   { stage: test,    script: mvn test -Dtest=*PactTest }
+          publish-pacts:   { stage: publish, script: pact-broker publish target/pacts --consumer-app-version $SHA --branch $BRANCH }
+          can-i-deploy:    { stage: gate,    script: pact-broker can-i-deploy --pacticipant shop --version $SHA --to-environment production }
+          deploy:          { stage: deploy,  script: ./deploy.sh && pact-broker record-deployment --pacticipant shop --version $SHA --environment production }
+
+    common_mistakes:
+      blocks:
+      - type: list
+        items:
+        - '**Versioning pacts with a fixed number** (1.0.0) instead of the commit SHA — the matrix becomes meaningless.'
+        - '**Skipping record-deployment** — can-i-deploy then does not know what is in production.'
+        - '**Using can-i-deploy only for consumers.** Providers must check too before they deploy.'
+        - '**Treating the broker as optional documentation.** Without the gate, broken pairs still reach production.'
+    exercises_beginner:
+      blocks:
+      - type: exercise
+        prompt: The books-api team wants to remove the `available` field. Using the broker, how do they find out whether it is safe?
+        solution: |
+          Check which consumer versions in deployed environments use `available` (the broker shows pacts per consumer and environment). Remove the field on a branch and run verification against pacts from deployed and main-branch consumer versions; `can-i-deploy --pacticipant books-api --version <new SHA> --to-environment production` will say no while any deployed consumer still expects the field.
+    interview_questions:
+      blocks:
+      - type: qa
+        items:
+        - q: What does the Pact Broker store?
+          a: Pacts by consumer version, verification results by provider version, branches, tags and which versions are deployed in which environments.
+        - q: What does can-i-deploy check?
+          a: Whether the given version has successful verification results with the versions of its integration partners in the target environment.
+        - q: Why use the git SHA as version?
+          a: It identifies exactly which code produced the pact or verified it, making the compatibility matrix reliable.
+    topic_assessment:
+      blocks:
+      - type: qa
+        items:
+        - q: Command that gates a deployment?
+          a: '`can-i-deploy`.'
+        - q: Command that records a deployment?
+          a: '`record-deployment`.'
+        - q: Hosted commercial broker product?
+          a: PactFlow.

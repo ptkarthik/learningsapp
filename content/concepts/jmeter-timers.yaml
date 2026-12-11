@@ -1,0 +1,252 @@
+slug: jmeter-timers
+title: 'JMeter: Timers — Think Time, Pacing and Throughput Control'
+summary: 'Timers add realistic pauses and control request rates: Constant, Uniform Random and Gaussian timers for think time,
+  Constant Throughput and Precise Throughput timers for pacing, and the scoping rules that decide which sampler waits.'
+baseDifficulty: intermediate
+estMinutes: 30
+technologies:
+- performance-testing
+- java
+techVersionNote: JMeter 5.6.3 (Java 21, eclipse-temurin:21-jre) in Docker 29.10.1, non-GUI mode against the practice API;
+  plans run on 2026-12-07.
+provenance:
+  authorKind: ai
+  model: claude-opus-5-5
+  promptVersion: deep-devops-1
+prerequisites:
+- slug: load-testing-with-jmeter
+  strength: recommended
+- slug: jmeter-thread-groups
+  strength: recommended
+objectives:
+  beginner:
+  - Add think time with random timers.
+  - Explain timer scoping.
+  intermediate:
+  - Pace load with throughput timers.
+  - Relate think time, users and throughput.
+references:
+- url: https://jmeter.apache.org/usermanual/component_reference.html#timers
+  title: Timers
+  publisher: Apache JMeter
+  isOfficial: true
+- url: https://jmeter.apache.org/usermanual/component_reference.html#Precise_Throughput_Timer
+  title: Precise Throughput Timer
+  publisher: Apache JMeter
+  isOfficial: true
+- url: https://jmeter.apache.org/usermanual/component_reference.html#Constant_Throughput_Timer
+  title: Constant Throughput Timer
+  publisher: Apache JMeter
+  isOfficial: true
+levels:
+  beginner:
+    what_is:
+      blocks:
+      - type: paragraph
+        text: A **timer** delays samplers in its scope. Think-time timers make virtual users behave like people who read before
+          clicking; throughput timers pace users to hit a target rate.
+    why_exists:
+      blocks:
+      - type: paragraph
+        text: Without timers each thread fires requests back to back; 10 threads can produce hundreds of requests per second
+          — a stress test you did not intend.
+      - type: callout
+        tone: tip
+        text: 'Matching a production mix: "500 users, each request every 5–10 s", or "exactly 20 orders per second".'
+        title: When a tester uses this
+    analogy:
+      blocks:
+      - type: paragraph
+        text: Think time is a shopper looking at shelves between picking items; a throughput timer is a turnstile that lets
+          in only so many shoppers per minute.
+    simple_explanation:
+      blocks:
+      - type: table
+        headers:
+        - Timer
+        - Delay
+        rows:
+        - - Constant Timer
+          - Fixed ms
+        - - Uniform Random Timer
+          - Constant offset + random 0..range
+        - - Gaussian Random Timer
+          - Offset ± normal distribution
+        - - Poisson Random Timer
+          - Poisson-distributed
+        - - Constant Throughput Timer
+          - Delays to reach N samples per **minute** (approximate)
+        - - Precise Throughput Timer
+          - Schedules to reach N samples per period, accurate, with random arrivals
+        - - Synchronizing Timer
+          - Holds threads until N are waiting, then releases together (spike)
+    practical_implementation:
+      blocks:
+      - type: paragraph
+        text: All examples use one test plan, `books-journey.jmx`, against the practice books API from the API testing lessons
+          (running in a container named `ddo-api` on port 3480, on a Docker network `ddo-perf`). JMeter itself runs from a
+          small image so every reader gets the same version.
+      - type: heading
+        text: Worked example 1 — think time inside a transaction
+      - type: code
+        language: xml
+        caption: 'Uniform Random Timer: 100 ms + 0–200 ms'
+        code: |
+          <UniformRandomTimer guiclass="UniformRandomTimerGui" testclass="UniformRandomTimer" testname="Think time 100-300 ms">
+            <stringProp name="ConstantTimer.delay">100</stringProp>
+            <stringProp name="RandomTimer.range">200</stringProp>
+          </UniformRandomTimer>
+          <hashTree/>
+      - type: paragraph
+        text: 'Placed as a child of the Transaction Controller, the timer applies to **each sampler** in that controller:
+          both `GET /books` and `GET /books/:id` wait 100–300 ms before they run.'
+      - type: code
+        language: bash
+        caption: Run the plan in non-GUI mode, write results and the HTML dashboard
+        code: |
+          docker build -t ddo-jmeter:5.6.3 .
+          docker run --rm --network ddo-perf -v "$PWD:/work" ddo-jmeter:5.6.3 \
+            -n -t books-journey.jmx -Jhost=ddo-api -Jport=3480 -Jusers=3 -Jloops=4 \
+            -l results.jtl -e -o report
+      - type: code
+        language: text
+        caption: Last summariser line of the run
+        code: |
+          summary =     91 in 00:00:04 =   21.6/s Avg:     3 Min:     1 Max:   105 Err:     0 (0.00%)
+      - type: paragraph
+        text: With 3 users and 4 loops, the run took 4 s even though average response time was 3 ms — think time dominates,
+          just as in real usage.
+      - type: heading
+        text: Worked example 2 — scope rules in a picture
+      - type: code
+        language: text
+        caption: Who waits?
+        code: |
+          Thread Group
+          ├── Timer A            ← applies to every sampler in the group
+          ├── Sampler 1          waits A
+          └── Transaction
+              ├── Timer B        ← applies to samplers in the transaction
+              ├── Sampler 2      waits A + B
+              └── Sampler 3      waits A + B, plus C
+                  └── Timer C    ← child of Sampler 3: only Sampler 3
+      - type: heading
+        text: Worked example 3 — pacing to a rate
+      - type: code
+        language: text
+        caption: Precise Throughput Timer settings (not run)
+        code: |
+          Target throughput: 600   Throughput period: 60 s   → 10 samples/s
+          Test duration: 600 s     Number of threads in batch: 1
+          Place it under the Thread Group (applies per sampler) or under one sampler to pace only that one.
+    common_mistakes:
+      blocks:
+      - type: list
+        items:
+        - A timer at thread-group level when you meant one pause per iteration — it delays every sampler.
+        - Timer placed after samplers expecting it to run "between" them; timers always run before each sampler in scope,
+          regardless of position.
+        - No think time at all, then extrapolating the result to real users.
+        - Including timer time in transaction times.
+        - Constant Throughput Timer with too few threads — it can only slow down, never speed up.
+    exercises_beginner:
+      blocks:
+      - type: exercise
+        prompt: Add one 3–7 s think time per iteration (not per request).
+        solution: Use a Flow Control Action sampler with a Uniform Random Timer as its child (3000 + 4000 range) at the end
+          of the iteration; the Flow Control Action is not recorded.
+      - type: exercise
+        prompt: 100 users, each iteration takes 0.5 s of requests and 9.5 s of think time. Throughput?
+        solution: 100 / 10 s = 10 iterations per second.
+    interview_questions:
+      blocks:
+      - type: qa
+        items:
+        - q: What is think time and why add it?
+          a: Pauses representing users reading or typing. Without it few threads produce unrealistic request rates and the
+            concurrency/throughput relationship is wrong.
+        - q: When does a timer run?
+          a: Before each sampler in its scope, after pre-processors; all timers in scope add up.
+        - q: Constant Throughput vs Precise Throughput Timer?
+          a: Constant is per minute and approximate (adjusts delays based on recent rate); Precise schedules arrivals for
+            an exact count over a period. Both can only slow threads down.
+    topic_assessment:
+      blocks:
+      - type: qa
+        items:
+        - q: A Uniform Random Timer with delay 100 and range 200 waits how long?
+          a: Between 100 and 300 ms.
+        - q: Two timers in scope of one sampler?
+          a: Delays add up.
+        - q: Can a throughput timer push more load than threads allow?
+          a: No; it only delays. Add threads if the target is not reached.
+  intermediate:
+    internals:
+      blocks:
+      - type: paragraph
+        text: Before each sampler, JMeter collects timers in scope, sums their delays, and sleeps. Throughput timers calculate
+          the delay from a target and the observed rate (Constant Throughput) or from a pre-computed schedule (Precise Throughput).
+      - type: paragraph
+        text: '**Little''s Law** links the numbers: concurrent users = throughput × (response time + think time). For 20 req/s
+          with 0.2 s responses and 4.8 s think time you need 20 × 5 = 100 users.'
+    practical_implementation:
+      blocks:
+      - type: heading
+        text: Sizing with Little's Law
+      - type: table
+        headers:
+        - Target
+        - Response time
+        - Think time
+        - Users needed
+        rows:
+        - - 20 req/s
+          - 0.2 s
+          - 4.8 s
+          - '100'
+        - - 50 req/s
+          - 0.5 s
+          - 1.5 s
+          - '100'
+        - - 5 req/s
+          - 1 s
+          - 9 s
+          - '50'
+      - type: heading
+        text: Spike with Synchronizing Timer (not run)
+      - type: code
+        language: text
+        caption: Release 50 users at once
+        code: |
+          Synchronizing Timer: Number of Simulated Users to Group by = 50, Timeout = 10000 ms
+    scenarios:
+      blocks:
+      - type: steps
+        items:
+        - title: Target 50 req/s, achieved 32 req/s
+          text: Not enough threads for the response time + think time. Use Little's Law to add threads; timers cannot speed
+            up.
+        - title: Response times look great at 1000 users
+          text: Think time of 30 s per request means only ~33 req/s. Compare to production rate before celebrating.
+    common_mistakes:
+      blocks:
+      - type: list
+        items:
+        - Using Synchronizing Timer with a group size larger than the thread count — threads wait until the timeout.
+        - Throughput timer in "this thread only" mode with many threads, multiplying the rate.
+    exercises_intermediate:
+      blocks:
+      - type: exercise
+        prompt: 'Production: 36 000 searches per hour, average response 300 ms, users think 9.7 s between searches. Users
+          and settings?'
+        solution: Rate = 10/s; users = 10 × (0.3 + 9.7) = 100. Thread group 100 users, Uniform Random Timer about 8 000 +
+          3 400 range (mean ≈ 9.7 s).
+    interview_questions:
+      blocks:
+      - type: qa
+        items:
+        - q: Explain Little's Law for load testing.
+          a: 'N = X × (R + Z): users equal throughput times the sum of response time and think time. It tells you how many
+            threads are needed to reach a rate, and shows a closed model''s throughput drops as R grows.'
+        - q: How would you simulate a flash sale spike?
+          a: Synchronizing Timer releasing many threads at once, or an Open Model schedule with a sharp `rate()` jump.

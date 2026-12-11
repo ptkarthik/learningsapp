@@ -1,0 +1,270 @@
+slug: selenium-exception-staleelementreference
+title: Selenium StaleElementReferenceException — Causes and Fixes
+summary: Why an element you found a moment ago is suddenly "stale" — re-rendering, refresh, navigation — and how to find it
+  again or wait for the change.
+baseDifficulty: intermediate
+estMinutes: 20
+technologies:
+- selenium
+- java
+- python
+techVersionNote: Selenium 4.54.0 (Java and Python), JUnit 6.1.3, Surefire 3.6.1, Java 21 (release 17), pytest 9.2.0, Chrome
+  158 headless.
+provenance:
+  authorKind: ai
+  model: claude-opus-5-5
+  promptVersion: deep-selenium-1
+prerequisites:
+- slug: selenium-exceptions-catalogue
+  strength: recommended
+- slug: selenium-wait-fluentwait
+  strength: recommended
+- slug: selenium-practice-widgets-site
+  strength: recommended
+objectives:
+  beginner:
+  - Recognise the causes of Stale Element Reference and fix each one.
+references:
+- url: https://www.selenium.dev/documentation/webdriver/troubleshooting/errors/
+  title: Understanding common errors
+  publisher: Selenium
+  isOfficial: true
+- url: https://www.selenium.dev/selenium/docs/api/java/org/openqa/selenium/package-summary.html
+  title: 'Selenium Java API: exceptions'
+  publisher: Selenium
+  isOfficial: true
+levels:
+  beginner:
+    what_is:
+      blocks:
+      - type: paragraph
+        text: A WebElement is a reference to one DOM node. When that node is removed (the list is re-rendered, the page reloads,
+          a framework replaces the component), the reference is stale and any method call throws `StaleElementReferenceException`.
+    why_exists:
+      blocks:
+      - type: paragraph
+        text: 'Modern front ends re-render constantly: after sorting, filtering, paging or any state change. Tests that store
+          elements in variables or page-object fields meet this exception often.'
+    simple_explanation:
+      blocks:
+      - type: table
+        headers:
+        - Cause
+        - How to recognise it
+        - Fix
+        rows:
+        - - List or table re-rendered
+          - Fails right after sort/filter/refresh actions
+          - Find the element again after the action
+        - - Page reloaded or navigated
+          - Fails after submit or refresh
+          - Locate elements after navigation, not before
+        - - Element replaced by the framework
+          - Same id, new node
+          - Wait with stalenessOf(old), then find again
+        - - Cached elements in page objects
+          - Fields filled once in the constructor
+          - Store By locators; find elements on use
+    practical_implementation:
+      blocks:
+      - type: callout
+        tone: note
+        text: 'Run the practice widgets site first (`node practice-widgets.mjs`, lesson selenium-practice-widgets-site). The
+          tests read its address from the `WIDGETS_URL` environment variable and default to http://localhost:3335. Java: `mvn
+          test -Dtest=ClassName`. Python: `pip install selenium pytest`, then `pytest tests/` from the project folder.'
+      - type: code
+        language: xml
+        caption: pom.xml
+        code: |
+          <?xml version="1.0" encoding="UTF-8"?>
+          <project xmlns="http://maven.apache.org/POM/4.0.0">
+            <modelVersion>4.0.0</modelVersion>
+            <groupId>com.example</groupId>
+            <artifactId>widget-tests</artifactId>
+            <version>1.0-SNAPSHOT</version>
+
+            <properties>
+              <maven.compiler.release>17</maven.compiler.release>
+              <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
+            </properties>
+
+            <dependencies>
+              <dependency>
+                <groupId>org.seleniumhq.selenium</groupId>
+                <artifactId>selenium-java</artifactId>
+                <version>4.54.0</version>
+                <scope>test</scope>
+              </dependency>
+              <dependency>
+                <groupId>org.junit.jupiter</groupId>
+                <artifactId>junit-jupiter</artifactId>
+                <version>6.1.3</version>
+                <scope>test</scope>
+              </dependency>
+            </dependencies>
+
+            <build>
+              <plugins>
+                <plugin>
+                  <groupId>org.apache.maven.plugins</groupId>
+                  <artifactId>maven-surefire-plugin</artifactId>
+                  <version>3.6.1</version>
+                </plugin>
+              </plugins>
+            </build>
+          </project>
+      - type: code
+        language: java
+        caption: src/test/java/com/example/widgets/WidgetsBase.java
+        code: |
+          package com.example.widgets;
+
+          import java.time.Duration;
+          import org.junit.jupiter.api.AfterEach;
+          import org.junit.jupiter.api.BeforeEach;
+          import org.openqa.selenium.WebDriver;
+          import org.openqa.selenium.chrome.ChromeDriver;
+          import org.openqa.selenium.chrome.ChromeOptions;
+          import org.openqa.selenium.support.ui.WebDriverWait;
+
+          /** Starts a headless Chrome for each test and points it at the practice widgets site. */
+          abstract class WidgetsBase {
+
+              static final String BASE_URL = System.getenv().getOrDefault("WIDGETS_URL", "http://localhost:3335");
+              WebDriver driver;
+              WebDriverWait wait;
+
+              ChromeOptions options() {
+                  return new ChromeOptions().addArguments("--headless=new", "--window-size=1280,900");
+              }
+
+              @BeforeEach
+              void startBrowser() {
+                  driver = new ChromeDriver(options());
+                  wait = new WebDriverWait(driver, Duration.ofSeconds(5));
+              }
+
+              @AfterEach
+              void quitBrowser() {
+                  if (driver != null) {
+                      driver.quit();
+                  }
+              }
+
+              void open(String path) {
+                  driver.get(BASE_URL + path);
+              }
+          }
+      - type: code
+        language: python
+        caption: tests/conftest.py
+        code: |
+          import os
+
+          import pytest
+          from selenium import webdriver
+          from selenium.webdriver.support.ui import WebDriverWait
+
+          BASE_URL = os.environ.get("WIDGETS_URL", "http://localhost:3335")
+
+
+          @pytest.fixture
+          def driver():
+              options = webdriver.ChromeOptions()
+              options.add_argument("--headless=new")
+              options.add_argument("--window-size=1280,900")
+              driver = webdriver.Chrome(options=options)
+              yield driver
+              driver.quit()
+
+
+          @pytest.fixture
+          def wait(driver):
+              return WebDriverWait(driver, 5)
+
+
+          @pytest.fixture
+          def open_page(driver):
+              return lambda path: driver.get(BASE_URL + path)
+      - type: code
+        language: java
+        caption: src/test/java/com/example/widgets/StaleElementReferenceTest.java
+        code: |
+          package com.example.widgets;
+
+          import static org.junit.jupiter.api.Assertions.assertEquals;
+          import static org.junit.jupiter.api.Assertions.assertThrows;
+
+          import org.junit.jupiter.api.Test;
+          import org.openqa.selenium.By;
+          import org.openqa.selenium.StaleElementReferenceException;
+          import org.openqa.selenium.WebElement;
+
+          class StaleElementReferenceTest extends WidgetsBase {
+
+              @Test
+              void staleElementReference() {
+                  open("/dynamic");
+                  WebElement list = driver.findElement(By.id("items"));
+                  driver.findElement(By.id("refresh-list")).click();                                       // the list is replaced
+                  assertThrows(StaleElementReferenceException.class, list::getText);
+                  assertEquals(3, driver.findElements(By.cssSelector("#items li")).size());                // fix: find it again
+              }
+          }
+      - type: code
+        language: python
+        caption: tests/test_staleelementreference.py
+        code: |
+          import pytest
+          from selenium.common.exceptions import StaleElementReferenceException
+          from selenium.webdriver.common.by import By
+
+
+          def test_stale_element_and_the_fix(driver, open_page):
+              open_page("/dynamic")
+              old_list = driver.find_element(By.ID, "items")
+              driver.find_element(By.ID, "refresh-list").click()
+              with pytest.raises(StaleElementReferenceException):
+                  old_list.text
+              assert len(driver.find_elements(By.CSS_SELECTOR, "#items li")) == 3
+      - type: callout
+        tone: tip
+        text: 'When a tester uses this: Read the full message: Selenium names the locator, the element or the other element
+          that got the click. Then decide whether it is a test problem (locator, wait, wrong context) or an application bug.'
+    debugging:
+      blocks:
+      - type: steps
+        items:
+        - title: Read the message
+          text: Note the locator or element in the message and the line of the test.
+        - title: Look at the page
+          text: Take a screenshot or open the page at the same step; is the element there, visible, in a frame?
+        - title: Check timing
+          text: Run the step slowly; if it passes, a wait is missing.
+        - title: Fix the cause
+          text: Change the locator, add the right wait, switch context, or report the bug.
+    common_mistakes:
+      blocks:
+      - type: list
+        items:
+        - '**Catching the exception and retrying blindly in every method** — hides re-render bugs; retry only where re-rendering
+          is expected.'
+        - '**Keeping WebElements in page-object fields** — store locators instead.'
+        - '**Looping over a list of rows while each action re-renders the table** — re-find the rows on each iteration.'
+    exercises_beginner:
+      blocks:
+      - type: exercise
+        prompt: Sort /table by Name and then read the old first-row element. What happens?
+        solution: StaleElementReferenceException — sorting re-renders the tbody. Read the rows again after the click.
+  intermediate:
+    internals:
+      blocks:
+      - type: paragraph
+        text: Each WebElement holds an id assigned by the driver for one node. The W3C spec defines an element as stale when
+          its node is no longer connected to the document (or the document changed). Selenium 4 returns the "stale element
+          reference" error for those ids.
+    scenarios:
+      blocks:
+      - type: paragraph
+        text: A page object stored the Save button in a field. After a validation error the form re-rendered and Save threw
+          stale errors. Replacing the field with a By locator and a find-on-use method fixed the whole page object.

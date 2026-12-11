@@ -1,0 +1,242 @@
+slug: sql-indexes-and-explain
+title: 'SQL: Indexes and EXPLAIN'
+summary: 'How indexes make queries fast and how to check with EXPLAIN: sequential vs index scans, why a function on the column
+  disables an index, expression and composite indexes, and what testers look for in plans.'
+baseDifficulty: intermediate
+estMinutes: 30
+technologies:
+- sql
+techVersionNote: PostgreSQL 18.7 (Docker image postgres:18) with psql. Every query and output shown was run on 2026-12-07
+  against the shop schema.
+provenance:
+  authorKind: ai
+  model: claude-opus-5-5
+  promptVersion: deep-devops-1
+prerequisites:
+- slug: sql-select-and-filtering
+  strength: recommended
+objectives:
+  beginner:
+  - Create an index and see it used with EXPLAIN.
+  - Explain when an index is not used.
+  intermediate:
+  - Create expression and composite indexes.
+  - Spot slow plans during performance testing.
+references:
+- url: https://www.postgresql.org/docs/18/indexes.html
+  title: Indexes
+  publisher: PostgreSQL
+  isOfficial: true
+- url: https://www.postgresql.org/docs/18/using-explain.html
+  title: Using EXPLAIN
+  publisher: PostgreSQL
+  isOfficial: true
+- url: https://www.postgresql.org/docs/18/indexes-expressional.html
+  title: Indexes on expressions
+  publisher: PostgreSQL
+  isOfficial: true
+- url: https://www.postgresql.org/docs/18/indexes-multicolumn.html
+  title: Multicolumn indexes
+  publisher: PostgreSQL
+  isOfficial: true
+levels:
+  beginner:
+    what_is:
+      blocks:
+      - type: paragraph
+        text: An index is a separate sorted structure (B-tree by default) that lets the database find rows without reading
+          the whole table. `EXPLAIN` shows the plan the database chose.
+    why_exists:
+      blocks:
+      - type: paragraph
+        text: A search that takes 2 ms with 100 rows takes 2 seconds with 10 million if it scans the table. Performance bugs
+          often are missing indexes.
+      - type: callout
+        tone: tip
+        text: Investigating a slow API endpoint found by a load test; reviewing a migration that adds a new search filter.
+        title: When a tester uses this
+    analogy:
+      blocks:
+      - type: paragraph
+        text: 'The index at the back of a book: jump to the page instead of reading every page.'
+    simple_explanation:
+      blocks:
+      - type: table
+        headers:
+        - Plan node
+        - Meaning
+        rows:
+        - - Seq Scan
+          - Reads every row
+        - - Index Scan
+          - Uses the index, then fetches rows
+        - - Bitmap Index/Heap Scan
+          - Collects matches from the index, then reads table pages
+        - - Index Only Scan
+          - Answer comes from the index alone
+    practical_implementation:
+      blocks:
+      - type: heading
+        text: Worked example 1 — before and after
+      - type: code
+        language: sql
+        caption: Query
+        code: |
+          CREATE TABLE events AS
+          SELECT g AS id, 'user' || (g % 5000) AS username, now() - g * interval '1 minute' AS at
+          FROM generate_series(1, 100000) g;
+          ANALYZE events;
+          EXPLAIN (COSTS OFF) SELECT * FROM events WHERE username = 'user42';
+          CREATE INDEX idx_events_username ON events (username);
+          EXPLAIN (COSTS OFF) SELECT * FROM events WHERE username = 'user42';
+          EXPLAIN (COSTS OFF) SELECT * FROM events WHERE lower(username) = 'user42';   -- function on the column: index not used
+          \di idx_events_username
+          DROP TABLE events;
+      - type: code
+        language: text
+        caption: Output
+        code: |
+          SELECT 100000
+          ANALYZE
+                        QUERY PLAN
+          ---------------------------------------
+           Seq Scan on events
+             Filter: (username = 'user42'::text)
+          (2 rows)
+
+          CREATE INDEX
+                             QUERY PLAN
+          -------------------------------------------------
+           Bitmap Heap Scan on events
+             Recheck Cond: (username = 'user42'::text)
+             ->  Bitmap Index Scan on idx_events_username
+                   Index Cond: (username = 'user42'::text)
+          (4 rows)
+
+                            QUERY PLAN
+          ----------------------------------------------
+           Seq Scan on events
+             Filter: (lower(username) = 'user42'::text)
+          (2 rows)
+
+                              List of indexes
+           Schema |        Name         | Type  | Owner | Table
+          --------+---------------------+-------+-------+--------
+           public | idx_events_username | index | qa    | events
+          (1 row)
+
+          DROP TABLE
+      - type: heading
+        text: Worked example 2 — expression and composite indexes
+      - type: code
+        language: sql
+        caption: Query
+        code: |
+          CREATE TABLE events AS SELECT g AS id, 'user' || (g % 5000) AS username FROM generate_series(1, 100000) g;
+          CREATE INDEX idx_events_lower ON events (lower(username));
+          ANALYZE events;
+          EXPLAIN (COSTS OFF) SELECT * FROM events WHERE lower(username) = 'user42';
+          CREATE INDEX idx_events_user_id ON events (username, id);
+          EXPLAIN (COSTS OFF) SELECT id FROM events WHERE username = 'user42' AND id > 90000;
+          DROP TABLE events;
+      - type: code
+        language: text
+        caption: Output
+        code: |
+          SELECT 100000
+          CREATE INDEX
+          ANALYZE
+                                 QUERY PLAN
+          --------------------------------------------------------
+           Bitmap Heap Scan on events
+             Recheck Cond: (lower(username) = 'user42'::text)
+             ->  Bitmap Index Scan on idx_events_lower
+                   Index Cond: (lower(username) = 'user42'::text)
+          (4 rows)
+
+          CREATE INDEX
+                                       QUERY PLAN
+          --------------------------------------------------------------------
+           Bitmap Heap Scan on events
+             Recheck Cond: ((username = 'user42'::text) AND (id > 90000))
+             ->  Bitmap Index Scan on idx_events_user_id
+                   Index Cond: ((username = 'user42'::text) AND (id > 90000))
+          (4 rows)
+
+          DROP TABLE
+      - type: code
+        language: sql
+        caption: 'Real timings: EXPLAIN ANALYZE runs the query'
+        code: |
+          EXPLAIN (ANALYZE, BUFFERS) SELECT * FROM events WHERE username = 'user42';
+      - type: callout
+        tone: warning
+        text: '`EXPLAIN ANALYZE` executes the statement — wrap UPDATE/DELETE in BEGIN … ROLLBACK.'
+    common_mistakes:
+      blocks:
+      - type: list
+        items:
+        - Functions or casts on the indexed column (`lower(col)`, `col::text`, `date(ts)`).
+        - '`LIKE ''%term''` (leading wildcard) on a B-tree index.'
+        - Indexing every column — writes slow down and space grows.
+        - 'Judging plans on a tiny test database: with 6 rows the planner rightly scans the table.'
+    exercises_beginner:
+      blocks:
+      - type: exercise
+        prompt: Speed up `WHERE customer_id = ?` on orders.
+        solution: '`CREATE INDEX idx_orders_customer ON orders (customer_id);`'
+      - type: exercise
+        prompt: Is the index used for `WHERE username LIKE 'user4%'`?
+        solution: With the default collation often not; an index with `text_pattern_ops` supports prefix LIKE.
+    interview_questions:
+      blocks:
+      - type: qa
+        items:
+        - q: How do you find out why a query is slow?
+          a: EXPLAIN (ANALYZE, BUFFERS) on production-like data; look for sequential scans on big tables, misestimated row
+            counts and sorts spilling to disk.
+    topic_assessment:
+      blocks:
+      - type: qa
+        items:
+        - q: Why was the index not used for `lower(username)`?
+          a: The index is on username, not on lower(username).
+        - q: Which column order suits `WHERE a = ? AND b > ?`?
+          a: '`(a, b)` — equality column first.'
+  intermediate:
+    internals:
+      blocks:
+      - type: paragraph
+        text: B-tree indexes support =, <, >, BETWEEN, IN and prefix LIKE (with suitable operator class); GIN supports arrays,
+          JSONB and full-text; BRIN suits huge append-only tables. The planner compares estimated costs using table statistics
+          (ANALYZE) — stale statistics cause bad plans after bulk loads in test environments, so run ANALYZE after seeding.
+    practical_implementation:
+      blocks:
+      - type: code
+        language: sql
+        caption: Find unused and missing indexes (pattern)
+        code: |
+          SELECT relname, seq_scan, idx_scan FROM pg_stat_user_tables ORDER BY seq_scan DESC LIMIT 10;
+          SELECT indexrelname, idx_scan FROM pg_stat_user_indexes WHERE idx_scan = 0;
+    scenarios:
+      blocks:
+      - type: qa
+        items:
+        - q: A load test shows /orders?email= getting slower as data grows.
+          a: EXPLAIN shows a Seq Scan on `lower(email)`; propose an expression index and re-run the load test to compare p95.
+    common_mistakes:
+      blocks:
+      - type: list
+        items:
+        - Not running ANALYZE after loading performance-test data.
+    exercises_intermediate:
+      blocks:
+      - type: exercise
+        prompt: Make `WHERE status = 'NEW'` fast when NEW orders are rare.
+        solution: 'Partial index: `CREATE INDEX ON orders (ordered_on) WHERE status = ''NEW'';`'
+    interview_questions:
+      blocks:
+      - type: qa
+        items:
+        - q: Why might adding an index slow the system down?
+          a: Every insert/update must maintain it; write-heavy tables pay for each extra index.

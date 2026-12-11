@@ -1,0 +1,364 @@
+slug: selenium-browser-navigation
+title: Selenium Browser Navigation — get, navigate, back, forward, refresh and Page Load Timeouts
+summary: Open pages and move through the browser history with Selenium; read the title, URL and page source; refresh; and
+  stop tests from hanging on pages that never finish loading.
+baseDifficulty: intermediate
+estMinutes: 30
+technologies:
+- selenium
+- java
+- python
+techVersionNote: Selenium 4.54.0 (Java and Python), JUnit 6.1.3, Surefire 3.6.1, Java 21 (release 17), pytest 9.2.0, Chrome
+  158 headless.
+provenance:
+  authorKind: ai
+  model: claude-opus-5-5
+  promptVersion: deep-selenium-1
+prerequisites:
+- slug: selenium-introduction
+  strength: required
+- slug: selenium-practice-widgets-site
+  strength: recommended
+objectives:
+  beginner:
+  - Open pages and move through history with get, back, forward and refresh.
+  - Read the title, URL and page source.
+  intermediate:
+  - Use the page load timeout to fail fast on pages that never finish loading.
+references:
+- url: https://www.selenium.dev/documentation/webdriver/interactions/navigation/
+  title: Browser navigation
+  publisher: Selenium
+  isOfficial: true
+- url: https://www.w3.org/TR/webdriver2/#navigation
+  title: 'WebDriver: Navigation'
+  publisher: W3C
+  isOfficial: true
+levels:
+  beginner:
+    what_is:
+      blocks:
+      - type: paragraph
+        text: 'Navigation commands drive the browser the way a user drives the address bar and the Back, Forward and Reload
+          buttons. They also read what the browser is showing: the page title, the current URL and the HTML source.'
+    why_exists:
+      blocks:
+      - type: paragraph
+        text: 'Almost every test starts with a navigation, and many checks are about where the user ended up: was I redirected
+          to the login page, did the browser keep my place after Back, does a refresh lose what I typed? These commands answer
+          those questions without clicking browser buttons, which WebDriver cannot see.'
+    simple_explanation:
+      blocks:
+      - type: table
+        headers:
+        - Java
+        - Python
+        - What it does
+        - Typical QA use
+        rows:
+        - - '`driver.get(url)`'
+          - '`driver.get(url)`'
+          - Opens the URL and waits for the page to load
+          - Start of every test
+        - - '`driver.navigate().to(url)`'
+          - '`driver.get(url)`'
+          - Same as get(); reads well next to back/forward
+          - Multi-page journeys
+        - - '`driver.navigate().back()`'
+          - '`driver.back()`'
+          - Browser Back button
+          - Check Back after submitting a form
+        - - '`driver.navigate().forward()`'
+          - '`driver.forward()`'
+          - Browser Forward button
+          - History tests
+        - - '`driver.navigate().refresh()`'
+          - '`driver.refresh()`'
+          - Reload
+          - Does data survive a reload? Does a draft get lost?
+        - - '`driver.getTitle()`'
+          - '`driver.title`'
+          - The document title
+          - Quick check that the right page opened
+        - - '`driver.getCurrentUrl()`'
+          - '`driver.current_url`'
+          - The URL now shown
+          - Redirect checks, query parameters
+        - - '`driver.getPageSource()`'
+          - '`driver.page_source`'
+          - The current DOM serialised as HTML
+          - Attach to failure reports; quick text search
+        - - '`manage().timeouts().pageLoadTimeout(d)`'
+          - '`set_page_load_timeout(s)`'
+          - Longest wait for a page load (default 300 s)
+          - Fail fast on hung pages
+      - type: callout
+        tone: tip
+        text: get() waits for the page's load event (with the default page load strategy). It does not wait for data that
+          JavaScript fetches afterwards — use an explicit wait for that.
+    practical_implementation:
+      blocks:
+      - type: callout
+        tone: note
+        text: 'Run the practice widgets site first (`node practice-widgets.mjs`, lesson selenium-practice-widgets-site). The
+          tests read its address from the `WIDGETS_URL` environment variable and default to http://localhost:3335. Java: `mvn
+          test -Dtest=ClassName`. Python: `pip install selenium pytest`, then `pytest tests/` from the project folder.'
+      - type: code
+        language: xml
+        caption: pom.xml
+        code: |
+          <?xml version="1.0" encoding="UTF-8"?>
+          <project xmlns="http://maven.apache.org/POM/4.0.0">
+            <modelVersion>4.0.0</modelVersion>
+            <groupId>com.example</groupId>
+            <artifactId>widget-tests</artifactId>
+            <version>1.0-SNAPSHOT</version>
+
+            <properties>
+              <maven.compiler.release>17</maven.compiler.release>
+              <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
+            </properties>
+
+            <dependencies>
+              <dependency>
+                <groupId>org.seleniumhq.selenium</groupId>
+                <artifactId>selenium-java</artifactId>
+                <version>4.54.0</version>
+                <scope>test</scope>
+              </dependency>
+              <dependency>
+                <groupId>org.junit.jupiter</groupId>
+                <artifactId>junit-jupiter</artifactId>
+                <version>6.1.3</version>
+                <scope>test</scope>
+              </dependency>
+            </dependencies>
+
+            <build>
+              <plugins>
+                <plugin>
+                  <groupId>org.apache.maven.plugins</groupId>
+                  <artifactId>maven-surefire-plugin</artifactId>
+                  <version>3.6.1</version>
+                </plugin>
+              </plugins>
+            </build>
+          </project>
+      - type: code
+        language: java
+        caption: src/test/java/com/example/widgets/WidgetsBase.java
+        code: |
+          package com.example.widgets;
+
+          import java.time.Duration;
+          import org.junit.jupiter.api.AfterEach;
+          import org.junit.jupiter.api.BeforeEach;
+          import org.openqa.selenium.WebDriver;
+          import org.openqa.selenium.chrome.ChromeDriver;
+          import org.openqa.selenium.chrome.ChromeOptions;
+          import org.openqa.selenium.support.ui.WebDriverWait;
+
+          /** Starts a headless Chrome for each test and points it at the practice widgets site. */
+          abstract class WidgetsBase {
+
+              static final String BASE_URL = System.getenv().getOrDefault("WIDGETS_URL", "http://localhost:3335");
+              WebDriver driver;
+              WebDriverWait wait;
+
+              ChromeOptions options() {
+                  return new ChromeOptions().addArguments("--headless=new", "--window-size=1280,900");
+              }
+
+              @BeforeEach
+              void startBrowser() {
+                  driver = new ChromeDriver(options());
+                  wait = new WebDriverWait(driver, Duration.ofSeconds(5));
+              }
+
+              @AfterEach
+              void quitBrowser() {
+                  if (driver != null) {
+                      driver.quit();
+                  }
+              }
+
+              void open(String path) {
+                  driver.get(BASE_URL + path);
+              }
+          }
+      - type: code
+        language: python
+        caption: tests/conftest.py
+        code: |
+          import os
+
+          import pytest
+          from selenium import webdriver
+          from selenium.webdriver.support.ui import WebDriverWait
+
+          BASE_URL = os.environ.get("WIDGETS_URL", "http://localhost:3335")
+
+
+          @pytest.fixture
+          def driver():
+              options = webdriver.ChromeOptions()
+              options.add_argument("--headless=new")
+              options.add_argument("--window-size=1280,900")
+              driver = webdriver.Chrome(options=options)
+              yield driver
+              driver.quit()
+
+
+          @pytest.fixture
+          def wait(driver):
+              return WebDriverWait(driver, 5)
+
+
+          @pytest.fixture
+          def open_page(driver):
+              return lambda path: driver.get(BASE_URL + path)
+      - type: code
+        language: java
+        caption: src/test/java/com/example/widgets/BrowserNavigationTest.java
+        code: |
+          package com.example.widgets;
+
+          import static org.junit.jupiter.api.Assertions.assertEquals;
+          import static org.junit.jupiter.api.Assertions.assertThrows;
+          import static org.junit.jupiter.api.Assertions.assertTrue;
+
+          import java.time.Duration;
+          import org.junit.jupiter.api.Test;
+          import org.openqa.selenium.By;
+          import org.openqa.selenium.TimeoutException;
+
+          class BrowserNavigationTest extends WidgetsBase {
+
+              @Test
+              void navigateBackForwardAndRefresh() {
+                  open("/forms");
+                  driver.navigate().to(BASE_URL + "/table");          // same as get(), but keeps the history readable
+                  assertEquals("Employees Table - Practice Widgets", driver.getTitle());
+                  assertTrue(driver.getCurrentUrl().endsWith("/table"));
+                  assertTrue(driver.getPageSource().contains("id=\"employees\""));
+
+                  driver.navigate().back();
+                  assertEquals("Forms - Practice Widgets", driver.getTitle());
+                  driver.navigate().forward();
+                  assertTrue(driver.getCurrentUrl().endsWith("/table"));
+
+                  driver.findElement(By.id("filter")).sendKeys("QA");
+                  driver.navigate().refresh();                          // reloads the page: typed text is gone
+                  assertEquals("", driver.findElement(By.id("filter")).getDomProperty("value"));
+              }
+
+              @Test
+              void pageLoadTimeoutStopsAPageThatNeverFinishesLoading() {
+                  driver.manage().timeouts().pageLoadTimeout(Duration.ofSeconds(1));
+                  assertThrows(TimeoutException.class, () -> open("/slow?imageDelay=5000"));
+
+                  driver.manage().timeouts().pageLoadTimeout(Duration.ofSeconds(30)); // back to a sane value
+                  open("/slow?imageDelay=100");
+                  assertEquals("Text is here", driver.findElement(By.id("ready-text")).getText());
+              }
+          }
+      - type: code
+        language: python
+        caption: tests/test_browser_navigation.py
+        code: |
+          import pytest
+          from selenium.common.exceptions import TimeoutException
+          from selenium.webdriver.common.by import By
+
+
+          def test_navigate_back_forward_refresh(driver, open_page):
+              open_page("/forms")
+              open_page("/table")
+              assert driver.title == "Employees Table - Practice Widgets"
+              assert driver.current_url.endswith("/table")
+              assert 'id="employees"' in driver.page_source
+
+              driver.back()
+              assert driver.title == "Forms - Practice Widgets"
+              driver.forward()
+              driver.find_element(By.ID, "filter").send_keys("QA")
+              driver.refresh()
+              assert driver.find_element(By.ID, "filter").get_property("value") == ""
+
+
+          def test_page_load_timeout(driver, open_page):
+              driver.set_page_load_timeout(1)
+              with pytest.raises(TimeoutException):
+                  open_page("/slow?imageDelay=5000")
+              driver.set_page_load_timeout(30)
+      - type: callout
+        tone: tip
+        text: 'When a tester uses this: Use back() and refresh() to test what users really do: press Back after paying, reload
+          a half-filled form, open a deep link directly. Use getCurrentUrl() to assert redirects (for example, a logged-out
+          user who opens /account must land on the login page).'
+      - type: list
+        items:
+        - '`refresh()` reloads the page, so values typed into fields are gone unless the application saves them.'
+        - '`getPageSource()` returns the DOM as it is now (after JavaScript ran), not the original HTML file.'
+        - A page load timeout throws `TimeoutException`; the browser may still be loading, so navigate somewhere else before
+          continuing.
+    common_mistakes:
+      blocks:
+      - type: list
+        items:
+        - '**Asserting on data right after get().** Content loaded by fetch/XHR arrives later; wait for it explicitly.'
+        - '**Comparing whole URLs** that contain session ids or tracking parameters — compare the path or use `endsWith`/`contains`.'
+        - '**Searching getPageSource() for visible text.** It includes hidden elements and scripts; use element text for what
+          users see.'
+        - '**Leaving a tiny page load timeout** set after a negative test — every later get() fails with `TimeoutException`.'
+    exercises_beginner:
+      blocks:
+      - type: exercise
+        prompt: 'Open /forms, type your name into #username, refresh, and assert what the field contains. Why is that the
+          expected result?'
+        solution: The field shows `initial` again (its HTML value). A refresh reloads the page from the server and the site
+          does not save drafts.
+      - type: exercise
+        prompt: Write the Python lines that open /old-page and assert that the browser ended up on /table.
+        solution: '`driver.get(BASE_URL + "/old-page")` then `assert driver.current_url.endswith("/table")` — the server answers
+          301 and the browser follows it.'
+    topic_assessment:
+      blocks:
+      - type: qa
+        items:
+        - q: What is the difference between `driver.get(url)` and `driver.navigate().to(url)` in Java?
+          a: 'None in behaviour: both load the URL and wait for the page load. navigate() also offers back, forward and refresh.'
+        - q: What exception does an exceeded page load timeout raise?
+          a: '`TimeoutException` (Java and Python).'
+  intermediate:
+    internals:
+      blocks:
+      - type: paragraph
+        text: 'Every navigation command is a W3C WebDriver HTTP call (`POST /session/{id}/url`, `/back`, `/forward`, `/refresh`).
+          The driver returns only when the page load strategy is satisfied: `normal` waits for the load event, `eager` for
+          DOMContentLoaded, `none` returns at once. The page load timeout is a session setting, so it applies to every later
+          navigation and to clicks that start a navigation.'
+      - type: paragraph
+        text: The /slow page on the practice site delivers its HTML at once but holds one image for `imageDelay` milliseconds,
+          so the load event comes late. With a 1 s timeout and a 5 s image the get() fails; with a 100 ms image it passes.
+    scenarios:
+      blocks:
+      - type: paragraph
+        text: After a checkout, testers check that pressing Back does not submit the payment again. The test pays, calls `navigate().back()`,
+          asserts the page shows the order summary (not a second payment form) and checks through the API that only one order
+          exists.
+      - type: paragraph
+        text: A nightly suite hung for hours because a third-party chat widget never finished loading. Setting a 30 s page
+          load timeout turned the hang into a clear `TimeoutException` with a screenshot, and the team moved the widget behind
+          a feature flag in test environments.
+    exercises_intermediate:
+      blocks:
+      - type: exercise
+        prompt: Write a JUnit test that sets a 2 s page load timeout, proves /slow?imageDelay=4000 times out, then restores
+          30 s and opens /forms successfully.
+        solution: Use `assertThrows(TimeoutException.class, () -> open("/slow?imageDelay=4000"))`, then `driver.manage().timeouts().pageLoadTimeout(Duration.ofSeconds(30))`
+          and `open("/forms")`, asserting the title `Forms - Practice Widgets`.
+      - type: exercise
+        prompt: Why might a refresh() test pass in Chrome but fail in another browser for a form with typed values?
+        solution: Some browsers restore form field values after reload (form restoration) and some do not, and an application
+          may also save drafts. Decide which behaviour is the requirement and assert that, rather than the browser's default.

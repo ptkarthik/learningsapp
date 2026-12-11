@@ -1,0 +1,671 @@
+slug: junit-conditions-suites-and-platform-configuration
+title: JUnit 6 Conditions, Ordering, Tags, Suites and Platform Configuration
+summary: Control which JUnit 6 tests run, in what order and how — every built-in condition and assumption, method and class ordering, display-name generators, repeated tests with a failure threshold, timeouts, temporary directories, tags and tag expressions, @Suite classes, junit-platform.properties keys and TestExecutionListeners.
+baseDifficulty: intermediate
+estMinutes: 55
+technologies: [junit, java, maven]
+techVersionNote: Written for JUnit 6.1.3 (junit-bom, junit-platform-suite), Maven Surefire 3.6.1, JDK 21 compiling for Java 17. Annotation names checked in the 6.1.3 jars. Examples not yet run.
+provenance:
+  authorKind: ai
+  model: claude-opus-5-5
+  promptVersion: deep-java-stack-1
+prerequisites:
+  - { slug: junit-advanced, strength: required }
+  - { slug: maven-for-testers, strength: recommended }
+objectives:
+  beginner:
+    - Enable or disable tests by operating system, Java version, system property, environment variable or a custom method.
+    - Use assumptions to abort a test whose preconditions are not met, and know how that differs from disabling.
+    - Tag tests, compose tag annotations and select them with tag expressions from Maven.
+  intermediate:
+    - Order methods and classes, generate display names and repeat tests with a failure threshold.
+    - Build @Suite classes that select packages, classes and tags, and pass configuration parameters.
+    - Configure the whole run in junit-platform.properties and observe it with a TestExecutionListener.
+references:
+  - url: https://docs.junit.org/current/user-guide/#writing-tests-conditional-execution
+    title: JUnit User Guide — Conditional Test Execution
+    publisher: JUnit team
+    isOfficial: true
+  - url: https://docs.junit.org/current/user-guide/#running-tests-tag-expressions
+    title: JUnit User Guide — Tag Expressions
+    publisher: JUnit team
+    isOfficial: true
+  - url: https://docs.junit.org/current/user-guide/#junit-platform-suite-engine
+    title: JUnit User Guide — JUnit Platform Suite Engine
+    publisher: JUnit team
+    isOfficial: true
+  - url: https://docs.junit.org/current/user-guide/#running-tests-config-params
+    title: JUnit User Guide — Configuration Parameters
+    publisher: JUnit team
+    isOfficial: true
+  - url: https://maven.apache.org/surefire/maven-surefire-plugin/examples/junit-platform.html
+    title: Maven Surefire — Using the JUnit Platform
+    publisher: Apache Maven
+    isOfficial: true
+
+levels:
+  beginner:
+    what_is:
+      blocks:
+        - type: paragraph
+          text: >-
+            A JUnit run is more than "execute every @Test". Before a test starts, JUnit asks: is it **enabled** on this
+            machine, Java version and environment? Which **tags** were selected? In what **order** should it run, and
+            what should it be **called** in the report? How long may it take? This lesson covers every built-in answer to
+            those questions, plus the two ways to configure a whole run: **@Suite** classes and the
+            **junit-platform.properties** file.
+        - type: table
+          caption: Built-in conditions (package org.junit.jupiter.api.condition)
+          headers: [Annotation pair, Decides on]
+          rows:
+            - ['`@EnabledOnOs` / `@DisabledOnOs`', 'Operating system (`OS.WINDOWS`, `LINUX`, `MAC` …) and optionally `architectures = "aarch64"`']
+            - ['`@EnabledOnJre` / `@DisabledOnJre`', 'Exact Java versions — `JRE.JAVA_21` or `versions = 21`']
+            - ['`@EnabledForJreRange` / `@DisabledForJreRange`', 'A range — `min = JRE.JAVA_17, max = JRE.JAVA_21` (or `minVersion`/`maxVersion`)']
+            - ['`@EnabledIfSystemProperty` / `@DisabledIfSystemProperty`', 'A JVM system property matching a regular expression (repeatable)']
+            - ['`@EnabledIfEnvironmentVariable` / `@DisabledIfEnvironmentVariable`', 'An environment variable matching a regular expression (repeatable)']
+            - ['`@EnabledIf("method")` / `@DisabledIf("method")`', 'A boolean method in the class or `"com.example.Cls#method"`']
+            - ['`@EnabledInNativeImage` / `@DisabledInNativeImage`', 'Running inside a GraalVM native image']
+            - ['`@Disabled("reason")`', 'Always disabled']
+    why_exists:
+      blocks:
+        - type: paragraph
+          text: >-
+            One test suite runs on developer laptops (Windows, macOS), Linux CI agents, several Java versions and
+            several environments. Some tests only make sense in some of those places: a test of Windows path handling,
+            a test that needs the `CI` variable, a destructive test that must never touch production. Without
+            conditions people comment tests out — and forget them. Conditions keep the rule in code and show the
+            reason in the report.
+    analogy:
+      blocks:
+        - type: paragraph
+          text: >-
+            Think of a cinema. **Conditions** are the age rating checked at the door — if you do not qualify you never
+            enter (disabled, with a reason). An **assumption** is a film that starts and then stops because the
+            projector broke — you entered, but the show was aborted. **Tags** are the genres on the listings, and a
+            **suite** is the festival programme that picks films by genre. **junit-platform.properties** is the
+            cinema's house rules that apply to every screening.
+    simple_explanation:
+      blocks:
+        - type: heading
+          text: Disabled versus aborted
+        - type: list
+          items:
+            - '**Condition false → disabled.** Decided before the test (and before `@BeforeEach`) runs. Reported as skipped with the condition''s reason.'
+            - '**Assumption false → aborted.** `assumeTrue(...)` inside the test or a lifecycle method throws `TestAbortedException`; the test stops at that line. Also reported as skipped by Surefire.'
+            - '**`assumingThat(condition, executable)`** runs the block only if the condition holds, and the rest of the test always runs.'
+        - type: heading
+          text: Tags and tag expressions
+        - type: paragraph
+          text: >-
+            `@Tag("smoke")` labels a class or method; tags are inherited by nested classes and methods. Tags may not
+            contain spaces, commas, parentheses, `&`, `|` or `!`. A **tag expression** combines them with `!` (not),
+            `&` (and), `|` (or) and parentheses — for example `smoke & !slow` or `(api | ui) & !flaky`. Two special
+            expressions exist: `any()` (has at least one tag) and `none()` (has no tag).
+        - type: code
+          language: text
+          caption: Selecting tags from Maven (Surefire 3.6.1)
+          code: |
+            mvn test -Dgroups=smoke                     # tests tagged smoke
+            mvn test -Dgroups="smoke & !slow"           # smoke but not slow (quote the expression)
+            mvn test -DexcludedGroups="flaky | manual"  # everything except these
+            mvn test -Dgroups="none()"                  # only untagged tests — find tests nobody classified
+    practical_implementation:
+      blocks:
+        - type: paragraph
+          text: >-
+            The project has a small `ReportExporter` class and test classes for conditions, ordering, repetition and
+            tags, a suite class and a platform listener. `junit-platform-suite` adds `@Suite`;
+            `junit-platform-launcher` is needed at compile time only for the listener.
+        - type: code
+          language: xml
+          caption: pom.xml
+          code: |
+            <?xml version="1.0" encoding="UTF-8"?>
+            <project xmlns="http://maven.apache.org/POM/4.0.0"
+                     xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+                     xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
+              <modelVersion>4.0.0</modelVersion>
+              <groupId>com.example</groupId>
+              <artifactId>junit-platform-config</artifactId>
+              <version>1.0-SNAPSHOT</version>
+
+              <properties>
+                <maven.compiler.release>17</maven.compiler.release>
+                <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
+              </properties>
+
+              <dependencyManagement>
+                <dependencies>
+                  <dependency>
+                    <groupId>org.junit</groupId>
+                    <artifactId>junit-bom</artifactId>
+                    <version>6.1.3</version>
+                    <type>pom</type>
+                    <scope>import</scope>
+                  </dependency>
+                </dependencies>
+              </dependencyManagement>
+
+              <dependencies>
+                <dependency>
+                  <groupId>org.junit.jupiter</groupId>
+                  <artifactId>junit-jupiter</artifactId>
+                  <scope>test</scope>
+                </dependency>
+                <dependency>
+                  <groupId>org.junit.platform</groupId>
+                  <artifactId>junit-platform-suite</artifactId>
+                  <scope>test</scope>
+                </dependency>
+                <dependency>
+                  <groupId>org.junit.platform</groupId>
+                  <artifactId>junit-platform-launcher</artifactId>
+                  <scope>test</scope>
+                </dependency>
+              </dependencies>
+
+              <build>
+                <plugins>
+                  <plugin>
+                    <groupId>org.apache.maven.plugins</groupId>
+                    <artifactId>maven-compiler-plugin</artifactId>
+                    <version>3.16.0</version>
+                  </plugin>
+                  <plugin>
+                    <groupId>org.apache.maven.plugins</groupId>
+                    <artifactId>maven-surefire-plugin</artifactId>
+                    <version>3.6.1</version>
+                  </plugin>
+                </plugins>
+              </build>
+            </project>
+        - type: code
+          language: java
+          caption: src/main/java/com/example/platform/ReportExporter.java
+          code: |
+            package com.example.platform;
+
+            import java.io.IOException;
+            import java.nio.charset.StandardCharsets;
+            import java.nio.file.Files;
+            import java.nio.file.Path;
+            import java.util.List;
+
+            /** Writes test results as a CSV file - the class under test. */
+            public class ReportExporter {
+
+                public Path export(Path folder, List<String> rows) throws IOException {
+                    Path file = folder.resolve("results.csv");
+                    Files.write(file, rows, StandardCharsets.UTF_8);
+                    return file;
+                }
+
+                public String lineSeparatorName() {
+                    return System.lineSeparator().equals("\r\n") ? "CRLF" : "LF";
+                }
+            }
+        - type: heading
+          text: Conditions and assumptions
+        - type: code
+          language: java
+          caption: src/test/java/com/example/platform/ConditionsTest.java
+          code: |
+            package com.example.platform;
+
+            import org.junit.jupiter.api.Test;
+            import org.junit.jupiter.api.condition.DisabledIfSystemProperty;
+            import org.junit.jupiter.api.condition.EnabledForJreRange;
+            import org.junit.jupiter.api.condition.EnabledIf;
+            import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
+            import org.junit.jupiter.api.condition.EnabledOnJre;
+            import org.junit.jupiter.api.condition.EnabledOnOs;
+            import org.junit.jupiter.api.condition.JRE;
+            import org.junit.jupiter.api.condition.OS;
+
+            import java.net.InetSocketAddress;
+            import java.net.Socket;
+
+            import static org.junit.jupiter.api.Assertions.assertEquals;
+            import static org.junit.jupiter.api.Assumptions.assumeTrue;
+            import static org.junit.jupiter.api.Assumptions.assumingThat;
+
+            class ConditionsTest {
+                private final ReportExporter exporter = new ReportExporter();
+
+                @Test
+                @EnabledOnOs(OS.WINDOWS)
+                void windowsUsesCrLf() {
+                    assertEquals("CRLF", exporter.lineSeparatorName());
+                }
+
+                @Test
+                @EnabledOnOs({OS.LINUX, OS.MAC})
+                void unixUsesLf() {
+                    assertEquals("LF", exporter.lineSeparatorName());
+                }
+
+                @Test
+                @EnabledOnJre(JRE.JAVA_21)
+                void onlyOnJava21() { }
+
+                @Test
+                @EnabledForJreRange(min = JRE.JAVA_17)
+                void onJava17AndNewer() { }
+
+                @Test
+                @EnabledIfEnvironmentVariable(named = "CI", matches = "true",
+                        disabledReason = "only on CI agents")
+                void publishesToDashboard() { }
+
+                @Test
+                @DisabledIfSystemProperty(named = "test.env", matches = "prod|production",
+                        disabledReason = "destructive")
+                void deletesAllReports() { }
+
+                @Test
+                @EnabledIf("reportServerUp")
+                void uploadsReport() { }
+
+                boolean reportServerUp() {
+                    try (Socket socket = new Socket()) {
+                        socket.connect(new InetSocketAddress("127.0.0.1", 3472), 200);
+                        return true;
+                    } catch (Exception e) {
+                        return false;
+                    }
+                }
+
+                @Test
+                void abortsWhenNotOnCi() {
+                    assumeTrue("true".equals(System.getenv("CI")), "needs CI agent secrets");
+                    // never reached on a laptop: the test is aborted above
+                }
+
+                @Test
+                void partlyConditional() {
+                    assumingThat(System.getProperty("os.name").startsWith("Windows"),
+                            () -> assertEquals("CRLF", exporter.lineSeparatorName()));
+                    // this part runs on every OS
+                    assertEquals(2, "a,b".split(",").length);
+                }
+            }
+        - type: paragraph
+          text: >-
+            On a Windows laptop without a `CI` variable and with nothing on port 3472, expect
+            `windowsUsesCrLf`, `onlyOnJava21` (on Java 21), `onJava17AndNewer`, `deletesAllReports` and
+            `partlyConditional` to pass; `unixUsesLf`, `publishesToDashboard` and `uploadsReport` to be disabled; and
+            `abortsWhenNotOnCi` to be aborted. Surefire reports disabled and aborted tests together as "Skipped".
+        - type: heading
+          text: Composed tag annotations
+        - type: code
+          language: java
+          caption: src/test/java/com/example/platform/Smoke.java
+          code: |
+            package com.example.platform;
+
+            import org.junit.jupiter.api.Tag;
+            import org.junit.jupiter.api.Test;
+
+            import java.lang.annotation.ElementType;
+            import java.lang.annotation.Retention;
+            import java.lang.annotation.RetentionPolicy;
+            import java.lang.annotation.Target;
+
+            /** @Smoke = @Test + @Tag("smoke"): no typos in tag strings, one place to change. */
+            @Target(ElementType.METHOD)
+            @Retention(RetentionPolicy.RUNTIME)
+            @Tag("smoke")
+            @Test
+            public @interface Smoke { }
+        - type: code
+          language: java
+          caption: src/test/java/com/example/platform/TaggedTest.java
+          code: |
+            package com.example.platform;
+
+            import org.junit.jupiter.api.Tag;
+            import org.junit.jupiter.api.Test;
+            import org.junit.jupiter.api.io.TempDir;
+
+            import java.nio.file.Files;
+            import java.nio.file.Path;
+            import java.util.List;
+
+            import static org.junit.jupiter.api.Assertions.assertEquals;
+            import static org.junit.jupiter.api.Assertions.assertTrue;
+
+            @Tag("reporting")
+            class TaggedTest {
+                private final ReportExporter exporter = new ReportExporter();
+
+                @Smoke
+                void exportsOneFile(@TempDir Path folder) throws Exception {
+                    Path file = exporter.export(folder, List.of("test,result", "login,PASS"));
+                    assertTrue(Files.exists(file));
+                }
+
+                @Test
+                @Tag("slow")
+                void exportsTenThousandRows(@TempDir Path folder) throws Exception {
+                    List<String> rows = java.util.stream.IntStream.range(0, 10_000).mapToObj(i -> "t" + i + ",PASS").toList();
+                    assertEquals(10_000, Files.readAllLines(exporter.export(folder, rows)).size());
+                }
+
+                @Test
+                void untaggedMethodStillHasClassTag() { }
+            }
+        - type: code
+          language: text
+          caption: What each command should select from TaggedTest
+          code: |
+            mvn test -Dgroups=smoke                 -> exportsOneFile
+            mvn test -Dgroups="reporting & !slow"   -> exportsOneFile, untaggedMethodStillHasClassTag
+            mvn test -Dgroups=slow                  -> exportsTenThousandRows
+    common_mistakes:
+      blocks:
+        - type: list
+          items:
+            - '**Using an assumption where a condition belongs.** An assumption runs `@BeforeEach` first (maybe opening a browser) and then aborts. If the decision does not need the test to start, use a condition.'
+            - '**Regex surprises.** `matches` must match the *whole* value: `matches = "true"` does not match `TRUE` or `true ` — use `(?i)true`.'
+            - '**Unquoted tag expressions in the shell.** `-Dgroups=smoke & !slow` is split by the shell (and `!` triggers history in bash). Always quote.'
+            - '**Free-text tags.** `@Tag("Smoke")` and `@Tag("smoke")` are different tags. Composed annotations like `@Smoke` prevent that.'
+            - '**Disabled tests that never come back.** Always give `@Disabled` a ticket number and review them; `-Dgroups` does not show them.'
+    exercises_beginner:
+      blocks:
+        - type: exercise
+          prompt: Write a test that runs only when the system property `browser` is chrome or edge, with a readable reason when it is disabled.
+          solution: |
+            ```java
+            @Test
+            @EnabledIfSystemProperty(named = "browser", matches = "chrome|edge",
+                    disabledReason = "Chromium-only feature")
+            void printsPdfFromBrowser() { ... }
+            ```
+        - type: exercise
+          prompt: Create a composed annotation `@ApiTest` that adds the tags `api` and `regression`, then select all API tests that are not regression from Maven.
+          solution: |
+            ```java
+            @Target({ElementType.TYPE, ElementType.METHOD})
+            @Retention(RetentionPolicy.RUNTIME)
+            @Tag("api")
+            @Tag("regression")
+            public @interface ApiTest { }
+            ```
+            `mvn test -Dgroups="api & !regression"` selects none of these (every `@ApiTest` has both tags) — a useful check that the expression means what you think.
+        - type: exercise
+          prompt: A test must check that the export works on every OS, but on Windows it should additionally check CRLF line endings. Which API do you use?
+          solution: '`assumingThat(isWindows, () -> assertEquals("CRLF", ...))` followed by the checks for all systems. `assumeTrue` would abort the whole test on Linux.'
+    topic_assessment:
+      blocks:
+        - type: qa
+          items:
+            - q: What is reported when @EnabledIfEnvironmentVariable does not match — failed, disabled or aborted?
+              a: Disabled (skipped), with the `disabledReason` or a generated reason.
+            - q: Which tests does the expression `none()` select?
+              a: Tests that have no tags at all, including inherited ones.
+            - q: Where does assumeTrue stop the test if it fails in @BeforeEach?
+              a: The test is aborted before its body runs; `@AfterEach` still runs.
+  intermediate:
+    internals:
+      blocks:
+        - type: heading
+          text: Ordering and naming
+        - type: table
+          caption: Ordering and display-name annotations
+          headers: [Annotation, Effect]
+          rows:
+            - ['`@TestMethodOrder(MethodOrderer.OrderAnnotation.class)` + `@Order(n)`', 'Methods by `@Order` value (lower first). Other orderers: `MethodName`, `DisplayName`, `Random` (seed via `junit.jupiter.execution.order.random.seed`).']
+            - ['`@TestClassOrder(ClassOrderer.OrderAnnotation.class)`', 'Orders `@Nested` classes; set `junit.jupiter.testclass.order.default` to order top-level classes.']
+            - ['`@DisplayName("…")`', 'A fixed name for a class or method.']
+            - ['`@DisplayNameGeneration(DisplayNameGenerator.ReplaceUnderscores.class)`', '`creates_order_for_new_customer` becomes "creates order for new customer".']
+            - ['`@IndicativeSentencesGeneration(separator = ", ", generator = ReplaceUnderscores.class)`', 'Nested names become sentences: "Basket, when empty, total is zero".']
+        - type: heading
+          text: Repetition, timeouts and temporary directories
+        - type: list
+          items:
+            - '`@RepeatedTest(value = 50, failureThreshold = 3, name = "{displayName} {currentRepetition}/{totalRepetitions}")` — after 3 failures the remaining repetitions are skipped. Inject `RepetitionInfo` to read the current number and failure count.'
+            - '`@Timeout(value = 2, unit = SECONDS)` on a method, class or lifecycle method; `threadMode = SEPARATE_THREAD` runs the test in another thread so a blocked call can be abandoned. Defaults for all tests: `junit.jupiter.execution.timeout.default = 30 s` (and `.testable.method.default`, `.lifecycle.method.default`).'
+            - '`@TempDir(cleanup = CleanupMode.ON_SUCCESS)` keeps the folder when the test fails — perfect for inspecting generated files. Default for the run: `junit.jupiter.tempdir.cleanup.mode.default`.'
+            - '`TestReporter.publishEntry("orderId", id)` writes key/value data into the test report (Surefire XML and IDEs show it).'
+        - type: heading
+          text: Suites
+        - type: paragraph
+          text: >-
+            A **suite class** is an empty class annotated with `@Suite` (engine `junit-platform-suite`). Selector
+            annotations choose what to run — `@SelectPackages`, `@SelectClasses`, `@SelectMethod`,
+            `@SelectClasspathResource`, `@SelectDirectories`, `@SelectUris`, `@SelectModules` — and filter
+            annotations narrow it: `@IncludeTags`/`@ExcludeTags`, `@IncludeClassNamePatterns`/`@ExcludeClassNamePatterns`,
+            `@IncludePackages`/`@ExcludePackages`, `@IncludeEngines`/`@ExcludeEngines`. `@ConfigurationParameter(key, value)`
+            and `@ConfigurationParametersResource` set properties for that suite only, and `@BeforeSuite`/`@AfterSuite`
+            static methods run around it.
+        - type: callout
+          tone: warning
+          text: >-
+            By default `@SelectPackages` in a suite only picks classes whose names match `^(Test.*|.+[.$]Test.*|.*Tests?)$`.
+            Also, Surefire runs suite classes *and* the normal test classes if both match its includes — name suites
+            `*Suite` (not matched by Surefire's default includes) and run them explicitly with `-Dtest=SmokeSuite`.
+        - type: heading
+          text: Configuration parameters
+        - type: paragraph
+          text: >-
+            JUnit reads configuration parameters from, in order of priority: the launcher request (Surefire's
+            `<configurationParameters>` or a suite's `@ConfigurationParameter`), JVM system properties (`-D…`), and
+            the class-path file `junit-platform.properties`. So a value in the file is the team default, and `-D` on
+            the command line overrides it for one run.
+    practical_implementation:
+      blocks:
+        - type: code
+          language: java
+          caption: src/test/java/com/example/platform/CheckoutJourneyTest.java
+          code: |
+            package com.example.platform;
+
+            import org.junit.jupiter.api.ClassOrderer;
+            import org.junit.jupiter.api.DisplayNameGenerator;
+            import org.junit.jupiter.api.IndicativeSentencesGeneration;
+            import org.junit.jupiter.api.MethodOrderer;
+            import org.junit.jupiter.api.Nested;
+            import org.junit.jupiter.api.Order;
+            import org.junit.jupiter.api.RepeatedTest;
+            import org.junit.jupiter.api.RepetitionInfo;
+            import org.junit.jupiter.api.Test;
+            import org.junit.jupiter.api.TestClassOrder;
+            import org.junit.jupiter.api.TestMethodOrder;
+            import org.junit.jupiter.api.TestReporter;
+            import org.junit.jupiter.api.Timeout;
+
+            import java.util.concurrent.TimeUnit;
+
+            import static org.junit.jupiter.api.Assertions.assertTrue;
+
+            @IndicativeSentencesGeneration(separator = ", ", generator = DisplayNameGenerator.ReplaceUnderscores.class)
+            @TestClassOrder(ClassOrderer.OrderAnnotation.class)
+            class CheckoutJourneyTest {
+
+                @Nested
+                @Order(1)
+                @TestMethodOrder(MethodOrderer.OrderAnnotation.class)
+                class Guest_checkout {
+
+                    @Test @Order(1)
+                    void adds_book_to_basket() { }
+
+                    @Test @Order(2)
+                    void enters_delivery_address() { }
+
+                    @Test @Order(3)
+                    @Timeout(value = 2, unit = TimeUnit.SECONDS)
+                    void pays_by_card(TestReporter reporter) {
+                        reporter.publishEntry("orderId", "ORD-1001");
+                    }
+                }
+
+                @Nested
+                @Order(2)
+                class Stability {
+
+                    @RepeatedTest(value = 20, failureThreshold = 2,
+                            name = "{displayName} {currentRepetition}/{totalRepetitions}")
+                    void search_returns_quickly(RepetitionInfo info) {
+                        assertTrue(info.getCurrentRepetition() <= info.getTotalRepetitions());
+                    }
+                }
+            }
+        - type: paragraph
+          text: >-
+            In an IDE the tree reads "CheckoutJourneyTest, Guest checkout, adds book to basket" and the repeated test
+            shows "search returns quickly 1/20" … "20/20". `Guest_checkout` runs before `Stability` because of
+            `@TestClassOrder`.
+        - type: heading
+          text: A smoke suite
+        - type: code
+          language: java
+          caption: src/test/java/com/example/platform/SmokeSuite.java
+          code: |
+            package com.example.platform;
+
+            import org.junit.platform.suite.api.ConfigurationParameter;
+            import org.junit.platform.suite.api.IncludeTags;
+            import org.junit.platform.suite.api.SelectPackages;
+            import org.junit.platform.suite.api.Suite;
+            import org.junit.platform.suite.api.SuiteDisplayName;
+
+            @Suite
+            @SuiteDisplayName("Smoke tests")
+            @SelectPackages("com.example.platform")
+            @IncludeTags("smoke")
+            @ConfigurationParameter(key = "junit.jupiter.execution.timeout.default", value = "10 s")
+            public class SmokeSuite { }
+        - type: code
+          language: text
+          caption: Running the suite
+          code: |
+            mvn test -Dtest=SmokeSuite
+        - type: heading
+          text: Run-wide configuration
+        - type: code
+          language: properties
+          caption: src/test/resources/junit-platform.properties
+          code: |
+            # Names: replace underscores everywhere unless a class says otherwise
+            junit.jupiter.displayname.generator.default=org.junit.jupiter.api.DisplayNameGenerator$ReplaceUnderscores
+
+            # Order: classes and methods in a stable, explicit way
+            junit.jupiter.testclass.order.default=org.junit.jupiter.api.ClassOrderer$ClassName
+            junit.jupiter.testmethod.order.default=org.junit.jupiter.api.MethodOrderer$MethodName
+
+            # Safety net: no test may hang the pipeline
+            junit.jupiter.execution.timeout.default=60 s
+            junit.jupiter.execution.timeout.lifecycle.method.default=120 s
+
+            # Keep temp folders of failed tests for inspection
+            junit.jupiter.tempdir.cleanup.mode.default=ON_SUCCESS
+
+            # Catch CSV rows with too many columns
+            junit.jupiter.params.argumentCountValidation=strict
+
+            # Parallel execution (classes in parallel, methods of a class in one thread)
+            junit.jupiter.execution.parallel.enabled=true
+            junit.jupiter.execution.parallel.mode.default=same_thread
+            junit.jupiter.execution.parallel.mode.classes.default=concurrent
+            junit.jupiter.execution.parallel.config.strategy=fixed
+            junit.jupiter.execution.parallel.config.fixed.parallelism=4
+        - type: heading
+          text: Observing the run with a TestExecutionListener
+        - type: code
+          language: java
+          caption: src/test/java/com/example/platform/RunSummaryListener.java
+          code: |
+            package com.example.platform;
+
+            import org.junit.platform.engine.TestExecutionResult;
+            import org.junit.platform.launcher.TestExecutionListener;
+            import org.junit.platform.launcher.TestIdentifier;
+            import org.junit.platform.launcher.TestPlan;
+
+            import java.util.concurrent.atomic.AtomicInteger;
+
+            /** Platform-level listener: sees every engine (Jupiter, Suite, Cucumber, TestNG...). */
+            public class RunSummaryListener implements TestExecutionListener {
+                private final AtomicInteger passed = new AtomicInteger();
+                private final AtomicInteger failed = new AtomicInteger();
+                private final AtomicInteger skipped = new AtomicInteger();
+
+                @Override
+                public void executionSkipped(TestIdentifier id, String reason) {
+                    if (id.isTest()) {
+                        skipped.incrementAndGet();
+                    }
+                }
+
+                @Override
+                public void executionFinished(TestIdentifier id, TestExecutionResult result) {
+                    if (!id.isTest()) {
+                        return;
+                    }
+                    switch (result.getStatus()) {
+                        case SUCCESSFUL -> passed.incrementAndGet();
+                        case FAILED -> failed.incrementAndGet();
+                        case ABORTED -> skipped.incrementAndGet();
+                    }
+                }
+
+                @Override
+                public void testPlanExecutionFinished(TestPlan plan) {
+                    System.out.printf("RunSummaryListener: %d passed, %d failed, %d skipped/aborted%n",
+                            passed.get(), failed.get(), skipped.get());
+                }
+            }
+        - type: code
+          language: text
+          caption: src/test/resources/META-INF/services/org.junit.platform.launcher.TestExecutionListener
+          code: |
+            com.example.platform.RunSummaryListener
+        - type: paragraph
+          text: >-
+            A `TestExecutionListener` is registered through ServiceLoader and works for every engine on the
+            platform, unlike a Jupiter extension. Note that `executionSkipped` is called for *disabled* tests (they
+            never start), while aborted tests start and finish with status `ABORTED`.
+    scenarios:
+      blocks:
+        - type: qa
+          items:
+            - q: Your CI must run a 5-minute smoke subset on every pull request and the full suite nightly, without two lists of classes.
+              a: Tag smoke tests (preferably with a composed `@Smoke`), run `mvn test -Dgroups=smoke` on pull requests and plain `mvn test` nightly. Optionally add a `SmokeSuite` class so developers can run the same selection from the IDE.
+            - q: A test hangs once a week and blocks the pipeline for hours.
+              a: 'Set `junit.jupiter.execution.timeout.default` in junit-platform.properties as a safety net, then find the hang: put `@Timeout(value = 30, threadMode = SEPARATE_THREAD)` on the suspect and add a `PreInterruptCallback` that dumps thread stacks when the timeout fires.'
+            - q: Developers complain that tests pass locally but fail in CI in a different order.
+              a: Tests depend on each other's state. Make the order explicit only where a journey genuinely needs it; elsewhere use `MethodOrderer.Random` with a logged seed locally to flush out hidden dependencies, then fix the shared state.
+    common_mistakes:
+      blocks:
+        - type: list
+          items:
+            - '**Using @Order to make dependent tests work.** JUnit does not skip later tests when an earlier one fails. For a real journey, use one test with steps, or nested classes with `@TestInstance(PER_CLASS)` and clear assertions.'
+            - '**Suite classes picked up twice.** Suites named `*Test` run once as a suite and their classes again on their own. Name them `*Suite`.'
+            - '**Expecting a TempDir to survive by default.** It is deleted after the test (`ALWAYS`). Use `ON_SUCCESS` or `NEVER` while debugging.'
+            - '**Typos in junit-platform.properties keys.** Unknown keys are ignored silently. Copy keys from the user guide and check the effect once.'
+    exercises_intermediate:
+      blocks:
+        - type: exercise
+          prompt: Write a suite that runs every class in `com.example` whose name ends in `ApiTest`, excluding the `flaky` tag, with methods in random order.
+          solution: |
+            ```java
+            @Suite
+            @SelectPackages("com.example")
+            @IncludeClassNamePatterns(".*ApiTest")
+            @ExcludeTags("flaky")
+            @ConfigurationParameter(key = "junit.jupiter.testmethod.order.default",
+                    value = "org.junit.jupiter.api.MethodOrderer$Random")
+            public class ApiRegressionSuite { }
+            ```
+        - type: exercise
+          prompt: Repeat a login test 100 times to check stability, but stop after 5 failures and show "login attempt 7 of 100" as the name.
+          solution: |
+            ```java
+            @RepeatedTest(value = 100, failureThreshold = 5,
+                    name = "login attempt {currentRepetition} of {totalRepetitions}")
+            void login(RepetitionInfo info) { ... }
+            ```
+        - type: exercise
+          prompt: Override the default timeout from junit-platform.properties for one CI run without editing files.
+          solution: '`mvn test -Djunit.jupiter.execution.timeout.default="5 m"`. System properties have a higher priority than the properties file.'

@@ -1,0 +1,289 @@
+slug: selenium-infinite-scroll-and-lazy-loading
+title: Selenium Infinite Scroll and Lazy Loading — Load Every Item and Every Image
+summary: Scroll a feed until no more items arrive, with a safe loop and a wait for each batch, and check that lazy images
+  really load when they come into view.
+baseDifficulty: intermediate
+estMinutes: 25
+technologies:
+- selenium
+- java
+- python
+techVersionNote: Selenium 4.54.0 (Java and Python), JUnit 6.1.3, Surefire 3.6.1, Java 21 (release 17), pytest 9.2.0, Chrome
+  158 headless.
+provenance:
+  authorKind: ai
+  model: claude-opus-5-5
+  promptVersion: deep-selenium-1
+prerequisites:
+- slug: selenium-scrolling
+  strength: recommended
+- slug: selenium-practice-widgets-site
+  strength: recommended
+objectives:
+  beginner:
+  - Load every batch of an infinite feed safely.
+  intermediate:
+  - Verify lazy loading and detect duplicate batches.
+references:
+- url: https://www.selenium.dev/documentation/webdriver/actions_api/wheel/
+  title: Scroll wheel actions
+  publisher: Selenium
+  isOfficial: true
+- url: https://developer.mozilla.org/en-US/docs/Web/API/Intersection_Observer_API
+  title: Intersection Observer API
+  publisher: MDN
+  isOfficial: false
+levels:
+  beginner:
+    what_is:
+      blocks:
+      - type: paragraph
+        text: Infinite scroll loads the next batch of items when you near the bottom. Lazy loading delays images until they
+          are about to be visible. Both depend on scrolling, so a test has to scroll on purpose and wait for the content to
+          arrive.
+    why_exists:
+      blocks:
+      - type: paragraph
+        text: 'Feeds, product grids and search results use these patterns to stay fast. Their typical bugs: duplicated or
+          missing items between batches, a feed that never ends, an end message that never shows, images that never load or
+          load all at once (defeating the purpose).'
+    simple_explanation:
+      blocks:
+      - type: steps
+        items:
+        - title: Count
+          text: Count the items you have now.
+        - title: Scroll
+          text: Scroll to the bottom (JavaScript or a wheel action).
+        - title: Wait
+          text: Wait until the count grows or the end marker appears.
+        - title: Repeat with a limit
+          text: Loop, but stop after a fixed number of rounds so a broken feed cannot hang the test.
+        - title: Check
+          text: Assert the total, uniqueness and the end message.
+    practical_implementation:
+      blocks:
+      - type: callout
+        tone: note
+        text: 'Run the practice widgets site first (`node practice-widgets.mjs`, lesson selenium-practice-widgets-site). The
+          tests read its address from the `WIDGETS_URL` environment variable and default to http://localhost:3335. Java: `mvn
+          test -Dtest=ClassName`. Python: `pip install selenium pytest`, then `pytest tests/` from the project folder.'
+      - type: code
+        language: xml
+        caption: pom.xml
+        code: |
+          <?xml version="1.0" encoding="UTF-8"?>
+          <project xmlns="http://maven.apache.org/POM/4.0.0">
+            <modelVersion>4.0.0</modelVersion>
+            <groupId>com.example</groupId>
+            <artifactId>widget-tests</artifactId>
+            <version>1.0-SNAPSHOT</version>
+
+            <properties>
+              <maven.compiler.release>17</maven.compiler.release>
+              <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
+            </properties>
+
+            <dependencies>
+              <dependency>
+                <groupId>org.seleniumhq.selenium</groupId>
+                <artifactId>selenium-java</artifactId>
+                <version>4.54.0</version>
+                <scope>test</scope>
+              </dependency>
+              <dependency>
+                <groupId>org.junit.jupiter</groupId>
+                <artifactId>junit-jupiter</artifactId>
+                <version>6.1.3</version>
+                <scope>test</scope>
+              </dependency>
+            </dependencies>
+
+            <build>
+              <plugins>
+                <plugin>
+                  <groupId>org.apache.maven.plugins</groupId>
+                  <artifactId>maven-surefire-plugin</artifactId>
+                  <version>3.6.1</version>
+                </plugin>
+              </plugins>
+            </build>
+          </project>
+      - type: code
+        language: java
+        caption: src/test/java/com/example/widgets/WidgetsBase.java
+        code: |
+          package com.example.widgets;
+
+          import java.time.Duration;
+          import org.junit.jupiter.api.AfterEach;
+          import org.junit.jupiter.api.BeforeEach;
+          import org.openqa.selenium.WebDriver;
+          import org.openqa.selenium.chrome.ChromeDriver;
+          import org.openqa.selenium.chrome.ChromeOptions;
+          import org.openqa.selenium.support.ui.WebDriverWait;
+
+          /** Starts a headless Chrome for each test and points it at the practice widgets site. */
+          abstract class WidgetsBase {
+
+              static final String BASE_URL = System.getenv().getOrDefault("WIDGETS_URL", "http://localhost:3335");
+              WebDriver driver;
+              WebDriverWait wait;
+
+              ChromeOptions options() {
+                  return new ChromeOptions().addArguments("--headless=new", "--window-size=1280,900");
+              }
+
+              @BeforeEach
+              void startBrowser() {
+                  driver = new ChromeDriver(options());
+                  wait = new WebDriverWait(driver, Duration.ofSeconds(5));
+              }
+
+              @AfterEach
+              void quitBrowser() {
+                  if (driver != null) {
+                      driver.quit();
+                  }
+              }
+
+              void open(String path) {
+                  driver.get(BASE_URL + path);
+              }
+          }
+      - type: code
+        language: python
+        caption: tests/conftest.py
+        code: |
+          import os
+
+          import pytest
+          from selenium import webdriver
+          from selenium.webdriver.support.ui import WebDriverWait
+
+          BASE_URL = os.environ.get("WIDGETS_URL", "http://localhost:3335")
+
+
+          @pytest.fixture
+          def driver():
+              options = webdriver.ChromeOptions()
+              options.add_argument("--headless=new")
+              options.add_argument("--window-size=1280,900")
+              driver = webdriver.Chrome(options=options)
+              yield driver
+              driver.quit()
+
+
+          @pytest.fixture
+          def wait(driver):
+              return WebDriverWait(driver, 5)
+
+
+          @pytest.fixture
+          def open_page(driver):
+              return lambda path: driver.get(BASE_URL + path)
+      - type: code
+        language: java
+        caption: src/test/java/com/example/widgets/InfiniteScrollAndLazyLoadTest.java
+        code: |
+          package com.example.widgets;
+
+          import static org.junit.jupiter.api.Assertions.assertEquals;
+          import static org.junit.jupiter.api.Assertions.assertTrue;
+
+          import org.junit.jupiter.api.Test;
+          import org.openqa.selenium.By;
+          import org.openqa.selenium.JavascriptExecutor;
+          import org.openqa.selenium.WebElement;
+          import org.openqa.selenium.interactions.Actions;
+
+          class InfiniteScrollAndLazyLoadTest extends WidgetsBase {
+
+              @Test
+              void scrollAnInfiniteFeedToTheEnd() {
+                  open("/infinite-scroll");
+                  JavascriptExecutor js = (JavascriptExecutor) driver;
+                  for (int i = 0; i < 20 && !driver.findElement(By.id("end")).isDisplayed(); i++) {
+                      int before = driver.findElements(By.cssSelector(".feed-item")).size();
+                      js.executeScript("window.scrollTo(0, document.body.scrollHeight);");
+                      wait.until(d -> d.findElements(By.cssSelector(".feed-item")).size() > before
+                          || d.findElement(By.id("end")).isDisplayed());
+                  }
+                  assertEquals(50, driver.findElements(By.cssSelector(".feed-item")).size());
+                  assertEquals("Item 50", driver.findElements(By.cssSelector(".feed-item")).get(49).getText());
+              }
+
+              @Test
+              void lazyImagesLoadOnlyWhenScrolledIntoView() {
+                  open("/lazy");
+                  assertTrue(Integer.parseInt(driver.findElement(By.id("loaded-count")).getText()) < 8);
+
+                  for (WebElement img : driver.findElements(By.cssSelector("img.lazy"))) {
+                      new Actions(driver).scrollToElement(img).perform();
+                      wait.until(d -> (Boolean) ((JavascriptExecutor) d).executeScript(
+                          "return arguments[0].complete && arguments[0].naturalWidth > 0;", img));
+                  }
+                  assertEquals("8", driver.findElement(By.id("loaded-count")).getText());
+              }
+          }
+      - type: code
+        language: python
+        caption: tests/test_infinite_scroll.py
+        code: |
+          from selenium.webdriver.common.by import By
+
+
+          def test_infinite_feed_loads_fifty_items(driver, wait, open_page):
+              open_page("/infinite-scroll")
+              for _ in range(20):
+                  if driver.find_element(By.ID, "end").is_displayed():
+                      break
+                  before = len(driver.find_elements(By.CSS_SELECTOR, ".feed-item"))
+                  driver.execute_script("window.scrollTo(0, document.body.scrollHeight);")
+                  wait.until(lambda d: len(d.find_elements(By.CSS_SELECTOR, ".feed-item")) > before
+                             or d.find_element(By.ID, "end").is_displayed())
+              assert len(driver.find_elements(By.CSS_SELECTOR, ".feed-item")) == 50
+      - type: callout
+        tone: tip
+        text: 'When a tester uses this: Check that item texts are unique (no repeated batch) and that the total matches the
+          API''s count. For lazy images, assert that images far below are not loaded at first — that is the performance requirement
+          — and that each loads after scrolling (complete and naturalWidth > 0).'
+    common_mistakes:
+      blocks:
+      - type: list
+        items:
+        - '**while(true) without a limit** — one broken batch hangs the build.'
+        - '**Thread.sleep between scrolls** — slow and still flaky; wait for the count to change.'
+        - '**Holding the item list across batches** — new items are not in the old list; find them again.'
+        - '**Checking image.isDisplayed() for lazy images** — an image is displayed (as an empty box) before it loads; check
+          naturalWidth.'
+    exercises_beginner:
+      blocks:
+      - type: exercise
+        prompt: How many scroll rounds does /infinite-scroll need from the first batch to the end?
+        solution: 'The first 10 items load at once; each round adds 10, so four rounds bring it to 50 and show #end (the loop
+          also exits when #end is displayed).'
+    topic_assessment:
+      blocks:
+      - type: qa
+        items:
+        - q: How can you tell a lazy image has really loaded?
+          a: '`img.complete && img.naturalWidth > 0` through executeScript.'
+  intermediate:
+    internals:
+      blocks:
+      - type: paragraph
+        text: The feed watches a 1 px sentinel element with scroll events; the images use an IntersectionObserver. Both react
+          only to real scrolling of the viewport, which is why `scrollToElement` and `scrollTo` work while simply finding
+          elements below the fold does not trigger loading.
+    scenarios:
+      blocks:
+      - type: paragraph
+        text: A news feed showed article 30 twice. The infinite-scroll test that collected all titles into a Set and compared
+          its size with the list size failed with "49 unique of 50", pointing at an off-by-one in the API's paging cursor.
+    exercises_intermediate:
+      blocks:
+      - type: exercise
+        prompt: Add a uniqueness check to the Java feed test.
+        solution: '`List<String> texts = items.stream().map(WebElement::getText).toList(); assertEquals(texts.size(), new
+          HashSet<>(texts).size());`'

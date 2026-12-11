@@ -1,0 +1,226 @@
+slug: jenkins-shared-libraries-and-multibranch
+title: 'Jenkins: Shared Libraries and Multibranch Pipelines'
+summary: Reuse pipeline logic across test repositories with a shared library (vars/ steps, @Library, versioning), and build
+  every branch and pull request automatically with multibranch pipelines and organisation folders.
+baseDifficulty: advanced
+estMinutes: 35
+technologies:
+- ci-cd
+techVersionNote: Examples not yet run. Written for Jenkins 2.580.3 LTS with declarative Pipeline, JUnit, Credentials Binding,
+  Timestamper, HTML Publisher and Allure plugins.
+provenance:
+  authorKind: ai
+  model: claude-opus-5-5
+  promptVersion: deep-devops-1
+prerequisites:
+- slug: jenkins-pipelines-for-testers
+  strength: recommended
+- slug: jenkins-pipeline-syntax
+  strength: recommended
+objectives:
+  beginner:
+  - Call a custom step from a shared library.
+  - Explain how multibranch discovers branches and PRs.
+  intermediate:
+  - Version a library and test changes safely.
+  - Use branch/PR conditions and env vars in multibranch jobs.
+references:
+- url: https://www.jenkins.io/doc/book/pipeline/shared-libraries/
+  title: Extending with Shared Libraries
+  publisher: Jenkins
+  isOfficial: true
+- url: https://www.jenkins.io/doc/book/pipeline/multibranch/
+  title: Branches and Pull Requests
+  publisher: Jenkins
+  isOfficial: true
+levels:
+  beginner:
+    what_is:
+      blocks:
+      - type: paragraph
+        text: A **shared library** is a Git repository of Groovy code that pipelines load with `@Library`; files in `vars/`
+          become pipeline steps. A **multibranch pipeline** job scans a repository and creates one sub-job per branch and
+          pull request that contains a Jenkinsfile.
+    why_exists:
+      blocks:
+      - type: paragraph
+        text: Twenty test repositories should not each re-implement "start environment, run suite, publish reports, notify".
+          And every branch and PR should get CI without anyone creating jobs by hand.
+      - type: callout
+        tone: tip
+        text: A `runApiSuite` step used by every service's pipeline; PR builds that run smoke tests automatically.
+        title: When a tester uses this
+    analogy:
+      blocks:
+      - type: paragraph
+        text: A shared library is the company's standard toolkit; multibranch is a receptionist who opens a file for every
+          new branch that arrives.
+    simple_explanation:
+      blocks:
+      - type: table
+        headers:
+        - Item
+        - Meaning
+        rows:
+        - - '`vars/runApiSuite.groovy`'
+          - Defines step `runApiSuite(...)`
+        - - '`src/org/acme/…`'
+          - Groovy classes
+        - - '`resources/`'
+          - Files loaded with `libraryResource`
+        - - '`@Library(''qa-lib@v2'') _`'
+          - Load version v2 of the library
+        - - '`BRANCH_NAME`, `CHANGE_ID`, `CHANGE_TARGET`'
+          - Multibranch env vars (PR number, target branch)
+    practical_implementation:
+      blocks:
+      - type: heading
+        text: Worked example 1 — a library step
+      - type: code
+        language: groovy
+        caption: vars/runApiSuite.groovy
+        code: |
+          // usage: runApiSuite(env: 'qa', suite: 'smoke')
+          def call(Map args = [:]) {
+              def envName = args.get('env', 'qa')
+              def suite = args.get('suite', 'smoke')
+              stage("API ${suite} on ${envName}") {
+                  withCredentials([usernamePassword(credentialsId: "qa-${envName}-admin",
+                                                    usernameVariable: 'ADMIN_USER', passwordVariable: 'ADMIN_PW')]) {
+                      withEnv(["BASE_URL=https://${envName}.example.test", "SUITE=${suite}"]) {
+                          sh 'mvn -B verify -Papi -Dgroups=$SUITE -Dbase.url=$BASE_URL -Dmaven.test.failure.ignore=true'
+                      }
+                  }
+                  junit testResults: 'target/failsafe-reports/*.xml', allowEmptyResults: true
+              }
+          }
+      - type: code
+        language: groovy
+        caption: Jenkinsfile (in a service repository)
+        code: |
+          @Library('qa-lib@v2') _
+
+          pipeline {
+              agent { label 'linux' }
+              stages {
+                  stage('Tests') {
+                      steps {
+                          script {
+                              runApiSuite(env: 'qa', suite: env.CHANGE_ID ? 'smoke' : 'regression')
+                          }
+                      }
+                  }
+              }
+          }
+      - type: steps
+        items:
+        - title: Register the library
+          text: 'Manage Jenkins → System → Global Pipeline Libraries: name `qa-lib`, default version `v2`, Modern SCM → Git
+            URL of the library repo.'
+        - title: Version
+          text: Tag releases (`v2.3.0`) and move a `v2` branch or tag for compatible updates.
+        - title: Test a change
+          text: 'In one job, load a branch: `@Library(''qa-lib@feature/retry'') _` and run it before tagging.'
+      - type: heading
+        text: Worked example 2 — multibranch
+      - type: steps
+        items:
+        - title: Create
+          text: 'New Item → Multibranch Pipeline → Branch Sources: GitHub, repository, credentials.'
+        - title: Behaviours
+          text: 'Discover branches, discover PRs from origin (merge with target), discover PRs from forks (trusted: collaborators).'
+        - title: Scan triggers
+          text: Webhook from GitHub; periodic scan as fallback (e.g. 1 day).
+        - title: Orphaned items
+          text: Discard jobs of deleted branches after N days.
+      - type: code
+        language: groovy
+        caption: Using multibranch variables
+        code: |
+          stage('Full regression') {
+              when { branch 'main' }
+              steps { sh 'mvn -B verify -Pregression' }
+          }
+          stage('PR smoke') {
+              when { changeRequest target: 'main' }
+              steps { sh "echo Testing PR ${env.CHANGE_ID} from ${env.CHANGE_BRANCH}; mvn -B verify -Psmoke" }
+          }
+    common_mistakes:
+      blocks:
+      - type: list
+        items:
+        - Loading the library at the default branch (`@Library('qa-lib') _` with default `main`) — every library commit changes
+          every pipeline instantly.
+        - Putting business logic in the library that only one team needs.
+        - Running fork PRs with credentials — set fork trust carefully.
+        - Forgetting the trailing `_` after `@Library(...)` when nothing is imported.
+    exercises_beginner:
+      blocks:
+      - type: exercise
+        prompt: Call `runApiSuite` for staging regression.
+        solution: '`runApiSuite(env: ''staging'', suite: ''regression'')` inside `script {}`.'
+      - type: exercise
+        prompt: Run a stage only for PRs into main.
+        solution: '`when { changeRequest target: ''main'' }`.'
+    interview_questions:
+      blocks:
+      - type: qa
+        items:
+        - q: Why use a shared library for test pipelines?
+          a: One maintained implementation of common steps (environment, reports, notifications), versioned and reused by
+            all repositories.
+    topic_assessment:
+      blocks:
+      - type: qa
+        items:
+        - q: Which folder defines custom steps?
+          a: '`vars/`.'
+        - q: What is CHANGE_ID?
+          a: The pull request number in a multibranch PR build.
+  intermediate:
+    internals:
+      blocks:
+      - type: paragraph
+        text: 'Global libraries configured by an admin run as trusted code (outside the Groovy sandbox), which is powerful
+          and is why changes to them need review. Folder-level libraries run in the sandbox. Multibranch uses the Branch API:
+          a scan lists heads and PRs, checks for the Jenkinsfile, and creates/updates child jobs; for PRs it can build the
+          merge result with the target branch, like GitHub''s merge ref.'
+    practical_implementation:
+      blocks:
+      - type: code
+        language: groovy
+        caption: test/RunApiSuiteTest.groovy — unit testing a library step with JenkinsPipelineUnit (sketch)
+        code: |
+          class RunApiSuiteTest extends BasePipelineTest {
+              @Test
+              void usesSmokeSuiteByDefault() {
+                  def step = loadScript('vars/runApiSuite.groovy')
+                  step.call(env: 'qa')
+                  assert helper.callStack.any { it.methodName == 'sh' && it.argsToString().contains('-Dgroups=$SUITE') }
+              }
+          }
+    scenarios:
+      blocks:
+      - type: qa
+        items:
+        - q: A library change broke all pipelines on Monday morning.
+          a: Pin pipelines to a version, release via tags, test library branches with `@Library('qa-lib@branch')` and unit
+            tests before tagging.
+    common_mistakes:
+      blocks:
+      - type: list
+        items:
+        - Approving arbitrary script signatures in the sandbox to make a library work instead of moving code to a trusted
+          library.
+    exercises_intermediate:
+      blocks:
+      - type: exercise
+        prompt: Load a JSON template from the library and write it to the workspace.
+        solution: '`writeFile file: ''allure/categories.json'', text: libraryResource(''allure/categories.json'')`.'
+    interview_questions:
+      blocks:
+      - type: qa
+        items:
+        - q: How does multibranch handle pull requests?
+          a: It discovers PRs from the SCM, creates a job per PR, builds the PR (or its merge with the target), and reports
+            status back to the PR.

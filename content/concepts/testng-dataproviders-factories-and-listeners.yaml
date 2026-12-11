@@ -1,0 +1,807 @@
+slug: testng-dataproviders-factories-and-listeners
+title: TestNG Data Providers, Factories and Listeners in Depth
+summary: Feed TestNG tests from code and files with every @DataProvider option (lazy iterators, Method and ITestContext parameters, indices, parallel rows, shared provider classes), create instances with @Factory, and hook into the run with ITestListener, IInvokedMethodListener, IRetryAnalyzer, IAnnotationTransformer, IMethodInterceptor and IReporter — registered through @Listeners and ServiceLoader.
+baseDifficulty: advanced
+estMinutes: 60
+technologies: [testng, java]
+techVersionNote: TestNG 7.12.0, Maven Surefire 3.6.1 (runs TestNG on the JUnit Platform via testng-engine 1.1.0), Maven 3.9.9, JDK 21.0.3 compiling for Java 17.
+provenance:
+  authorKind: ai
+  model: claude-opus-5-5
+  promptVersion: deep-java-stack-1
+prerequisites:
+  - { slug: testng-annotations-and-attributes-reference, strength: required }
+  - { slug: testng-xml-suites-groups-and-parallel, strength: recommended }
+  - { slug: java-files-io-and-properties, strength: recommended }
+objectives:
+  beginner:
+    - Write data providers that return Object[][] or a lazy Iterator<Object[]>, in the test class or a shared class.
+    - Read test data for a data provider from a CSV file on the class path.
+    - Create one test instance per input with @Factory.
+  intermediate:
+    - Use indices, parallel rows, and the Method and ITestContext parameters of a data provider.
+    - Write and register ITestListener, IInvokedMethodListener, IRetryAnalyzer, IAnnotationTransformer, IMethodInterceptor and IReporter.
+    - Explain how retries are reported and why listeners fire during Surefire 3.6's discovery dry run.
+references:
+  - url: https://testng.org/parameters.html
+    title: TestNG — Parameters and data providers
+    publisher: TestNG
+    isOfficial: true
+  - url: https://testng.org/testng_listeners.html
+    title: TestNG — Listeners
+    publisher: TestNG
+    isOfficial: true
+  - url: https://testng.org/factories.html
+    title: TestNG — Factories
+    publisher: TestNG
+    isOfficial: true
+  - url: https://github.com/junit-team/testng-engine
+    title: TestNG Engine for the JUnit Platform
+    publisher: JUnit team
+    isOfficial: true
+
+levels:
+  beginner:
+    what_is:
+      blocks:
+        - type: paragraph
+          text: >-
+            A **data provider** is a method annotated with `@DataProvider` that returns rows of arguments; TestNG calls
+            the test once per row. A **factory** (`@Factory`) returns test *instances*, so every test method of the
+            class runs for each instance. A **listener** is a class that TestNG calls at fixed moments of the run —
+            when a test fails, before a method is invoked, when the suite ends — which is where frameworks take
+            screenshots, retry, filter and report.
+        - type: table
+          caption: '@DataProvider attributes (TestNG 7.12.0)'
+          headers: [Attribute, Meaning]
+          rows:
+            - ['`name`', 'The name tests refer to (default: the method name).']
+            - ['`parallel = true`', 'Rows run concurrently on the data-provider pool (`data-provider-thread-count`, default 10).']
+            - ['`indices = {0, 2}`', 'Run only these rows.']
+            - ['`propagateFailureAsTestFailure = true`', 'If the provider itself throws, report the tests as failed instead of skipped.']
+            - ['`cacheDataForTestRetries`', 'Whether a retried test reuses the cached row (default true) or asks the provider again.']
+            - ['`retryUsing`', 'An `IRetryDataProvider` that retries a provider that failed (for example a flaky data service).']
+    why_exists:
+      blocks:
+        - type: paragraph
+          text: >-
+            Most functional checks repeat the same steps with different inputs: rates per country, valid and invalid
+            logins, every role against every page. Writing one method per input is copying; a data provider keeps one
+            method and moves the variation into data the business can review. Listeners exist because frameworks need
+            behaviour that cuts across every test — evidence on failure, timing, retries, custom reports — without
+            touching each test.
+    analogy:
+      blocks:
+        - type: paragraph
+          text: >-
+            A data provider is a **deck of cards** the dealer hands to one player, one card per round. A factory deals
+            a whole **new player** per card, and each player plays every round. Listeners are the **referees and
+            commentators**: they do not play, but they are told about every move and can stop the game, replay a
+            move (retry) or write the match report.
+    simple_explanation:
+      blocks:
+        - type: list
+          items:
+            - '**Return types:** `Object[][]` (all rows built up front), `Iterator<Object[]>` (rows built lazily — good for big files), or `Object[]` for one-argument tests.'
+            - '**Location:** in the test class (instance or static method) or in another class with `dataProviderClass = X.class`, where it must be `static`.'
+            - '**Optional parameters of the provider:** `java.lang.reflect.Method` (which test is asking) and `ITestContext` (which `<test>`, its parameters and attributes).'
+            - '**Types:** each row''s values must match the test''s parameter types — TestNG does not convert `"1.0"` into a `double`.'
+            - '**@Factory** on a constructor with `dataProvider = "…"` creates one instance per row; give the class a `toString()` so reports can tell instances apart.'
+    practical_implementation:
+      blocks:
+        - type: paragraph
+          text: >-
+            The project tests a `ShippingCalculator`. Data comes from a CSV file, from code and from a shared provider
+            class. Listeners are attached in two ways: `@Listeners` on a class, and a ServiceLoader file that registers
+            listeners for every run without touching test code.
+        - type: code
+          language: xml
+          caption: pom.xml
+          code: |
+            <?xml version="1.0" encoding="UTF-8"?>
+            <project xmlns="http://maven.apache.org/POM/4.0.0"
+                     xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+                     xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
+              <modelVersion>4.0.0</modelVersion>
+              <groupId>com.example</groupId>
+              <artifactId>testng-data-and-listeners</artifactId>
+              <version>1.0-SNAPSHOT</version>
+
+              <properties>
+                <maven.compiler.release>17</maven.compiler.release>
+                <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
+              </properties>
+
+              <dependencies>
+                <dependency>
+                  <groupId>org.testng</groupId>
+                  <artifactId>testng</artifactId>
+                  <version>7.12.0</version>
+                  <scope>test</scope>
+                </dependency>
+              </dependencies>
+
+              <build>
+                <plugins>
+                  <plugin>
+                    <groupId>org.apache.maven.plugins</groupId>
+                    <artifactId>maven-compiler-plugin</artifactId>
+                    <version>3.16.0</version>
+                  </plugin>
+                  <plugin>
+                    <groupId>org.apache.maven.plugins</groupId>
+                    <artifactId>maven-surefire-plugin</artifactId>
+                    <version>3.6.1</version>
+                  </plugin>
+                </plugins>
+              </build>
+            </project>
+        - type: code
+          language: java
+          caption: src/main/java/com/example/dp/ShippingCalculator.java
+          code: |
+            package com.example.dp;
+
+            import java.math.BigDecimal;
+
+            /** Shipping cost by country and parcel weight. */
+            public class ShippingCalculator {
+
+                public BigDecimal cost(String country, double weightKg) {
+                    if (weightKg <= 0) {
+                        throw new IllegalArgumentException("Weight must be positive");
+                    }
+                    BigDecimal base = switch (country) {
+                        case "DE", "FR", "NL" -> new BigDecimal("4.90");
+                        case "UK" -> new BigDecimal("7.50");
+                        case "US" -> new BigDecimal("12.00");
+                        default -> throw new IllegalArgumentException("No shipping to " + country);
+                    };
+                    return weightKg > 5 ? base.multiply(BigDecimal.valueOf(2)) : base;
+                }
+            }
+        - type: code
+          language: text
+          caption: src/test/resources/data/shipping.csv
+          code: |
+            country,weightKg,expected
+            DE,1.0,4.90
+            FR,5.0,4.90
+            NL,5.5,9.80
+            UK,2.0,7.50
+            US,10.0,24.00
+        - type: code
+          language: java
+          caption: src/test/java/com/example/dp/data/ShippingData.java
+          code: |
+            package com.example.dp.data;
+
+            import org.testng.annotations.DataProvider;
+
+            import java.io.BufferedReader;
+            import java.io.IOException;
+            import java.io.InputStream;
+            import java.io.InputStreamReader;
+            import java.io.UncheckedIOException;
+            import java.lang.reflect.Method;
+            import java.nio.charset.StandardCharsets;
+            import java.util.Iterator;
+            import java.util.List;
+
+            /** Data providers shared by several test classes (used through dataProviderClass). */
+            public final class ShippingData {
+                private ShippingData() { }
+
+                // Must be static when it lives in another class.
+                @DataProvider(name = "csvRates")
+                public static Iterator<Object[]> csvRates() {
+                    InputStream in = ShippingData.class.getResourceAsStream("/data/shipping.csv");
+                    BufferedReader reader = new BufferedReader(new InputStreamReader(in, StandardCharsets.UTF_8));
+                    return reader.lines()
+                            .skip(1)                                   // header
+                            .map(line -> line.split(","))
+                            .map(c -> new Object[] {c[0], Double.parseDouble(c[1]), c[2]})
+                            .onClose(() -> close(reader))
+                            .iterator();                               // rows are read lazily, one per invocation
+                }
+
+                // One provider for several tests: the Method parameter tells it who is asking.
+                @DataProvider(name = "invalid")
+                public static Object[][] invalid(Method testMethod) {
+                    if (testMethod.getName().contains("Weight")) {
+                        return new Object[][] {{"DE", 0.0}, {"DE", -1.0}};
+                    }
+                    return new Object[][] {{"JP", 1.0}, {"BR", 1.0}, {"", 1.0}};
+                }
+
+                public static List<String> euCountries() {
+                    return List.of("DE", "FR", "NL");
+                }
+
+                private static void close(BufferedReader reader) {
+                    try {
+                        reader.close();
+                    } catch (IOException e) {
+                        throw new UncheckedIOException(e);
+                    }
+                }
+            }
+        - type: code
+          language: java
+          caption: src/test/java/com/example/dp/ShippingDataProviderTest.java
+          code: |
+            package com.example.dp;
+
+            import com.example.dp.data.ShippingData;
+            import com.example.dp.listeners.LoggingListener;
+            import org.testng.ITestContext;
+            import org.testng.annotations.DataProvider;
+            import org.testng.annotations.Listeners;
+            import org.testng.annotations.Test;
+
+            import java.math.BigDecimal;
+
+            import static org.testng.Assert.assertEquals;
+            import static org.testng.Assert.expectThrows;
+
+            @Listeners(LoggingListener.class)
+            public class ShippingDataProviderTest {
+                private final ShippingCalculator calculator = new ShippingCalculator();
+
+                @Test(dataProvider = "csvRates", dataProviderClass = ShippingData.class)
+                public void costMatchesRateCard(String country, double weightKg, String expected) {
+                    assertEquals(calculator.cost(country, weightKg), new BigDecimal(expected));
+                }
+
+                @Test(dataProvider = "invalid", dataProviderClass = ShippingData.class)
+                public void rejectsUnknownCountry(String country, double weightKg) {
+                    expectThrows(IllegalArgumentException.class, () -> calculator.cost(country, weightKg));
+                }
+
+                @Test(dataProvider = "invalid", dataProviderClass = ShippingData.class)
+                public void rejectsNonPositiveWeight(String country, double weightKg) {
+                    expectThrows(IllegalArgumentException.class, () -> calculator.cost(country, weightKg));
+                }
+
+                // indices: run only rows 0 and 2 of this provider (e.g. while investigating one case)
+                @DataProvider(name = "heavyParcels", indices = {0, 2})
+                public Object[][] heavyParcels() {
+                    return new Object[][] {{"DE", 6.0, "9.80"}, {"UK", 6.0, "15.00"}, {"US", 6.0, "24.00"}};
+                }
+
+                @Test(dataProvider = "heavyParcels")
+                public void heavyParcelsCostDouble(String country, double weightKg, String expected) {
+                    assertEquals(calculator.cost(country, weightKg), new BigDecimal(expected));
+                }
+
+                // parallel = true: rows run on the data-provider thread pool
+                @DataProvider(name = "euWeights", parallel = true)
+                public Object[][] euWeights(ITestContext context) {
+                    System.out.println("euWeights requested by <test> " + context.getName());
+                    return ShippingData.euCountries().stream()
+                            .flatMap(c -> java.util.stream.Stream.of(new Object[] {c, 1.0}, new Object[] {c, 4.9}))
+                            .toArray(Object[][]::new);
+                }
+
+                @Test(dataProvider = "euWeights")
+                public void euFlatRateUpToFiveKilos(String country, double weightKg) {
+                    System.out.printf("  %s %.1f kg on %s%n", country, weightKg, Thread.currentThread().getName());
+                    assertEquals(calculator.cost(country, weightKg), new BigDecimal("4.90"));
+                }
+            }
+        - type: code
+          language: java
+          caption: src/test/java/com/example/dp/CountryFactoryTest.java
+          code: |
+            package com.example.dp;
+
+            import org.testng.annotations.DataProvider;
+            import org.testng.annotations.Factory;
+            import org.testng.annotations.Test;
+
+            import java.math.BigDecimal;
+
+            import static org.testng.Assert.assertTrue;
+
+            /** One instance of this class per country; every test method runs for every instance. */
+            public class CountryFactoryTest {
+                private final String country;
+
+                @Factory(dataProvider = "countries")
+                public CountryFactoryTest(String country) {
+                    this.country = country;
+                }
+
+                @DataProvider
+                public static Object[][] countries() {
+                    return new Object[][] {{"DE"}, {"UK"}, {"US"}};
+                }
+
+                @Test
+                public void lightParcelHasAPrice() {
+                    assertTrue(new ShippingCalculator().cost(country, 1.0).compareTo(BigDecimal.ZERO) > 0);
+                }
+
+                @Test
+                public void heavyParcelCostsMore() {
+                    ShippingCalculator calc = new ShippingCalculator();
+                    assertTrue(calc.cost(country, 10.0).compareTo(calc.cost(country, 1.0)) > 0);
+                }
+
+                @Override
+                public String toString() {   // reports use this to tell the instances apart
+                    return "CountryFactoryTest[" + country + "]";
+                }
+            }
+        - type: paragraph
+          text: >-
+            `ShippingDataProviderTest` produces 18 runs: 5 CSV rows, 3 unknown countries, 2 bad weights (the same
+            `invalid` provider returns different rows depending on the asking method), 2 heavy parcels (rows 0 and 2
+            only, because of `indices`) and 6 EU rows. The factory creates 3 instances × 2 methods = 6 runs. The parallel
+            provider spread its 6 rows over six `TestNG-PoolService` threads in our run.
+    common_mistakes:
+      blocks:
+        - type: list
+          items:
+            - '**Non-static provider in `dataProviderClass`.** TestNG cannot call it without an instance; make it `static`.'
+            - '**Wrong types in rows.** A CSV gives strings — convert them in the provider (`Double.parseDouble`) or the test fails with an argument type mismatch.'
+            - '**`parallel = true` with shared fields.** Rows of one test run on different threads against the *same* test instance. Keep row data in method parameters and locals.'
+            - '**Huge `Object[][]` from a database or file.** Everything is loaded before the first test. Return an `Iterator<Object[]>` instead.'
+            - '**Two tests with the same name in the report.** With factories or data providers, add `toString()` to the class or use `ITest`/test names so a failure says which input broke.'
+    exercises_beginner:
+      blocks:
+        - type: exercise
+          prompt: Add a provider `ukWeights` in ShippingDataProviderTest returning three UK weights (1, 5, 6 kg) with expected prices, and a test that uses it.
+          solution: |
+            ```java
+            @DataProvider
+            public Object[][] ukWeights() {
+                return new Object[][] {{1.0, "7.50"}, {5.0, "7.50"}, {6.0, "15.00"}};
+            }
+
+            @Test(dataProvider = "ukWeights")
+            public void ukPrices(double kg, String expected) {
+                assertEquals(calculator.cost("UK", kg), new BigDecimal(expected));
+            }
+            ```
+        - type: exercise
+          prompt: Change the factory so it also gets the browser name for each instance (pairs of country and browser).
+          solution: |
+            ```java
+            @Factory(dataProvider = "countries")
+            public CountryFactoryTest(String country, String browser) { ... }
+
+            @DataProvider
+            public static Object[][] countries() {
+                return new Object[][] {{"DE", "chrome"}, {"UK", "firefox"}};
+            }
+            ```
+        - type: exercise
+          prompt: Why is `csvRates` an Iterator rather than an Object[][], and what must you not forget when you read a file lazily?
+          solution: 'An iterator creates each row only when TestNG needs it, so a 100 000-row file is not held in memory. Because the reader stays open during the run, close it — here with `onClose` on the stream — and open it from the class path (`getResourceAsStream`) so it works on CI.'
+    interview_questions:
+      blocks:
+        - type: qa
+          items:
+            - q: What is the difference between @DataProvider and @Factory?
+              a: A data provider runs one test *method* once per row on the same instance. A factory creates several *instances* of a class, and every test method runs on each instance.
+            - q: How do you share one data provider between classes?
+              a: Put it as a `static` method in a separate class and refer to it with `dataProvider = "name", dataProviderClass = ThatClass.class`.
+            - q: How do you run data-provider rows in parallel, and how many threads are used?
+              a: '`@DataProvider(parallel = true)`. The rows use the data-provider pool, sized by `data-provider-thread-count` in testng.xml (default 10), separate from `thread-count`.'
+            - q: How can one data provider return different data for different tests?
+              a: Declare a `java.lang.reflect.Method` parameter and switch on the method's name or annotations. `ITestContext` gives the current `<test>` and its parameters.
+    topic_assessment:
+      blocks:
+        - type: qa
+          items:
+            - q: A provider declares indices = {1}. How many times does the test run if the provider has four rows?
+              a: Once — only the row at index 1 (the second row).
+            - q: Your CSV provider fails with "argument type mismatch". What is the likely cause?
+              a: The row passes a `String` where the test expects `double`/`int`. Convert the values in the provider.
+            - q: A factory creates 4 instances of a class with 3 test methods. How many tests run?
+              a: '12.'
+  intermediate:
+    internals:
+      blocks:
+        - type: heading
+          text: The listener interfaces
+        - type: table
+          caption: TestNG listeners a framework uses
+          headers: [Interface, Called, Typical use]
+          rows:
+            - ['`ITestListener`', 'Test start, success, failure, skip; `<test>` start and finish', 'Screenshots and logs on failure, live progress.']
+            - ['`ISuiteListener`', 'Suite start and finish', 'Start/stop a server or Docker container once.']
+            - ['`IInvokedMethodListener`', 'Before/after every configuration and test method', 'Timing, per-method logging context.']
+            - ['`IConfigurationListener`', 'Configuration method success/failure/skip', 'Report set-up failures prominently.']
+            - ['`IClassListener`', 'Before/after each test class', 'Per-class resources.']
+            - ['`IRetryAnalyzer`', 'After a failure: retry?', 'Retry a known-flaky external dependency once.']
+            - ['`IAnnotationTransformer`', 'While annotations are read, before the run', 'Set retry analyzers, invocation counts or enabled flags globally.']
+            - ['`IMethodInterceptor`', 'Once per `<test>`, with the list of methods', 'Filter or reorder tests.']
+            - ['`IHookable`', 'Instead of the test method; you call `callBack.runTestMethod(result)`', 'Wrap tests (e.g. run them as another user) or skip them.']
+            - ['`IDataProviderListener`', 'Before/after a data provider', 'Log or time data loading.']
+            - ['`IExecutionListener`', 'Start and end of the whole TestNG execution', 'Global setup outside any suite.']
+            - ['`IReporter`', 'Once at the very end with all results', 'Custom reports (CSV, HTML, chat messages).']
+        - type: heading
+          text: Ways to register a listener
+        - type: list
+          items:
+            - '`@Listeners(X.class)` on a test class. Despite its position it is **suite-wide**: in our run `LoggingListener` sat on `ShippingDataProviderTest` but also reported the skipped `FlakyCarrierTest`. It is only registered when that class is part of the run.'
+            - '`<listeners>` in testng.xml (Surefire 3.5.x) or the Surefire `listener` property (3.6.x).'
+            - 'A ServiceLoader file `META-INF/services/org.testng.ITestNGListener` listing class names — picked up automatically from the class path, also by IDEs. `IAnnotationTransformer` cannot be added with `@Listeners`; use this file, testng.xml or the command line.'
+        - type: heading
+          text: How retries are reported
+        - type: paragraph
+          text: >-
+            When `IRetryAnalyzer.retry` returns true, TestNG marks the failed attempt as **skipped** and runs the test
+            again. A test that passes on the second attempt therefore appears as one skip plus one pass, which is what
+            Surefire printed: `Tests run: 2, Failures: 0, Errors: 0, Skipped: 1` for `FlakyCarrierTest`. Retries hide
+            real problems, so log every retry and review the list.
+        - type: heading
+          text: Listeners during Surefire 3.6 discovery
+        - type: paragraph
+          text: >-
+            On Surefire 3.6.x TestNG runs on the JUnit Platform, and the testng-engine *discovers* tests by asking
+            TestNG for a **dry run** (system property `testng.mode.dryrun=true`): data providers are called and
+            listeners fire, but test bodies do not run. In our first run the reporter printed a summary twice — first
+            "25 passed, 0 skipped" from the dry run, then the real result. Listeners with side effects (files, chat
+            messages, test-management uploads) should return early when that property is true, as `DryRun.active()`
+            does below. Data providers are also called twice, so expensive providers should cache their data.
+    practical_implementation:
+      blocks:
+        - type: code
+          language: java
+          caption: src/test/java/com/example/dp/listeners/DryRun.java
+          code: |
+            package com.example.dp.listeners;
+
+            /**
+             * Surefire 3.6+ runs TestNG through the JUnit Platform. The testng-engine first discovers tests
+             * with a TestNG "dry run" (testng.mode.dryrun=true): data providers and listeners are called,
+             * test bodies are not. Listeners that write files or send results should do nothing in that pass.
+             */
+            public final class DryRun {
+                private DryRun() { }
+
+                public static boolean active() {
+                    return Boolean.getBoolean("testng.mode.dryrun");
+                }
+            }
+        - type: code
+          language: java
+          caption: src/test/java/com/example/dp/listeners/LoggingListener.java
+          code: |
+            package com.example.dp.listeners;
+
+            import org.testng.ITestContext;
+            import org.testng.ITestListener;
+            import org.testng.ITestResult;
+
+            import java.util.Arrays;
+
+            /** Logs every result with its parameters - the place for screenshots and logs on failure. */
+            public class LoggingListener implements ITestListener {
+
+                @Override
+                public void onTestFailure(ITestResult result) {
+                    System.out.println("FAILED  " + name(result) + " -> " + result.getThrowable());
+                }
+
+                @Override
+                public void onTestSkipped(ITestResult result) {
+                    System.out.println("SKIPPED " + name(result));
+                }
+
+                @Override
+                public void onFinish(ITestContext context) {
+                    if (DryRun.active()) {
+                        return;
+                    }
+                    System.out.printf("LoggingListener: %d passed, %d failed, %d skipped in <test> %s%n",
+                            context.getPassedTests().size(), context.getFailedTests().size(),
+                            context.getSkippedTests().size(), context.getName());
+                }
+
+                private static String name(ITestResult r) {
+                    return r.getMethod().getMethodName() + Arrays.toString(r.getParameters());
+                }
+            }
+        - type: code
+          language: java
+          caption: src/test/java/com/example/dp/listeners/TimingListener.java
+          code: |
+            package com.example.dp.listeners;
+
+            import org.testng.IInvokedMethod;
+            import org.testng.IInvokedMethodListener;
+            import org.testng.ITestResult;
+
+            /** Runs around every configuration and test method invocation. */
+            public class TimingListener implements IInvokedMethodListener {
+
+                @Override
+                public void afterInvocation(IInvokedMethod method, ITestResult result) {
+                    long ms = result.getEndMillis() - result.getStartMillis();
+                    if (ms > 200) {
+                        System.out.println("SLOW " + method.getTestMethod().getMethodName() + " took " + ms + " ms");
+                    }
+                }
+            }
+        - type: code
+          language: java
+          caption: src/test/java/com/example/dp/listeners/RetryOnce.java
+          code: |
+            package com.example.dp.listeners;
+
+            import org.testng.util.RetryAnalyzerCount;
+            import org.testng.ITestResult;
+
+            /** Retries a failed test once. RetryAnalyzerCount does the counting for us. */
+            public class RetryOnce extends RetryAnalyzerCount {
+
+                public RetryOnce() {
+                    setCount(1);
+                }
+
+                @Override
+                public boolean retryMethod(ITestResult result) {
+                    System.out.println("retrying " + result.getMethod().getMethodName());
+                    return true;
+                }
+            }
+        - type: code
+          language: java
+          caption: src/test/java/com/example/dp/listeners/RetryTransformer.java
+          code: |
+            package com.example.dp.listeners;
+
+            import org.testng.IAnnotationTransformer;
+            import org.testng.annotations.ITestAnnotation;
+
+            import java.lang.reflect.Constructor;
+            import java.lang.reflect.Method;
+
+            /** Gives every test whose class name contains "Flaky" a retry analyzer - no annotation edits needed. */
+            public class RetryTransformer implements IAnnotationTransformer {
+
+                @Override
+                public void transform(ITestAnnotation annotation, Class testClass, Constructor testConstructor, Method testMethod) {
+                    if (testMethod != null && testMethod.getDeclaringClass().getSimpleName().contains("Flaky")) {
+                        annotation.setRetryAnalyzer(RetryOnce.class);
+                    }
+                }
+            }
+        - type: code
+          language: java
+          caption: src/test/java/com/example/dp/listeners/FocusInterceptor.java
+          code: |
+            package com.example.dp.listeners;
+
+            import org.testng.IMethodInstance;
+            import org.testng.IMethodInterceptor;
+            import org.testng.ITestContext;
+
+            import java.util.List;
+
+            /**
+             * Decides which test methods run, and in which order, before the run starts.
+             * mvn test -Dfocus=Factory  keeps only test classes whose name contains "Factory".
+             */
+            public class FocusInterceptor implements IMethodInterceptor {
+
+                @Override
+                public List<IMethodInstance> intercept(List<IMethodInstance> methods, ITestContext context) {
+                    String focus = System.getProperty("focus");
+                    if (focus == null || focus.isBlank()) {
+                        return methods;
+                    }
+                    return methods.stream()
+                            .filter(m -> m.getMethod().getRealClass().getSimpleName().contains(focus))
+                            .toList();
+                }
+            }
+        - type: code
+          language: java
+          caption: src/test/java/com/example/dp/listeners/SummaryReporter.java
+          code: |
+            package com.example.dp.listeners;
+
+            import org.testng.IReporter;
+            import org.testng.ISuite;
+            import org.testng.ISuiteResult;
+            import org.testng.ITestContext;
+            import org.testng.xml.XmlSuite;
+
+            import java.io.IOException;
+            import java.io.UncheckedIOException;
+            import java.nio.file.Files;
+            import java.nio.file.Path;
+            import java.util.List;
+
+            /** Writes a one-line-per-test-block summary after the whole run - a minimal custom report. */
+            public class SummaryReporter implements IReporter {
+
+                @Override
+                public void generateReport(List<XmlSuite> xmlSuites, List<ISuite> suites, String outputDirectory) {
+                    if (DryRun.active()) {
+                        return;   // Surefire 3.6 discovers tests with a TestNG dry run - ignore that pass
+                    }
+                    StringBuilder out = new StringBuilder("suite;test;passed;failed;skipped\n");
+                    for (ISuite suite : suites) {
+                        for (ISuiteResult r : suite.getResults().values()) {
+                            ITestContext c = r.getTestContext();
+                            out.append(String.join(";", suite.getName(), c.getName(),
+                                    String.valueOf(c.getPassedTests().size()),
+                                    String.valueOf(c.getFailedTests().size()),
+                                    String.valueOf(c.getSkippedTests().size()))).append('\n');
+                        }
+                    }
+                    try {
+                        Path file = Path.of("target", "summary.csv");
+                        Files.createDirectories(file.getParent());
+                        Files.writeString(file, out);
+                        System.out.print("SummaryReporter wrote target/summary.csv:\n" + out);
+                    } catch (IOException e) {
+                        throw new UncheckedIOException(e);
+                    }
+                }
+            }
+        - type: code
+          language: java
+          caption: src/test/java/com/example/dp/FlakyCarrierTest.java
+          code: |
+            package com.example.dp;
+
+            import org.testng.annotations.Test;
+
+            import java.util.concurrent.atomic.AtomicInteger;
+
+            import static org.testng.Assert.assertTrue;
+
+            public class FlakyCarrierTest {
+                private static final AtomicInteger calls = new AtomicInteger();
+
+                // Simulates a carrier API that times out on the first call only.
+                // The RetryTransformer listener (registered through ServiceLoader) adds a retry analyzer.
+                @Test
+                public void carrierQuoteArrives() {
+                    int call = calls.incrementAndGet();
+                    System.out.println("carrierQuoteArrives attempt " + call);
+                    assertTrue(call > 1, "carrier timed out");
+                }
+            }
+        - type: code
+          language: text
+          caption: src/test/resources/META-INF/services/org.testng.ITestNGListener
+          code: |
+            com.example.dp.listeners.RetryTransformer
+            com.example.dp.listeners.SummaryReporter
+            com.example.dp.listeners.TimingListener
+            com.example.dp.listeners.FocusInterceptor
+        - type: code
+          language: text
+          caption: Output of mvn test (shortened; thread order varies)
+          code: |
+            [INFO] Running com.example.dp.ShippingDataProviderTest
+            euWeights requested by <test> Command line test
+              DE 4.9 kg on TestNG-PoolService-2
+              FR 1.0 kg on TestNG-PoolService-3
+              DE 1.0 kg on TestNG-PoolService-1
+              FR 4.9 kg on TestNG-PoolService-4
+              NL 4.9 kg on TestNG-PoolService-6
+              NL 1.0 kg on TestNG-PoolService-5
+            [INFO] Tests run: 18, Failures: 0, Errors: 0, Skipped: 0 -- in com.example.dp.ShippingDataProviderTest
+            [INFO] Running com.example.dp.FlakyCarrierTest
+            carrierQuoteArrives attempt 1
+            retrying carrierQuoteArrives
+            SKIPPED carrierQuoteArrives[]
+            carrierQuoteArrives attempt 2
+            [WARNING] Tests run: 2, Failures: 0, Errors: 0, Skipped: 1 -- in com.example.dp.FlakyCarrierTest
+            [INFO] Running com.example.dp.CountryFactoryTest
+            [INFO] Tests run: 6, Failures: 0, Errors: 0, Skipped: 0 -- in com.example.dp.CountryFactoryTest
+            LoggingListener: 25 passed, 0 failed, 1 skipped in <test> Command line test
+            SummaryReporter wrote target/summary.csv:
+            suite;test;passed;failed;skipped
+            Command line suite;Command line test;25;0;1
+            [INFO] Tests run: 26, Failures: 0, Errors: 0, Skipped: 1
+        - type: code
+          language: text
+          caption: Output of mvn test -Dfocus=Factory (the interceptor keeps one class)
+          code: |
+            [INFO] Tests run: 6, Failures: 0, Errors: 0, Skipped: 0 -- in com.example.dp.CountryFactoryTest
+            SummaryReporter wrote target/summary.csv:
+            Command line suite;Command line test;6;0;0
+            [INFO] Tests run: 6, Failures: 0, Errors: 0, Skipped: 0
+        - type: paragraph
+          text: >-
+            No `TimingListener` lines appeared because nothing took more than 200 ms. `LoggingListener` did not print
+            in the focused run: `ShippingDataProviderTest`, the class that carries `@Listeners`, was filtered out. The
+            suite and test are called "Command line suite/test" because no testng.xml was used.
+        - type: heading
+          text: Wrapping a test with IHookable (snippet)
+        - type: code
+          language: java
+          caption: Skip tests that need a feature flag (snippet, not in the project)
+          code: |
+            public abstract class FeatureAwareTest implements IHookable {
+                @Override
+                public void run(IHookCallBack callBack, ITestResult result) {
+                    RequiresFeature f = result.getMethod().getConstructorOrMethod()
+                            .getMethod().getAnnotation(RequiresFeature.class);
+                    if (f != null && !Features.isOn(f.value())) {
+                        throw new SkipException("Feature " + f.value() + " is off on this environment");
+                    }
+                    callBack.runTestMethod(result);   // run the real test
+                }
+            }
+    scenarios:
+      blocks:
+        - type: qa
+          items:
+            - q: Management asks for "automatic retry of all failed UI tests, three times". How do you implement it, and what do you push back on?
+              a: An `IAnnotationTransformer` registered through ServiceLoader that sets a retry analyzer (for example a `RetryAnalyzerCount` subclass) on UI tests only. Push back on the count and scope — retries double the run time of a broken build and hide real bugs. Retry once, only for known transient errors (timeouts, 503s), log each retry, and track retried tests as flaky in the report.
+            - q: Your custom Slack reporter posts two messages per CI run after upgrading Surefire to 3.6.1.
+              a: The testng-engine discovers tests with a TestNG dry run, which also calls listeners and reporters. Return early when `Boolean.getBoolean("testng.mode.dryrun")` is true, or pin Surefire 3.5.x.
+            - q: A data provider reads 50 000 rows from a database before the first test starts, and memory runs out on CI.
+              a: Return an `Iterator<Object[]>` that streams rows (JDBC `ResultSet`, a lazy file reader) instead of building `Object[][]`, and close the resource at the end. Ask whether 50 000 rows add coverage — equivalence classes and boundaries usually need dozens.
+    common_mistakes:
+      blocks:
+        - type: list
+          items:
+            - '**Thinking `@Listeners` is class-scoped.** It affects the whole suite. Put cross-cutting listeners in one place (ServiceLoader or the suite) so they are not registered twice or forgotten.'
+            - '**A retry analyzer with shared state.** TestNG creates one analyzer per test method; `RetryAnalyzerCount` keeps the count for you. A static counter retries only the first failing test of the run.'
+            - '**Listeners that throw.** An exception inside `onTestFailure` can hide the original failure. Catch and log inside listeners.'
+            - '**Heavy work in `IMethodInterceptor`.** It runs per `<test>` (and in the dry run). Keep it to filtering and ordering.'
+    exercises_intermediate:
+      blocks:
+        - type: exercise
+          prompt: Write an ITestListener that, on failure, saves the failing test's name, parameters and exception to `target/failures/<method>.txt`.
+          solution: |
+            ```java
+            public class FailureFileListener implements ITestListener {
+                @Override
+                public void onTestFailure(ITestResult r) {
+                    try {
+                        Path dir = Files.createDirectories(Path.of("target", "failures"));
+                        String text = r.getMethod().getQualifiedName() + "\n"
+                                + Arrays.toString(r.getParameters()) + "\n"
+                                + r.getThrowable();
+                        Files.writeString(dir.resolve(r.getMethod().getMethodName() + ".txt"), text);
+                    } catch (IOException e) {
+                        System.err.println("Could not save failure: " + e);
+                    }
+                }
+            }
+            ```
+            Register it in `META-INF/services/org.testng.ITestNGListener`. With data providers, add the row index (`r.getParameterIndex()`) to the file name.
+        - type: exercise
+          prompt: Write an IAnnotationTransformer that sets invocationCount to the value of the system property `repeat` (if present) on every test.
+          solution: |
+            ```java
+            public class RepeatTransformer implements IAnnotationTransformer {
+                @Override
+                public void transform(ITestAnnotation a, Class c, Constructor k, Method m) {
+                    String repeat = System.getProperty("repeat");
+                    if (repeat != null) {
+                        a.setInvocationCount(Integer.parseInt(repeat));
+                    }
+                }
+            }
+            ```
+            `mvn test -Drepeat=20` then repeats each test 20 times — useful when hunting flakiness.
+        - type: exercise
+          prompt: Make the `invalid` provider fail the tests (not skip them) if it cannot build its rows.
+          solution: '`@DataProvider(name = "invalid", propagateFailureAsTestFailure = true)`. By default a provider exception skips the tests that use it, which is easy to miss in CI.'
+    interview_questions:
+      blocks:
+        - type: qa
+          items:
+            - q: Which listener would you use to take a screenshot on failure, and how do you get the driver?
+              a: '`ITestListener.onTestFailure`. Get the driver from the test instance (`result.getInstance()` cast to a base class with `getDriver()`) or from a ThreadLocal driver holder, so it works in parallel runs.'
+            - q: How do you apply a retry analyzer to all tests without editing them?
+              a: An `IAnnotationTransformer` calling `annotation.setRetryAnalyzer(...)`, registered through ServiceLoader, testng.xml or the Surefire listener property — not through `@Listeners`.
+            - q: What is IMethodInterceptor for?
+              a: It receives the list of methods TestNG is about to run for a `<test>` and returns the list to actually run — so it can filter (run only tests for a ticket) or reorder them.
+            - q: What does IReporter give you that ITestListener does not?
+              a: IReporter is called once at the end with all suites and results, which is the natural place to build a complete report. ITestListener is called during the run, test by test.
+

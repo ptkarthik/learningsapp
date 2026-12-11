@@ -1,0 +1,683 @@
+slug: test-configuration-and-logging-for-frameworks
+title: Configuration and Logging for Java Test Frameworks (Properties, Environments, Log4j 2)
+summary: Build the configuration and logging layer of a Java test framework — layered settings from defaults, environment files, environment variables and -D system properties, a typed and validated config object, secrets kept out of files and logs, Maven profiles, and Log4j 2 logging through SLF4J with per-package levels, rolling files, one log file per test and thread-safe context for parallel runs.
+baseDifficulty: intermediate
+estMinutes: 55
+technologies: [java, maven, junit]
+techVersionNote: Written for Log4j 2.26.1 (log4j-core, log4j-slf4j2-impl), SLF4J 2.0.20, JUnit 6.1.3, Surefire 3.6.1, Maven 3.9, JDK 21 compiling for Java 17. Examples not yet run.
+provenance:
+  authorKind: ai
+  model: claude-opus-5-5
+  promptVersion: deep-java-stack-1
+prerequisites:
+  - { slug: java-files-io-and-properties, strength: required }
+  - { slug: java-debugging-and-logging, strength: recommended }
+  - { slug: test-environments-config-and-secrets, strength: recommended }
+  - { slug: maven-lifecycle-profiles-surefire-failsafe, strength: recommended }
+objectives:
+  beginner:
+    - Load settings in layers — defaults, environment file, environment variables, system properties — with a clear precedence.
+    - Expose configuration as one typed, validated object instead of scattered System.getProperty calls.
+    - Configure Log4j 2 with console and file appenders and per-package levels, and log through SLF4J.
+  intermediate:
+    - Keep secrets out of files and logs, and print a masked configuration summary at start-up.
+    - Write one log file per test with ThreadContext and the Routing appender, safely in parallel runs.
+    - Choose between Log4j 2 and Logback and avoid duplicate or missing logging bindings.
+references:
+  - url: https://logging.apache.org/log4j/2.x/manual/configuration.html
+    title: Log4j 2 — Configuration
+    publisher: Apache Logging Services
+    isOfficial: true
+  - url: https://logging.apache.org/log4j/2.x/manual/appenders.html
+    title: Log4j 2 — Appenders (including Routing and RollingFile)
+    publisher: Apache Logging Services
+    isOfficial: true
+  - url: https://logging.apache.org/log4j/2.x/manual/thread-context.html
+    title: Log4j 2 — Thread Context
+    publisher: Apache Logging Services
+    isOfficial: true
+  - url: https://www.slf4j.org/manual.html
+    title: SLF4J user manual
+    publisher: QOS.ch
+    isOfficial: true
+  - url: https://12factor.net/config
+    title: The Twelve-Factor App — Config
+    publisher: 12factor.net
+    isOfficial: false
+
+levels:
+  beginner:
+    what_is:
+      blocks:
+        - type: paragraph
+          text: >-
+            Every test framework needs two pieces of plumbing that are easy to get wrong. **Configuration** answers
+            "where am I running?" — base URL, browser, timeouts, credentials — and must change per environment
+            without code changes. **Logging** answers "what happened?" — which request was sent, which page was open,
+            why a wait timed out — and must stay readable when tests run in parallel. This lesson builds both as a
+            small, reusable layer.
+        - type: table
+          caption: Configuration sources, from lowest to highest priority
+          headers: [Layer, Example, Who sets it]
+          rows:
+            - ['1. Defaults in code or `config/default.properties`', '`timeout.seconds=10`', 'Framework owners']
+            - ['2. Environment file `config/<env>.properties`', '`base.url=https://qa.shop.example.test`', 'Team, reviewed in Git']
+            - ['3. Environment variables', '`SHOP_PASSWORD=…` (secrets!), `CI=true`', 'CI system, developer shell']
+            - ['4. JVM system properties', '`-Dbrowser=firefox`', 'Whoever starts the run']
+    why_exists:
+      blocks:
+        - type: paragraph
+          text: >-
+            Without a config layer, URLs and passwords end up hard-coded or read with `System.getProperty` in fifty
+            places, each with its own default. Without a logging setup, a failed nightly run leaves only a stack trace,
+            or ten parallel tests interleave their lines into one unreadable file. Both problems cost far more
+            debugging time than the hour it takes to set them up properly.
+    analogy:
+      blocks:
+        - type: paragraph
+          text: >-
+            Layered configuration is like **dressing for the weather**: a base layer you always wear (defaults), a
+            jacket chosen for the destination (environment file), and whatever you add at the door because it is
+            raining right now (`-D`). The outer layer is what people see. Logging is the **flight recorder**: you
+            hope you never need it, but when something crashes it must have recorded the right things, for the right
+            flight, without mixing in other planes.
+    simple_explanation:
+      blocks:
+        - type: list
+          items:
+            - '**One entry point:** tests ask `TestConfig.get().baseUrl()`, never `System.getProperty` directly.'
+            - '**Name mapping:** property `base.url` ↔ environment variable `SHOP_BASE_URL` (prefix, upper case, dots to underscores).'
+            - '**Fail fast:** a missing or invalid value stops the run at start-up with a message naming the key — not a `NullPointerException` in test 37.'
+            - '**Secrets only from the environment** (or a vault), never from a committed file, and never printed in full.'
+            - '**Log through SLF4J** (`LoggerFactory.getLogger`), configure one backend (Log4j 2 here) in `src/test/resources`.'
+    practical_implementation:
+      blocks:
+        - type: code
+          language: xml
+          caption: pom.xml
+          code: |
+            <?xml version="1.0" encoding="UTF-8"?>
+            <project xmlns="http://maven.apache.org/POM/4.0.0"
+                     xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+                     xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
+              <modelVersion>4.0.0</modelVersion>
+              <groupId>com.example</groupId>
+              <artifactId>framework-config-logging</artifactId>
+              <version>1.0-SNAPSHOT</version>
+
+              <properties>
+                <maven.compiler.release>17</maven.compiler.release>
+                <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
+                <test.env>local</test.env>
+              </properties>
+
+              <dependencyManagement>
+                <dependencies>
+                  <dependency>
+                    <groupId>org.junit</groupId>
+                    <artifactId>junit-bom</artifactId>
+                    <version>6.1.3</version>
+                    <type>pom</type>
+                    <scope>import</scope>
+                  </dependency>
+                  <dependency>
+                    <groupId>org.apache.logging.log4j</groupId>
+                    <artifactId>log4j-bom</artifactId>
+                    <version>2.26.1</version>
+                    <type>pom</type>
+                    <scope>import</scope>
+                  </dependency>
+                </dependencies>
+              </dependencyManagement>
+
+              <dependencies>
+                <dependency>
+                  <groupId>org.slf4j</groupId>
+                  <artifactId>slf4j-api</artifactId>
+                  <version>2.0.20</version>
+                  <scope>test</scope>
+                </dependency>
+                <!-- SLF4J -> Log4j 2 bridge, and the Log4j 2 implementation -->
+                <dependency>
+                  <groupId>org.apache.logging.log4j</groupId>
+                  <artifactId>log4j-slf4j2-impl</artifactId>
+                  <scope>test</scope>
+                </dependency>
+                <dependency>
+                  <groupId>org.apache.logging.log4j</groupId>
+                  <artifactId>log4j-core</artifactId>
+                  <scope>test</scope>
+                </dependency>
+                <dependency>
+                  <groupId>org.junit.jupiter</groupId>
+                  <artifactId>junit-jupiter</artifactId>
+                  <scope>test</scope>
+                </dependency>
+              </dependencies>
+
+              <build>
+                <plugins>
+                  <plugin>
+                    <groupId>org.apache.maven.plugins</groupId>
+                    <artifactId>maven-compiler-plugin</artifactId>
+                    <version>3.16.0</version>
+                  </plugin>
+                  <plugin>
+                    <groupId>org.apache.maven.plugins</groupId>
+                    <artifactId>maven-surefire-plugin</artifactId>
+                    <version>3.6.1</version>
+                    <configuration>
+                      <systemPropertyVariables>
+                        <test.env>${test.env}</test.env>
+                      </systemPropertyVariables>
+                    </configuration>
+                  </plugin>
+                </plugins>
+              </build>
+
+              <profiles>
+                <profile>
+                  <id>qa</id>
+                  <properties><test.env>qa</test.env></properties>
+                </profile>
+              </profiles>
+            </project>
+        - type: heading
+          text: Configuration files
+        - type: code
+          language: properties
+          caption: src/test/resources/config/default.properties
+          code: |
+            # Values every environment starts from
+            base.url=http://localhost:3470
+            browser=chrome
+            headless=true
+            timeout.seconds=10
+            user.name=admin
+        - type: code
+          language: properties
+          caption: src/test/resources/config/qa.properties
+          code: |
+            # Only what differs on QA. No passwords here - they come from SHOP_USER_PASSWORD.
+            base.url=https://qa.shop.example.test
+            timeout.seconds=20
+        - type: heading
+          text: The layered loader and the typed config
+        - type: code
+          language: java
+          caption: src/test/java/com/example/framework/config/LayeredProperties.java
+          code: |
+            package com.example.framework.config;
+
+            import java.io.IOException;
+            import java.io.InputStream;
+            import java.io.InputStreamReader;
+            import java.io.UncheckedIOException;
+            import java.nio.charset.StandardCharsets;
+            import java.util.Locale;
+            import java.util.Map;
+            import java.util.Optional;
+            import java.util.Properties;
+
+            /** Looks a key up in: system properties > environment variables > env file > defaults. */
+            public final class LayeredProperties {
+                private final Properties defaults;
+                private final Properties envFile;
+                private final Map<String, String> environment;
+                private final String envPrefix;
+
+                public LayeredProperties(String env, Map<String, String> environment, String envPrefix) {
+                    this.defaults = load("/config/default.properties", true);
+                    this.envFile = load("/config/" + env + ".properties", !"local".equals(env));
+                    this.environment = environment;
+                    this.envPrefix = envPrefix;
+                }
+
+                public Optional<String> find(String key) {
+                    String fromSystem = System.getProperty(key);
+                    if (fromSystem != null) {
+                        return Optional.of(fromSystem);
+                    }
+                    String envName = envPrefix + key.toUpperCase(Locale.ROOT).replace('.', '_');   // base.url -> SHOP_BASE_URL
+                    String fromEnv = environment.get(envName);
+                    if (fromEnv != null) {
+                        return Optional.of(fromEnv);
+                    }
+                    return Optional.ofNullable(envFile.getProperty(key, defaults.getProperty(key)));
+                }
+
+                public String require(String key) {
+                    return find(key).filter(v -> !v.isBlank()).orElseThrow(() ->
+                            new IllegalStateException("Missing configuration '" + key + "' (property " + key
+                                    + " or environment variable " + envPrefix + key.toUpperCase(Locale.ROOT).replace('.', '_') + ")"));
+                }
+
+                private static Properties load(String resource, boolean mustExist) {
+                    Properties p = new Properties();
+                    try (InputStream in = LayeredProperties.class.getResourceAsStream(resource)) {
+                        if (in == null) {
+                            if (mustExist) {
+                                throw new IllegalStateException("Config file not found on class path: " + resource);
+                            }
+                            return p;
+                        }
+                        p.load(new InputStreamReader(in, StandardCharsets.UTF_8));
+                        return p;
+                    } catch (IOException e) {
+                        throw new UncheckedIOException(e);
+                    }
+                }
+            }
+        - type: code
+          language: java
+          caption: src/test/java/com/example/framework/config/TestConfig.java
+          code: |
+            package com.example.framework.config;
+
+            import java.net.URI;
+            import java.time.Duration;
+            import java.util.Map;
+            import java.util.Set;
+
+            /** The one place tests read settings from. Built once, validated at start-up, immutable. */
+            public record TestConfig(String env, URI baseUrl, String browser, boolean headless,
+                                     Duration timeout, String userName, String userPassword) {
+
+                private static final Set<String> BROWSERS = Set.of("chrome", "firefox", "edge");
+                private static volatile TestConfig instance;
+
+                public static TestConfig get() {
+                    if (instance == null) {
+                        synchronized (TestConfig.class) {
+                            if (instance == null) {
+                                instance = load(System.getProperty("test.env", "local"), System.getenv());
+                            }
+                        }
+                    }
+                    return instance;
+                }
+
+                /** Separate from get() so tests can build a config from a fake environment. */
+                public static TestConfig load(String env, Map<String, String> environment) {
+                    LayeredProperties p = new LayeredProperties(env, environment, "SHOP_");
+                    String browser = p.require("browser").toLowerCase();
+                    if (!BROWSERS.contains(browser)) {
+                        throw new IllegalStateException("browser must be one of " + BROWSERS + " but was " + browser);
+                    }
+                    return new TestConfig(
+                            env,
+                            URI.create(p.require("base.url")),
+                            browser,
+                            Boolean.parseBoolean(p.require("headless")),
+                            Duration.ofSeconds(Long.parseLong(p.require("timeout.seconds"))),
+                            p.require("user.name"),
+                            p.find("user.password").orElse(""));       // secret: optional locally, from env on CI
+                }
+
+                /** Safe to log: secrets are masked. */
+                public String summary() {
+                    return "env=" + env + " baseUrl=" + baseUrl + " browser=" + browser + " headless=" + headless
+                            + " timeout=" + timeout.toSeconds() + "s user=" + userName
+                            + " password=" + (userPassword.isEmpty() ? "<not set>" : "****");
+                }
+
+                @Override
+                public String toString() {      // records print every field - never let the password leak
+                    return summary();
+                }
+            }
+        - type: code
+          language: java
+          caption: src/test/java/com/example/framework/config/TestConfigTest.java
+          code: |
+            package com.example.framework.config;
+
+            import org.junit.jupiter.api.AfterEach;
+            import org.junit.jupiter.api.Test;
+
+            import java.time.Duration;
+            import java.util.Map;
+
+            import static org.junit.jupiter.api.Assertions.assertEquals;
+            import static org.junit.jupiter.api.Assertions.assertFalse;
+            import static org.junit.jupiter.api.Assertions.assertThrows;
+            import static org.junit.jupiter.api.Assertions.assertTrue;
+
+            class TestConfigTest {
+
+                @AfterEach
+                void clearOverrides() {
+                    System.clearProperty("browser");
+                }
+
+                @Test
+                void localUsesDefaults() {
+                    TestConfig c = TestConfig.load("local", Map.of());
+                    assertEquals("http://localhost:3470", c.baseUrl().toString());
+                    assertEquals(Duration.ofSeconds(10), c.timeout());
+                }
+
+                @Test
+                void envFileOverridesDefaults() {
+                    TestConfig c = TestConfig.load("qa", Map.of());
+                    assertEquals("https://qa.shop.example.test", c.baseUrl().toString());
+                    assertEquals(Duration.ofSeconds(20), c.timeout());
+                    assertEquals("chrome", c.browser());               // not in qa.properties: default
+                }
+
+                @Test
+                void environmentVariableOverridesFiles() {
+                    TestConfig c = TestConfig.load("qa", Map.of("SHOP_TIMEOUT_SECONDS", "45"));
+                    assertEquals(Duration.ofSeconds(45), c.timeout());
+                }
+
+                @Test
+                void systemPropertyWinsOverEverything() {
+                    System.setProperty("browser", "firefox");
+                    TestConfig c = TestConfig.load("qa", Map.of("SHOP_BROWSER", "edge"));
+                    assertEquals("firefox", c.browser());
+                }
+
+                @Test
+                void invalidValueFailsFastWithTheKeyName() {
+                    System.setProperty("browser", "netscape");
+                    IllegalStateException e = assertThrows(IllegalStateException.class,
+                            () -> TestConfig.load("local", Map.of()));
+                    assertTrue(e.getMessage().contains("browser must be one of"));
+                }
+
+                @Test
+                void passwordIsNeverPrinted() {
+                    TestConfig c = TestConfig.load("local", Map.of("SHOP_USER_PASSWORD", "admin-pass"));
+                    assertFalse(c.toString().contains("admin-pass"));
+                    assertTrue(c.summary().contains("password=****"));
+                }
+            }
+        - type: heading
+          text: Log4j 2 configuration
+        - type: code
+          language: xml
+          caption: src/test/resources/log4j2-test.xml
+          code: |
+            <?xml version="1.0" encoding="UTF-8"?>
+            <!-- log4j2-test.xml wins over log4j2.xml on the test class path -->
+            <Configuration status="warn">
+              <Properties>
+                <Property name="pattern">%d{HH:mm:ss.SSS} %-5level [%t] [%X{testName}] %c{1} - %msg%n</Property>
+              </Properties>
+
+              <Appenders>
+                <Console name="Console" target="SYSTEM_OUT">
+                  <PatternLayout pattern="${pattern}"/>
+                  <ThresholdFilter level="INFO"/>      <!-- console: INFO and above -->
+                </Console>
+
+                <RollingFile name="RunLog" fileName="target/logs/run.log"
+                             filePattern="target/logs/run-%d{yyyyMMdd-HHmmss}-%i.log.gz">
+                  <PatternLayout pattern="${pattern}"/>
+                  <Policies>
+                    <OnStartupTriggeringPolicy/>        <!-- a fresh run.log per run -->
+                    <SizeBasedTriggeringPolicy size="20 MB"/>
+                  </Policies>
+                  <DefaultRolloverStrategy max="5"/>
+                </RollingFile>
+
+                <!-- One file per test, chosen by the ThreadContext key "testName" -->
+                <Routing name="PerTest">
+                  <Routes pattern="$${ctx:testName}">
+                    <Route>
+                      <File name="test-${ctx:testName}" fileName="target/logs/tests/${ctx:testName}.log" append="false">
+                        <PatternLayout pattern="${pattern}"/>
+                      </File>
+                    </Route>
+                    <Route key="$${ctx:testName}">     <!-- key not set: outside a test -->
+                      <File name="no-test" fileName="target/logs/tests/_outside-tests.log">
+                        <PatternLayout pattern="${pattern}"/>
+                      </File>
+                    </Route>
+                  </Routes>
+                  <IdlePurgePolicy timeToLive="2" timeUnit="minutes"/>   <!-- close files of finished tests -->
+                </Routing>
+              </Appenders>
+
+              <Loggers>
+                <!-- our framework: everything -->
+                <Logger name="com.example" level="DEBUG"/>
+                <!-- noisy libraries: only warnings -->
+                <Logger name="org.apache.hc" level="WARN"/>
+                <Logger name="io.netty" level="WARN"/>
+                <Logger name="org.openqa.selenium" level="WARN"/>
+
+                <Root level="INFO">
+                  <AppenderRef ref="Console"/>
+                  <AppenderRef ref="RunLog"/>
+                  <AppenderRef ref="PerTest"/>
+                </Root>
+              </Loggers>
+            </Configuration>
+        - type: code
+          language: java
+          caption: src/test/java/com/example/framework/logging/TestLogContext.java
+          code: |
+            package com.example.framework.logging;
+
+            import org.apache.logging.log4j.ThreadContext;
+            import org.junit.jupiter.api.extension.AfterEachCallback;
+            import org.junit.jupiter.api.extension.BeforeEachCallback;
+            import org.junit.jupiter.api.extension.ExtensionContext;
+            import org.slf4j.Logger;
+            import org.slf4j.LoggerFactory;
+
+            /** Puts the test name into the logging context so every line (and the per-test file) knows its test. */
+            public class TestLogContext implements BeforeEachCallback, AfterEachCallback {
+                private static final Logger LOG = LoggerFactory.getLogger(TestLogContext.class);
+
+                @Override
+                public void beforeEach(ExtensionContext context) {
+                    String name = context.getRequiredTestClass().getSimpleName() + "." + context.getRequiredTestMethod().getName();
+                    ThreadContext.put("testName", name.replaceAll("[^A-Za-z0-9._-]", "_"));
+                    LOG.info("START");
+                }
+
+                @Override
+                public void afterEach(ExtensionContext context) {
+                    LOG.info("END {}", context.getExecutionException().map(e -> "FAILED: " + e).orElse("PASSED"));
+                    ThreadContext.remove("testName");   // threads are reused - always clean up
+                }
+            }
+        - type: code
+          language: java
+          caption: src/test/java/com/example/framework/logging/LoggingDemoTest.java
+          code: |
+            package com.example.framework.logging;
+
+            import com.example.framework.config.TestConfig;
+            import org.junit.jupiter.api.BeforeAll;
+            import org.junit.jupiter.api.Test;
+            import org.junit.jupiter.api.extension.ExtendWith;
+            import org.slf4j.Logger;
+            import org.slf4j.LoggerFactory;
+
+            import java.nio.file.Files;
+            import java.nio.file.Path;
+
+            import static org.junit.jupiter.api.Assertions.assertTrue;
+
+            @ExtendWith(TestLogContext.class)
+            class LoggingDemoTest {
+                private static final Logger LOG = LoggerFactory.getLogger(LoggingDemoTest.class);
+
+                @BeforeAll
+                static void printConfig() {
+                    LOG.info("Configuration: {}", TestConfig.get().summary());   // masked
+                }
+
+                @Test
+                void searchesForBooks() {
+                    LOG.debug("GET {}/books?q=java", TestConfig.get().baseUrl());   // only in files (console is INFO)
+                    LOG.info("found 2 books");
+                }
+
+                @Test
+                void writesItsOwnLogFile() {
+                    LOG.info("this line goes to target/logs/tests/LoggingDemoTest.writesItsOwnLogFile.log");
+                    assertTrue(Files.exists(Path.of("target", "logs", "tests",
+                            "LoggingDemoTest.writesItsOwnLogFile.log")));
+                }
+            }
+        - type: paragraph
+          text: >-
+            After `mvn test` you should find `target/logs/run.log` with every line of the run, and in
+            `target/logs/tests/` one file per test method plus `_outside-tests.log` for lines logged outside a test (the
+            configuration summary from `@BeforeAll`). The console shows only INFO and above.
+    common_mistakes:
+      blocks:
+        - type: list
+          items:
+            - '**Two SLF4J providers on the class path** (for example `logback-classic` from one dependency and `log4j-slf4j2-impl`). SLF4J warns "Class path contains multiple SLF4J providers" and picks one. Keep exactly one; exclude the other.'
+            - '**No provider at all.** SLF4J prints "No SLF4J providers were found" and discards every line — the silent version of the previous mistake.'
+            - '**`log4j2.xml` and `log4j2-test.xml` both present** and editing the wrong one. On the test class path the `-test` file wins.'
+            - '**String concatenation in log calls.** `LOG.debug("url " + url)` builds the string even when DEBUG is off; use `LOG.debug("url {}", url)`.'
+            - '**Committing `qa.properties` with a password "just for now".** Git history keeps it forever. Secrets come from environment variables or a vault only.'
+            - '**A record holding a secret.** The generated `toString()` prints every field. Override it, as `TestConfig` does.'
+    exercises_beginner:
+      blocks:
+        - type: exercise
+          prompt: Add a setting `api.retries` (default 0, QA 2) with a typed getter. Which files change?
+          solution: 'Add `api.retries=0` to `default.properties` and `api.retries=2` to `qa.properties`, then add an `int apiRetries` component to `TestConfig` filled with `Integer.parseInt(p.require("api.retries"))`. It can then be overridden with `-Dapi.retries=5` or `SHOP_API_RETRIES=5`.'
+        - type: exercise
+          prompt: Run the suite against QA with Firefox from the command line in two different ways.
+          solution: '`mvn test -P qa -Dbrowser=firefox` (Maven profile sets test.env=qa) or `mvn test -Dtest.env=qa -Dbrowser=firefox`. In CI you could also set `SHOP_BROWSER=firefox` as an environment variable.'
+        - type: exercise
+          prompt: Make HTTP client logs (package org.apache.hc) visible at DEBUG for one investigation without editing log4j2-test.xml permanently.
+          solution: 'Temporarily change `<Logger name="org.apache.hc" level="DEBUG"/>`, or pass a different configuration file: `mvn test -Dlog4j2.configurationFile=log4j2-debug.xml` (a copy with DEBUG for that package).'
+    topic_assessment:
+      blocks:
+        - type: qa
+          items:
+            - q: A value is in qa.properties, in the environment variable SHOP_BASE_URL and in -Dbase.url. Which one wins?
+              a: The system property `-Dbase.url`, then the environment variable, then the environment file, then the defaults.
+            - q: Why validate configuration at start-up?
+              a: So a missing or wrong value stops the run immediately with the key name, instead of causing confusing failures deep inside tests.
+            - q: What does %X{testName} print in a Log4j 2 pattern?
+              a: The value of the ThreadContext (MDC) key `testName` for the current thread — empty when it is not set.
+  intermediate:
+    internals:
+      blocks:
+        - type: heading
+          text: How SLF4J and Log4j 2 fit together
+        - type: steps
+          items:
+            - title: API
+              text: Your code and most libraries call the SLF4J API (`org.slf4j.Logger`). Some (Apache POI, Selenium's dependencies) call the Log4j API or `java.util.logging` directly.
+            - title: Provider
+              text: SLF4J 2 finds exactly one provider through ServiceLoader. `log4j-slf4j2-impl` routes SLF4J calls into Log4j 2; `logback-classic` would route them into Logback instead.
+            - title: Bridges
+              text: Calls to other APIs can be routed in too — `log4j-jul` for java.util.logging, `log4j-jcl` for Commons Logging. Never install a bridge and the reverse binding together (e.g. `log4j-to-slf4j` with `log4j-slf4j2-impl`) or the calls loop.
+            - title: Configuration
+              text: Log4j 2 looks for `log4j2-test.*` then `log4j2.*` (XML, JSON, YAML or properties) on the class path, unless `-Dlog4j2.configurationFile` points elsewhere.
+        - type: table
+          caption: Log4j 2 or Logback?
+          headers: [Topic, Log4j 2, Logback]
+          rows:
+            - ['Per-test files', '`Routing` appender keyed on ThreadContext (shown here)', '`SiftingAppender` keyed on MDC']
+            - ['Async logging', 'Async loggers with very low overhead', 'AsyncAppender']
+            - ['Configuration formats', 'XML, JSON, YAML, properties', 'XML (and Groovy in older versions)']
+            - ['Used by', 'Many enterprise Java stacks; POI logs through its API', 'Spring Boot''s default']
+            - ['Advice', 'Pick one per project and stick to it. Behind SLF4J the test code does not change when you switch.', '']
+        - type: heading
+          text: Parallel runs
+        - type: paragraph
+          text: >-
+            ThreadContext is per thread, so with JUnit's parallel execution every worker thread carries its own
+            `testName` and lines go to the right per-test file — provided the extension sets it in `beforeEach` and
+            removes it in `afterEach`. Work that a test hands to another thread (an executor, `CompletableFuture`) does
+            not inherit the context; copy it with `ThreadContext.getImmutableContext()` and `ThreadContext.putAll(...)`
+            in the task.
+    practical_implementation:
+      blocks:
+        - type: heading
+          text: Masking secrets in every log line
+        - type: paragraph
+          text: >-
+            Masking in `TestConfig` protects the summary, but a careless `LOG.debug("login body {}", json)` can still
+            leak a password. Log4j 2's `replace` pattern converter masks values in every line written by a layout.
+        - type: code
+          language: xml
+          caption: A masking pattern (replace the pattern property in log4j2-test.xml)
+          code: |
+            <Property name="pattern">%d{HH:mm:ss.SSS} %-5level [%t] [%X{testName}] %c{1} - %replace{%msg}{("password"\s*:\s*")[^"]*(")}{$1****$2}%n</Property>
+        - type: heading
+          text: Configuration per environment in CI
+        - type: code
+          language: yaml
+          caption: Passing environment and secrets in GitHub Actions (snippet)
+          code: |
+            jobs:
+              qa-tests:
+                runs-on: ubuntu-latest
+                environment: qa                       # secrets of the "qa" environment
+                env:
+                  SHOP_USER_PASSWORD: ${{ secrets.SHOP_USER_PASSWORD }}
+                steps:
+                  - uses: actions/checkout@v5
+                  - uses: actions/setup-java@v5
+                    with: { distribution: temurin, java-version: '21', cache: maven }
+                  - run: ./mvnw -B verify -P qa -Dheadless=true
+                  - uses: actions/upload-artifact@v4
+                    if: always()
+                    with: { name: test-logs, path: target/logs }
+        - type: heading
+          text: Choosing values from the Maven profile or from the run
+        - type: paragraph
+          text: >-
+            The pom passes `test.env` to the test JVM through `systemPropertyVariables`, and the `qa` profile changes
+            it. That is the only setting the build needs to know about; everything else is resolved by `TestConfig`
+            at runtime. Avoid filtering URLs into resources at build time when the same build should run against
+            several environments — the jar would then be tied to one.
+    scenarios:
+      blocks:
+        - type: qa
+          items:
+            - q: A nightly run against staging failed with "Connection refused" to localhost:3470.
+              a: The environment was not selected, so defaults applied. Print the masked configuration summary at the start of every run (as `LoggingDemoTest` does in `@BeforeAll`, or better in a global extension) so the log shows env and base URL first; and consider failing when `CI=true` but `test.env` is `local`.
+            - q: In a parallel run, log lines from different tests appear in each other's files.
+              a: The ThreadContext key is not removed after a test (threads are reused), or work runs on other threads without the context. Remove the key in `afterEach`, and copy the context into executor tasks.
+            - q: Developers want different settings locally without editing shared files.
+              a: Load an optional, git-ignored `config/local-override.properties` (or a file in the user home) as an extra layer between the environment file and environment variables, and document it in the README.
+    common_mistakes:
+      blocks:
+        - type: list
+          items:
+            - '**A singleton config created before tests can set properties.** `TestConfig.get()` caches the first result. Tests of the config layer use `load(env, map)`, as shown, instead of the singleton.'
+            - '**Per-test files never closed.** Without the `IdlePurgePolicy` the Routing appender keeps one open file per test — thousands of handles in a big suite.'
+            - '**Logging whole responses at INFO.** Logs become gigabytes. Log summaries at INFO, bodies at DEBUG, and attach full payloads only on failure.'
+            - '**Different time zones in logs and reports.** Set `TZ=UTC` (or a fixed zone) for the test JVM and use the same zone in patterns.'
+    exercises_intermediate:
+      blocks:
+        - type: exercise
+          prompt: Add an optional, git-ignored override layer `config/local-override.properties` between the environment file and environment variables.
+          solution: |
+            In `LayeredProperties`, load `/config/local-override.properties` with `mustExist = false` into a third `Properties` object and check it in `find` after environment variables and before `envFile`:
+            ```java
+            String fromOverride = localOverride.getProperty(key);
+            if (fromOverride != null) return Optional.of(fromOverride);
+            ```
+            Add the file name to `.gitignore`.
+        - type: exercise
+          prompt: Change the per-test log files so that each test class gets a folder (target/logs/tests/<Class>/<method>.log).
+          solution: 'Put two keys into the ThreadContext (`testClass`, `testMethod`) in the extension and use `fileName="target/logs/tests/${ctx:testClass}/${ctx:testMethod}.log"` in the Route. Keep the Routes pattern on a key that is unique per test, for example `$${ctx:testClass}.$${ctx:testMethod}`.'
+        - type: exercise
+          prompt: Run a task on an ExecutorService inside a test so that its log lines still go to the test's file.
+          solution: |
+            ```java
+            Map<String, String> ctx = ThreadContext.getImmutableContext();
+            pool.submit(() -> {
+                ThreadContext.putAll(ctx);
+                try {
+                    LOG.info("polling order status");
+                } finally {
+                    ThreadContext.clearMap();
+                }
+            });
+            ```

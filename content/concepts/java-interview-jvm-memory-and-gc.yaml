@@ -1,0 +1,163 @@
+slug: java-interview-jvm-memory-and-gc
+title: 'Java Interview Questions: JVM, Memory Management and Garbage Collection'
+summary: JVM internals that interviewers ask about — JDK vs JRE vs JVM, class loading, heap vs stack, the string pool, garbage collection and collectors, memory leaks, OutOfMemoryError types, JIT, JVM flags and troubleshooting tools.
+baseDifficulty: intermediate
+estMinutes: 30
+technologies:
+- java
+techVersionNote: Java 17/21 LTS. Written content-first; answers not yet audited.
+provenance:
+  authorKind: ai
+  model: claude-opus-5-5
+  promptVersion: iq-1
+prerequisites:
+- slug: java-syntax-and-control-flow
+  strength: recommended
+objectives:
+  beginner:
+  - Answer the fresher-level questions on this topic clearly, with a small example.
+  intermediate:
+  - Answer 2–5-year-experience questions, including output and coding questions.
+  advanced:
+  - 'Handle senior and scenario questions: trade-offs, internals and design.'
+references:
+- url: https://docs.oracle.com/javase/specs/jvms/se21/html/index.html
+  title: The Java Virtual Machine Specification, Java SE 21
+  publisher: Oracle
+  isOfficial: true
+- url: https://docs.oracle.com/en/java/javase/21/gctuning/index.html
+  title: HotSpot Virtual Machine Garbage Collection Tuning Guide
+  publisher: Oracle
+  isOfficial: true
+- url: https://docs.oracle.com/en/java/javase/21/docs/api/index.html
+  title: Java SE 21 API documentation
+  publisher: Oracle
+  isOfficial: true
+levels:
+  beginner:
+    simple_explanation:
+      blocks:
+      - type: heading
+        text: How to use this bank
+      - type: list
+        items:
+        - ★ marks the most-asked questions.
+        - Heap vs stack, the string pool and "how does GC work" are asked in nearly every Java interview.
+        - 'For SDET roles, link memory to test runs: leaked WebDriver instances, huge reports, CI JVM settings (-Xmx).'
+        - 'Name the tools: jstack, jmap, jcmd, VisualVM, Java Flight Recorder.'
+    interview_questions:
+      blocks:
+      - type: heading
+        text: JVM basics
+      - type: qa
+        items:
+        - q: ★ What is the difference between JDK, JRE and JVM?
+          a: |
+            The JVM executes bytecode. The JRE is the JVM plus the standard class libraries needed to run programs. The JDK is the JRE plus development tools (`javac`, `jar`, `javadoc`, `jshell`, `jstack`, `jcmd`). Since Java 11, vendors ship mainly JDKs; a trimmed runtime can be built with `jlink`.
+        - q: ★ Why is Java "platform independent"? Is the JVM platform independent?
+          a: |
+            `javac` compiles source to bytecode (`.class` files) that is the same on every OS; each OS has its own JVM that runs that bytecode — "write once, run anywhere". The bytecode is platform independent; the JVM itself is platform specific.
+        - q: ★ What is the difference between heap and stack memory?
+          a: |
+            Stack: one per thread; holds frames for method calls with local variables (primitives and references); LIFO; freed automatically when methods return; overflow gives `StackOverflowError`. Heap: shared by all threads; holds all objects and arrays; managed by the garbage collector; exhaustion gives `OutOfMemoryError: Java heap space`.
+            ```java
+            void m() {
+                int x = 5;                    // x on the stack
+                User u = new User("ann");     // reference u on the stack, User object on the heap
+            }
+            ```
+        - q: ★ What is garbage collection?
+          a: |
+            Automatic reclamation of heap memory used by objects that are no longer reachable from GC roots (local variables of active frames, static fields, active threads, JNI references). You cannot force it; `System.gc()` is only a request.
+        - q: When does an object become eligible for garbage collection?
+          a: |
+            When no chain of references from a GC root reaches it: the reference was set to `null`, reassigned, went out of scope, or the object is only part of an island of objects referring to each other (cycles are collected — Java does not use reference counting).
+        - q: What is the String Constant Pool and where is it?
+          a: |
+            A table of unique string literals so identical literals share one object. Since Java 7 it lives in the heap (not PermGen), so pooled strings can be garbage collected. `intern()` adds a string to the pool or returns the existing one.
+        - q: What is a ClassLoader? Name the built-in class loaders.
+          a: |
+            It loads classes into the JVM on demand. Built-in: the bootstrap loader (core `java.*` classes), the platform loader (other platform modules; called the extension loader before Java 9) and the application/system loader (classes from the classpath). They use parent delegation: a loader asks its parent first, so core classes cannot be replaced by user classes.
+        - q: What is the difference between `StackOverflowError` and `OutOfMemoryError`?
+          a: |
+            `StackOverflowError`: a thread's stack is full, usually because of infinite or very deep recursion. `OutOfMemoryError`: the JVM cannot allocate memory — heap full, metaspace full, cannot create native threads, and so on. Both are `Error`s and normally should not be caught.
+        - q: What is the `finalize()` method? Should you use it?
+          a: |
+            A method the GC could call before reclaiming an object. It is deprecated (Java 9) and deprecated for removal (Java 18): its timing is unpredictable, it may never run, it slows GC and can resurrect objects. Use try-with-resources and `AutoCloseable`, or `java.lang.ref.Cleaner`.
+  intermediate:
+    interview_questions:
+      blocks:
+      - type: heading
+        text: Memory areas, GC and class loading
+      - type: qa
+        items:
+        - q: ★ What are the JVM memory areas?
+          a: |
+            Heap (objects, shared), Metaspace (class metadata, native memory since Java 8, replacing PermGen), JVM stacks (one per thread, frames), PC registers (current instruction per thread), native method stacks, and the code cache (JIT-compiled code). Plus direct buffers and other native memory.
+        - q: '★ Explain the generational heap: young generation, old generation.'
+          a: |
+            Most objects die young (weak generational hypothesis). The young generation has Eden (new objects) and two survivor spaces. A minor GC copies live objects from Eden to a survivor space; objects surviving several minor GCs are promoted to the old generation. The old generation is collected less often by major/mixed collections. This makes collection of short-lived objects cheap.
+        - q: ★ What garbage collectors does the JVM provide?
+          a: |
+            Serial (single-threaded, small heaps), Parallel (throughput-focused, multiple threads, stop-the-world), G1 (default since Java 9; region-based, aims for a pause-time goal, works well for most heaps), ZGC (very low pauses, large heaps, concurrent; generational from Java 21) and Shenandoah (low pause, concurrent compaction, in some builds). CMS was removed in Java 14. Select with flags such as `-XX:+UseG1GC`, `-XX:+UseZGC`.
+        - q: What is a stop-the-world pause?
+          a: |
+            A period when all application threads are halted so the GC can work safely. Modern collectors (G1, ZGC, Shenandoah) do most work concurrently and keep pauses short, but some short pauses remain.
+        - q: What is PermGen vs Metaspace?
+          a: |
+            PermGen (up to Java 7) was a fixed-size heap area for class metadata and caused `OutOfMemoryError: PermGen space`. Java 8 replaced it with Metaspace in native memory, growing automatically; it can be capped with `-XX:MaxMetaspaceSize`. Leaking class loaders (frequent redeploys, dynamic proxies) can still fill it.
+        - q: ★ Can Java have memory leaks? Give examples.
+          a: |
+            Yes — objects that are no longer needed but still reachable. Examples: static collections that keep growing (caches without eviction), listeners or callbacks never deregistered, `ThreadLocal` values not removed in thread pools, unclosed resources, inner class instances holding outer references, keys with broken `hashCode` piling up in maps. QA example: storing every WebDriver or screenshot in a static list across a long suite.
+        - q: ★ What are the common JVM flags for memory?
+          a: |
+            `-Xms` (initial heap), `-Xmx` (maximum heap), `-Xss` (thread stack size), `-XX:MaxMetaspaceSize`, `-XX:+UseG1GC`, `-XX:+HeapDumpOnOutOfMemoryError -XX:HeapDumpPath=...`, `-Xlog:gc*` (unified GC logging, Java 9+). In containers, `-XX:MaxRAMPercentage=75` sizes the heap relative to the container memory limit. In Maven Surefire, pass flags via `argLine`.
+        - q: What are strong, soft, weak and phantom references?
+          a: |
+            Strong: normal references; never collected while reachable. Soft (`SoftReference`): collected only when memory is low — used for memory-sensitive caches. Weak (`WeakReference`): collected at the next GC once only weakly reachable — used by `WeakHashMap`. Phantom (`PhantomReference`): used with a reference queue to know when an object was collected, for cleanup (the basis of `Cleaner`).
+        - q: What is the JIT compiler?
+          a: |
+            The just-in-time compiler turns frequently executed ("hot") bytecode into optimised native machine code at runtime. HotSpot uses tiered compilation: C1 (fast, light optimisations) then C2 (aggressive optimisations like inlining, escape analysis, loop unrolling). This is why Java code gets faster after a warm-up period, and why micro-benchmarks need JMH.
+        - q: What are the phases of class loading?
+          a: |
+            Loading (find the bytes and create the `Class`), linking (verification of bytecode, preparation of static fields with default values, resolution of symbolic references) and initialisation (running static initialisers and static blocks, in textual order). Initialisation happens on first active use, e.g. creating an instance or calling a static method.
+        - q: What is the difference between `ClassNotFoundException` and `NoClassDefFoundError`?
+          a: |
+            `ClassNotFoundException` (checked) is thrown when code loads a class by name (`Class.forName`, `loadClass`) and it is not found. `NoClassDefFoundError` (error) is thrown when a class that was present at compile time is missing at runtime, or its static initialisation previously failed. Typical cause: a dependency missing from the runtime classpath or a version conflict.
+        - q: What is escape analysis?
+          a: |
+            A JIT optimisation that checks whether an object can be seen outside the method or thread that created it. If not, the JIT can remove the allocation (scalar replacement, keeping fields in registers) or remove unnecessary locks — so not every `new` actually allocates on the heap.
+  advanced:
+    interview_questions:
+      blocks:
+      - type: heading
+        text: Troubleshooting and tuning
+      - type: qa
+        items:
+        - q: ★ How would you investigate an OutOfMemoryError?
+          a: |
+            Read the message to identify the area (`Java heap space`, `Metaspace`, `GC overhead limit exceeded`, `unable to create native thread`, `Direct buffer memory`). Capture a heap dump (`-XX:+HeapDumpOnOutOfMemoryError` or `jcmd <pid> GC.heap_dump file.hprof`), analyse it with Eclipse MAT or VisualVM (dominator tree, biggest retained sizes, paths to GC roots), check GC logs for heap growth over time, then fix the leak or size the heap correctly.
+        - q: ★ How do you investigate a hung or slow Java process (e.g. a stuck test run in CI)?
+          a: |
+            Take several thread dumps a few seconds apart (`jstack <pid>` or `jcmd <pid> Thread.print`) and compare: look for threads stuck in the same frame, `BLOCKED` threads waiting on the same lock, and reported deadlocks. Use CPU profiling (Java Flight Recorder: `jcmd <pid> JFR.start`, viewed in JDK Mission Control) for slowness, and GC logs to rule out long GC pauses. In tests, typical culprits are waits without timeouts and blocked network calls.
+        - q: What tools come with the JDK for monitoring and diagnostics?
+          a: |
+            `jps` (list JVMs), `jcmd` (multipurpose: thread dump, heap dump, JFR, flags), `jstack` (thread dumps), `jmap` (heap histograms/dumps), `jstat` (GC statistics), `jinfo` (flags), Java Flight Recorder and JDK Mission Control; plus VisualVM (separate download).
+        - q: How do you choose between G1, ZGC and Parallel GC?
+          a: |
+            Parallel: batch jobs where total throughput matters and pauses are acceptable. G1: the balanced default for most services and heaps from a few GB up. ZGC: latency-sensitive services or very large heaps needing pauses well under a few milliseconds. Decide based on GC logs and measured latency, not guesses.
+        - q: How does the JVM behave in Docker containers?
+          a: |
+            Modern JVMs (Java 10+, backported to 8u191) are container-aware: they read the cgroup memory and CPU limits to size the heap and thread pools. Without explicit flags, the default maximum heap is a quarter of the container memory; use `-XX:MaxRAMPercentage` to tune. Older JVMs read the host's memory, causing containers to be killed by the OOM killer.
+        - q: What is the difference between the heap dump and the thread dump?
+          a: |
+            A heap dump is a snapshot of all objects in the heap (what is using memory); a thread dump is a snapshot of all threads and their stack traces (what each thread is doing, which locks it holds or waits for).
+        - q: What is "GC overhead limit exceeded"?
+          a: |
+            An `OutOfMemoryError` raised (by the Parallel collector) when the JVM spends most of its time in GC while recovering very little memory — the heap is nearly full of live objects. Usually a leak or an undersized heap.
+        - q: What is class data sharing (CDS) and why does startup time matter?
+          a: |
+            CDS stores preprocessed class metadata in an archive that JVMs map at startup, reducing startup time and memory across processes. AppCDS extends this to application classes. Startup matters for CLIs, serverless functions and short test JVM forks. Other options include GraalVM native images and the newer ahead-of-time work in OpenJDK.
+        - q: Explain how `hashCode` identity, object headers and compressed oops relate to memory.
+          a: |
+            Each object has a header (mark word with hash/lock/GC age bits, plus a class pointer). With compressed oops (default for heaps under about 32 GB), references are 32 bits instead of 64, saving memory; going just over 32 GB with `-Xmx` can therefore reduce effective capacity. Newer JDKs are shrinking object headers further (compact object headers).

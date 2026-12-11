@@ -1,0 +1,205 @@
+slug: github-actions-services
+title: 'GitHub Actions: Service Containers — Databases and APIs for Tests'
+summary: Start Postgres, Redis, Selenium or your own API image next to a job with services:, wait for health checks, connect
+  from steps and from container jobs, and seed test data.
+baseDifficulty: intermediate
+estMinutes: 30
+technologies:
+- ci-cd
+- docker
+techVersionNote: Examples not yet run end to end on GitHub; checked with actionlint. checkout v7, setup-python v7, setup-java
+  v6, cache v6, upload-artifact v7.
+provenance:
+  authorKind: ai
+  model: claude-opus-5-5
+  promptVersion: deep-devops-1
+prerequisites:
+- slug: github-actions-for-test-automation
+  strength: recommended
+- slug: docker-healthchecks
+  strength: recommended
+objectives:
+  beginner:
+  - Add a Postgres service with a health check.
+  - Connect to services from steps on the runner.
+  intermediate:
+  - Run the job itself in a container and reach services by name.
+  - Seed and inspect service data.
+references:
+- url: https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax
+  title: Workflow syntax for GitHub Actions
+  publisher: GitHub Docs
+  isOfficial: true
+- url: https://docs.github.com/en/actions/tutorials/use-containerized-services/use-postgresql-service-containers
+  title: Creating PostgreSQL service containers
+  publisher: GitHub Docs
+  isOfficial: true
+- url: https://docs.github.com/en/actions/tutorials/use-containerized-services/about-service-containers
+  title: About service containers
+  publisher: GitHub Docs
+  isOfficial: true
+levels:
+  beginner:
+    what_is:
+      blocks:
+      - type: paragraph
+        text: '`services:` starts Docker containers for the duration of a job — a database, a cache, a mock server or a browser
+          grid. They run on Linux runners only.'
+    why_exists:
+      blocks:
+      - type: paragraph
+        text: Integration and API tests need real dependencies; services give each job a fresh, isolated set that is thrown
+          away afterwards.
+      - type: callout
+        tone: tip
+        text: Postgres for database tests, Redis for session tests, Selenium standalone for UI tests, WireMock for third-party
+          APIs.
+        title: When a tester uses this
+    analogy:
+      blocks:
+      - type: paragraph
+        text: Renting a fully set-up lab for one experiment, then handing back the keys — next experiment gets a clean lab.
+    simple_explanation:
+      blocks:
+      - type: table
+        headers:
+        - Job runs…
+        - Reach the service at
+        rows:
+        - - on the runner (default)
+          - '`localhost:<mapped port>`'
+        - - in a `container:`
+          - '`<service name>:<container port>`'
+    practical_implementation:
+      blocks:
+      - type: heading
+        text: Worked example 1 — Postgres for database tests
+      - type: code
+        language: yaml
+        caption: .github/workflows/db-tests.yml
+        code: |
+          name: db-tests
+          on: [pull_request]
+          jobs:
+            db:
+              runs-on: ubuntu-latest
+              services:
+                postgres:
+                  image: postgres:18
+                  env:
+                    POSTGRES_USER: qa
+                    POSTGRES_PASSWORD: qa-pass
+                    POSTGRES_DB: shop
+                  ports: ['5432:5432']
+                  options: >-
+                    --health-cmd "pg_isready -U qa -d shop"
+                    --health-interval 2s --health-timeout 2s --health-retries 20
+              env:
+                DATABASE_URL: postgresql://qa:qa-pass@localhost:5432/shop
+              steps:
+                - uses: actions/checkout@v7
+                - name: Seed schema
+                  run: psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f db/shop-schema.sql
+                - uses: actions/setup-python@v7
+                  with:
+                    python-version: '3.13'
+                - run: pip install -r requirements.txt && pytest tests/db -q
+      - type: paragraph
+        text: The runner waits until the health check is healthy before the first step starts — no sleep loops needed.
+      - type: heading
+        text: Worked example 2 — Selenium and the app under test
+      - type: code
+        language: yaml
+        caption: .github/workflows/ui-selenium.yml
+        code: |
+          name: ui-selenium
+          on: [pull_request]
+          jobs:
+            ui:
+              runs-on: ubuntu-latest
+              container: python:3.13-slim        # the job itself runs in a container
+              services:
+                web:
+                  image: ghcr.io/acme/practice-web:pr-${{ github.event.number }}
+                selenium:
+                  image: selenium/standalone-chrome:4.54.0-20261124
+                  options: --shm-size=2g
+              steps:
+                - uses: actions/checkout@v7
+                - run: pip install -r requirements.txt
+                - run: pytest tests/ui -q
+                  env:
+                    SELENIUM_URL: http://selenium:4444
+                    BASE_URL: http://web:3480     # the browser inside "selenium" reaches "web" by name
+    common_mistakes:
+      blocks:
+      - type: list
+        items:
+        - Using `localhost` from a container job (use the service name) or service names from a runner job (use localhost
+          + mapped port).
+        - No health check, so tests start before the database accepts connections.
+        - Services on Windows/macOS runners — not supported.
+    exercises_beginner:
+      blocks:
+      - type: exercise
+        prompt: Add Redis 7 to a job and expose it on 6379.
+        solution: '`services: redis: { image: redis:7-alpine, ports: [''6379:6379''], options: --health-cmd "redis-cli ping"
+          }`.'
+      - type: exercise
+        prompt: Your container job cannot reach `localhost:5432`.
+        solution: Use `postgres:5432` — in a container job services are reached by name on the job's network.
+    interview_questions:
+      blocks:
+      - type: qa
+        items:
+        - q: How do you give integration tests a database in CI?
+          a: A service container with a health check, schema seeded in a step, connection details in env, thrown away after
+            the job.
+    topic_assessment:
+      blocks:
+      - type: qa
+        items:
+        - q: Where do services run?
+          a: As Docker containers on the same Linux runner, on a network created for the job.
+        - q: What does `options:` take?
+          a: Extra `docker create` flags such as health checks or `--shm-size`.
+  intermediate:
+    internals:
+      blocks:
+      - type: paragraph
+        text: The runner creates a user-defined bridge network, starts each service with its name as network alias, maps `ports`
+          to the host, waits for health checks, then runs steps. Services cannot take a custom command (`command:` is supported
+          only in some newer runner versions) — if you need one, start the container yourself in a step with `docker run -d`.
+    practical_implementation:
+      blocks:
+      - type: code
+        language: yaml
+        caption: Debugging a failing service (step)
+        code: |2
+                - name: Service logs on failure
+                  if: failure()
+                  run: docker logs "${{ job.services.postgres.id }}"
+    scenarios:
+      blocks:
+      - type: qa
+        items:
+        - q: The DB tests are flaky because tests share rows.
+          a: Each test runs in a transaction rolled back at the end, or truncates its tables in setup; the service itself
+            is already fresh per job.
+    common_mistakes:
+      blocks:
+      - type: list
+        items:
+        - Pulling `latest` images — pin versions so the test environment does not change silently.
+    exercises_intermediate:
+      blocks:
+      - type: exercise
+        prompt: Print the Postgres container's logs only when the job fails.
+        solution: 'A final step with `if: failure()` running `docker logs ${{ job.services.postgres.id }}`.'
+    interview_questions:
+      blocks:
+      - type: qa
+        items:
+        - q: Services vs Testcontainers in CI?
+          a: Services are declared in the workflow and shared by the job; Testcontainers starts containers from test code,
+            which keeps local and CI identical but needs Docker access on the runner.

@@ -1,0 +1,206 @@
+slug: rest-assured-filters-and-logging
+title: 'REST Assured: Filters and Logging'
+summary: How REST Assured logs requests and responses, how to log only on failure, how to hide secrets in logs, and how to write custom filters for correlation ids, timing, retries and report attachments.
+baseDifficulty: intermediate
+estMinutes: 30
+technologies:
+- api-testing
+- java
+techVersionNote: REST Assured 7.0.0 (json-path-gpath, xml-path-gpath), Jackson 2.23.0, JUnit 6.1.3, Java 17+. Written for the API labs; not yet run (audit pending).
+provenance:
+  authorKind: ai
+  model: claude-opus-5-5
+  promptVersion: deep-api-2
+prerequisites:
+- slug: api-practice-labs-setup
+  strength: required
+- slug: rest-assured-api-testing
+  strength: recommended
+objectives:
+  beginner:
+  - Log requests and responses at the right level.
+  - Hide Authorization and cookies in logs.
+  - Write a custom filter.
+references:
+- url: https://github.com/rest-assured/rest-assured/wiki/Usage
+  title: REST Assured — Usage guide
+  publisher: REST Assured
+  isOfficial: true
+- url: https://rest-assured.io/docs/usage/setup/
+  title: REST Assured — Setup and path engines
+  publisher: REST Assured
+  isOfficial: true
+levels:
+  beginner:
+    what_is:
+      blocks:
+      - type: paragraph
+        text: 'A **filter** sits between your test and the network: it sees the request before it is sent and the response after it arrives, and may change either. REST Assured''s logging is built from filters (`RequestLoggingFilter`, `ResponseLoggingFilter`). Your own filters add a correlation id to every request, time calls, retry on 503, or attach the exchange to a report such as Allure.'
+    why_exists:
+      blocks:
+      - type: heading
+        text: When a tester uses this
+      - type: list
+        items:
+        - Debugging failing tests (log on failure).
+        - 'CI reports: attach requests and responses to the test report.'
+        - 'Cross-cutting needs: correlation ids, auth refresh, timing, retries.'
+        - Keeping secrets out of build logs.
+    simple_explanation:
+      blocks:
+      - type: table
+        caption: Logging options
+        headers:
+        - Code
+        - Logs
+        rows:
+        - - '`given().log().all()`'
+          - Whole request
+        - - '`then().log().body()`'
+          - Response body
+        - - '`log().ifValidationFails()`'
+          - Request/response only when an assertion fails
+        - - '`enableLoggingOfRequestAndResponseIfValidationFails()`'
+          - Global failure logging
+        - - '`config(config().logConfig(LogConfig.logConfig().blacklistHeader("Authorization")))`'
+          - Mask a header in `log()` output
+      - type: callout
+        tone: warning
+        text: A `RequestLoggingFilter` you create yourself does not read LogConfig's blacklist; pass the blacklisted headers to its constructor.
+    practical_implementation:
+      blocks:
+      - type: paragraph
+        text: 'Start the API lab first (`node api-lab.mjs`, port 3461) — see *API Practice Labs: Setup*.'
+      - type: code
+        language: java
+        caption: src/test/java/com/example/api/FiltersLoggingTest.java
+        code: |
+          package com.example.api;
+
+          import static io.restassured.RestAssured.*;
+          import static org.hamcrest.Matchers.*;
+          import static org.junit.jupiter.api.Assertions.*;
+
+          import io.restassured.config.LogConfig;
+          import io.restassured.filter.Filter;
+          import io.restassured.filter.FilterContext;
+          import io.restassured.filter.log.LogDetail;
+          import io.restassured.filter.log.RequestLoggingFilter;
+          import io.restassured.response.Response;
+          import io.restassured.specification.FilterableRequestSpecification;
+          import io.restassured.specification.FilterableResponseSpecification;
+          import java.io.ByteArrayOutputStream;
+          import java.io.PrintStream;
+          import java.util.Set;
+          import java.util.UUID;
+          import org.junit.jupiter.api.Test;
+
+          class FiltersLoggingTest extends LabTest {
+
+              // Example 1: a filter that adds a correlation id to every request
+              static class CorrelationIdFilter implements Filter {
+                  @Override
+                  public Response filter(FilterableRequestSpecification req, FilterableResponseSpecification res, FilterContext ctx) {
+                      if (!req.getHeaders().hasHeaderWithName("X-Correlation-Id")) req.header("X-Correlation-Id", UUID.randomUUID().toString());
+                      return ctx.next(req, res);
+                  }
+              }
+
+              // Example 2: a timing filter
+              static class TimingFilter implements Filter {
+                  long lastMillis;
+                  @Override
+                  public Response filter(FilterableRequestSpecification req, FilterableResponseSpecification res, FilterContext ctx) {
+                      long start = System.nanoTime();
+                      Response r = ctx.next(req, res);
+                      lastMillis = (System.nanoTime() - start) / 1_000_000;
+                      return r;
+                  }
+              }
+
+              // Example 3: retry on 503 (only for idempotent methods)
+              static class RetryOn503Filter implements Filter {
+                  @Override
+                  public Response filter(FilterableRequestSpecification req, FilterableResponseSpecification res, FilterContext ctx) {
+                      Response r = ctx.next(req, res);
+                      for (int i = 0; i < 3 && r.statusCode() == 503 && req.getMethod().equals("GET"); i++) {
+                          try { Thread.sleep(1000L * Integer.parseInt(r.header("Retry-After"))); } catch (InterruptedException e) { throw new RuntimeException(e); }
+                          r = ctx.next(req, res);   // sends the same request again through the rest of the chain
+                      }
+                      return r;
+                  }
+              }
+
+              @Test
+              void correlationIdAdded() {
+                  given().filter(new CorrelationIdFilter()).get("/echo")
+                      .then().body("headers.'x-correlation-id'", matchesPattern("[0-9a-f-]{36}"));
+              }
+
+              @Test
+              void timing() {
+                  TimingFilter t = new TimingFilter();
+                  given().filter(t).queryParam("ms", 300).get("/slow");
+                  assertTrue(t.lastMillis >= 300, "took " + t.lastMillis);
+              }
+
+              @Test // Example 4: mask secrets in a custom logging filter
+              void secretsMasked() {
+                  ByteArrayOutputStream out = new ByteArrayOutputStream();
+                  RequestLoggingFilter masked = new RequestLoggingFilter(LogDetail.HEADERS, true, new PrintStream(out), true, Set.of("Authorization"));
+                  given().filter(masked).auth().preemptive().basic("alice", "alice-pass").get("/echo");
+                  String log = out.toString();
+                  assertTrue(log.contains("Authorization=[ BLACKLISTED ]"), log);
+                  assertFalse(log.contains("YWxpY2U6YWxpY2UtcGFzcw"), log);
+              }
+
+              @Test // Example 5: LogConfig blacklist for log().all()
+              void blacklistInLogConfig() {
+                  given().config(config().logConfig(LogConfig.logConfig().blacklistHeader("Authorization")))
+                      .auth().oauth2("secret-token").log().headers()
+                      .when().get("/echo").then().statusCode(200);
+              }
+          }
+    common_mistakes:
+      blocks:
+      - type: list
+        items:
+        - '**`log().all()` on every test.** CI logs become unreadable; log on failure.'
+        - '**Logging tokens, passwords and cookies.** Blacklist them; logs are often visible to many people.'
+        - '**Retrying POST in a filter.** Retries must be limited to idempotent requests or requests with idempotency keys.'
+        - '**Filters with hidden assertions.** Keep assertions in tests.'
+    exercises_beginner:
+      blocks:
+      - type: exercise
+        prompt: Write a filter that fails fast with a clear message whenever any response is 5xx.
+        solution: |
+          ```java
+          class No5xxFilter implements Filter {
+              public Response filter(FilterableRequestSpecification req, FilterableResponseSpecification res, FilterContext ctx) {
+                  Response r = ctx.next(req, res);
+                  if (r.statusCode() >= 500)
+                      throw new AssertionError(req.getMethod() + " " + req.getURI() + " returned " + r.statusCode() + ": " + r.asString());
+                  return r;
+              }
+          }
+          ```
+    interview_questions:
+      blocks:
+      - type: qa
+        items:
+        - q: What is a REST Assured filter?
+          a: An interceptor that receives the request spec, response spec and filter context; it can modify the request, call `ctx.next` to send it, and inspect or replace the response.
+        - q: How do you avoid secrets in logs?
+          a: Blacklist headers such as Authorization and Cookie in LogConfig or in the logging filter constructor, and never log request bodies containing passwords.
+        - q: Name three uses of custom filters.
+          a: Correlation ids, attaching requests and responses to reports, timing, auth token refresh, controlled retries.
+    topic_assessment:
+      blocks:
+      - type: qa
+        items:
+        - q: How do you log only on failure?
+          a: '`log().ifValidationFails()` or the global enableLoggingOfRequestAndResponseIfValidationFails().'
+        - q: Interface to implement for a filter?
+          a: '`io.restassured.filter.Filter`.'
+        - q: Which call sends the request inside a filter?
+          a: '`ctx.next(req, res)`.'

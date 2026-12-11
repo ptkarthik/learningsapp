@@ -1,0 +1,220 @@
+slug: java-interview-hashmap-and-maps
+title: 'Java Interview Questions: HashMap Internals and Maps (HashMap, LinkedHashMap, TreeMap, ConcurrentHashMap)'
+summary: The map questions that appear in nearly every Java interview — how HashMap works internally, hashing, collisions, load factor and resizing, equals and hashCode, mutable keys, LinkedHashMap, TreeMap, Hashtable, ConcurrentHashMap — plus map-based coding problems.
+baseDifficulty: intermediate
+estMinutes: 35
+technologies:
+- java
+- dsa
+techVersionNote: Java 17/21 LTS. Written content-first; answers not yet audited.
+provenance:
+  authorKind: ai
+  model: claude-opus-5-5
+  promptVersion: iq-1
+prerequisites:
+- slug: java-collections
+  strength: recommended
+objectives:
+  beginner:
+  - Answer the fresher-level questions on this topic clearly, with a small example.
+  intermediate:
+  - Answer 2–5-year-experience questions, including output and coding questions.
+  advanced:
+  - 'Handle senior and scenario questions: trade-offs, internals and design.'
+references:
+- url: https://docs.oracle.com/en/java/javase/21/core/java-collections-framework.html
+  title: Java Collections Framework (Core Libraries guide)
+  publisher: Oracle
+  isOfficial: true
+- url: https://docs.oracle.com/en/java/javase/21/docs/api/index.html
+  title: Java SE 21 API documentation
+  publisher: Oracle
+  isOfficial: true
+levels:
+  beginner:
+    simple_explanation:
+      blocks:
+      - type: heading
+        text: How to use this bank
+      - type: list
+        items:
+        - ★ marks the most-asked questions; "How does HashMap work internally?" is asked in almost every Java interview.
+        - 'Draw it: array of buckets, hash → index, linked list or tree per bucket.'
+        - Mention Java 8 changes (tree bins) and why keys should be immutable.
+        - Map-based counting (merge, getOrDefault, groupingBy) solves many coding questions in a few lines.
+    interview_questions:
+      blocks:
+      - type: heading
+        text: Basics
+      - type: qa
+        items:
+        - q: ★ What is a Map? Name its main implementations.
+          a: |
+            A `Map<K, V>` stores key–value pairs with unique keys. Main implementations: `HashMap` (no order, O(1)), `LinkedHashMap` (insertion or access order), `TreeMap` (sorted by key, O(log n)), `ConcurrentHashMap` (thread-safe), and legacy `Hashtable`. Maps are not `Collection`s.
+        - q: ★ What is the difference between HashMap, LinkedHashMap and TreeMap?
+          a: |
+            `HashMap`: no ordering guarantee, O(1) average get/put, one null key allowed. `LinkedHashMap`: iteration in insertion order (or access order for LRU caches), small extra cost. `TreeMap`: keys sorted by natural order or comparator, O(log n), no null keys, extra navigation methods (`firstKey`, `floorKey`, `headMap`).
+        - q: ★ What is the difference between HashMap and Hashtable?
+          a: |
+            `Hashtable` is legacy, synchronised on every method, and allows no null key or value. `HashMap` is unsynchronised (faster), allows one null key and many null values. For thread safety today use `ConcurrentHashMap`, not `Hashtable`.
+        - q: ★ How do you iterate over a HashMap?
+          a: |
+            ```java
+            for (Map.Entry<String, Integer> e : map.entrySet()) System.out.println(e.getKey() + "=" + e.getValue());
+            map.forEach((k, v) -> System.out.println(k + "=" + v));
+            for (String k : map.keySet()) { ... }   // keys only
+            for (Integer v : map.values()) { ... }  // values only
+            ```
+            `entrySet()` is preferred when you need both, because it avoids a second lookup per key.
+        - q: What happens if you put a key that already exists?
+          a: |
+            The old value is replaced, and `put` returns the previous value (or `null` if there was none). Use `putIfAbsent` to keep the existing value, or `merge`/`compute` to combine.
+        - q: Can a HashMap have a null key? Null values?
+          a: |
+            One null key (stored in bucket 0) and any number of null values. `TreeMap` throws `NullPointerException` for null keys with natural ordering; `ConcurrentHashMap` and `Hashtable` allow neither null keys nor null values.
+        - q: What are `getOrDefault`, `putIfAbsent`, `computeIfAbsent` and `merge`?
+          a: |
+            ```java
+            int count = map.getOrDefault("x", 0);                 // value or default
+            map.putIfAbsent("x", 1);                              // only if missing
+            map.computeIfAbsent("team", k -> new ArrayList<>()).add("Ann"); // create the list on first use
+            map.merge("word", 1, Integer::sum);                   // increment a counter
+            ```
+        - q: ★ How do you sort a HashMap by key and by value?
+          a: |
+            ```java
+            Map<String, Integer> byKey = new TreeMap<>(map);
+            Map<String, Integer> byValueDesc = map.entrySet().stream()
+                .sorted(Map.Entry.<String, Integer>comparingByValue().reversed())
+                .collect(Collectors.toMap(Map.Entry::getKey, Map.Entry::getValue, (a, b) -> a, LinkedHashMap::new));
+            ```
+            The `LinkedHashMap::new` supplier is essential — collecting into a plain `HashMap` would lose the order.
+        - q: How do you check whether a map contains a key or a value?
+          a: |
+            `containsKey(k)` is O(1) for `HashMap`; `containsValue(v)` scans all entries, O(n).
+  intermediate:
+    interview_questions:
+      blocks:
+      - type: heading
+        text: Internals
+      - type: qa
+        items:
+        - q: ★ How does HashMap work internally?
+          a: |
+            It keeps an array of buckets (`Node<K,V>[] table`). On `put(k, v)`: compute `k.hashCode()`, spread it (`h ^ (h >>> 16)`), and find the bucket index with `(n - 1) & hash` (n is a power of two). If the bucket is empty, store a new node; otherwise walk the bucket comparing hashes and then `equals`: replace the value if the key exists, else append a node. `get(k)` repeats the same steps. Since Java 8, a bucket with more than 8 nodes is converted into a red-black tree (when the table has at least 64 buckets), so worst-case lookups become O(log n) instead of O(n).
+        - q: ★ What is a hash collision and how does HashMap handle it?
+          a: |
+            A collision is when different keys land in the same bucket (same index, sometimes the same hash). HashMap handles it by chaining: entries in a bucket form a linked list, converted to a balanced tree when it grows long (treeification threshold 8, back to a list at 6). Good `hashCode` implementations spread keys to keep buckets short.
+        - q: ★ What are the load factor and initial capacity? When does HashMap resize?
+          a: |
+            Default capacity is 16 buckets and default load factor 0.75. When the number of entries exceeds `capacity × loadFactor` (12 for the defaults), the table doubles in size and entries are redistributed — each entry either stays at its index or moves by the old capacity. Resizing is O(n), so if you know you will store about 1,000 entries, create the map with enough capacity (`HashMap.newHashMap(1000)` in Java 19+).
+        - q: ★ Why should HashMap keys be immutable? What happens with a mutable key?
+          a: |
+            The bucket is chosen from the key's hash code at insertion time. If the key's fields change afterwards, its hash code changes and lookups search the wrong bucket, so `get` returns null and the entry is effectively lost (it still occupies memory). That is why `String`, `Integer` and records are ideal keys.
+            ```java
+            List<String> key = new ArrayList<>(List.of("a"));
+            Map<List<String>, Integer> m = new HashMap<>();
+            m.put(key, 1);
+            key.add("b");
+            System.out.println(m.get(key)); // null
+            ```
+        - q: ★ What happens if you override `equals` but not `hashCode` for a key class?
+          a: |
+            Two equal keys will usually have different hash codes (identity-based), land in different buckets, and the map treats them as different: `put` twice creates two entries, `get` with an equal but different object returns null.
+        - q: What happens if `hashCode` always returns the same value?
+          a: |
+            Every key goes into one bucket. The map still works correctly (equals decides), but performance degrades to O(n) per operation — or O(log n) after treeification if keys are `Comparable`.
+        - q: Why is the HashMap capacity always a power of two?
+          a: |
+            So the bucket index can be computed with a fast bitwise AND, `(n - 1) & hash`, instead of a modulo. The hash is spread with `h ^ (h >>> 16)` so that high bits also influence the index for small tables.
+        - q: ★ What is ConcurrentHashMap and how is it different from a synchronized map?
+          a: |
+            A thread-safe map that allows concurrent reads without locking and concurrent writes to different buckets. Since Java 8 it uses CAS operations for empty buckets and synchronises on the first node of a bucket only for updates, instead of locking the whole map (`Collections.synchronizedMap` and `Hashtable` lock the entire map for every call). Iterators are weakly consistent (no `ConcurrentModificationException`), and null keys/values are not allowed. Atomic compound operations are provided: `putIfAbsent`, `computeIfAbsent`, `merge`.
+        - q: Why does ConcurrentHashMap not allow null keys or values?
+          a: |
+            With concurrent access, `get(k)` returning null would be ambiguous: is the key missing, or mapped to null? In a single-threaded map you can check `containsKey`, but between the two calls another thread may change the map. Banning nulls removes the ambiguity.
+        - q: Is `if (!map.containsKey(k)) map.put(k, v);` thread-safe with a ConcurrentHashMap?
+          a: |
+            No — the check and the put are two separate operations, so two threads can both see the key missing. Use the atomic `map.putIfAbsent(k, v)` or `computeIfAbsent`.
+        - q: What is the difference between `keySet()`, `values()` and `entrySet()`?
+          a: |
+            They return live views of the keys (a `Set`), the values (a `Collection`, duplicates possible) and the entries (`Set<Map.Entry<K,V>>`). Removing from a view removes from the map; adding is not supported.
+        - q: What is a WeakHashMap?
+          a: |
+            A map whose keys are held by weak references: when a key is no longer strongly referenced elsewhere, the garbage collector can remove the entry. Used for caches of metadata tied to object lifetimes. Using strings literals as keys does not work as expected because they stay strongly reachable from the pool.
+        - q: What is an IdentityHashMap?
+          a: |
+            A map that compares keys with `==` and `System.identityHashCode` instead of `equals` and `hashCode`. Used in special cases such as serialization or graph algorithms that must track object identity.
+        - q: What is the output? `Map<String, Integer> m = new HashMap<>(); m.put("a", 1); m.put("a", 2); System.out.println(m.size() + " " + m.get("a"));`
+          a: |
+            Output: `1 2`. The second `put` replaces the value of the existing key.
+        - q: What is the difference between `TreeMap` methods `floorKey`, `ceilingKey`, `headMap` and `tailMap`?
+          a: |
+            `floorKey(k)` is the greatest key ≤ k; `ceilingKey(k)` the least key ≥ k; `headMap(k)` keys < k; `tailMap(k)` keys ≥ k. Useful for ranges, e.g. finding the price tier for an amount.
+      - type: heading
+        text: Map coding problems
+      - type: qa
+        items:
+        - q: ★ Count the frequency of words in a sentence.
+          a: |
+            ```java
+            Map<String, Integer> freq = new LinkedHashMap<>();
+            for (String w : "the cat and the hat".split("\\s+")) freq.merge(w, 1, Integer::sum);
+            // {the=2, cat=1, and=1, hat=1}
+            // Streams: Arrays.stream(s.split("\\s+")).collect(Collectors.groupingBy(w -> w, Collectors.counting()));
+            ```
+        - q: ★ Find the key with the highest value in a map.
+          a: |
+            ```java
+            String top = Collections.max(map.entrySet(), Map.Entry.comparingByValue()).getKey();
+            // or: map.entrySet().stream().max(Map.Entry.comparingByValue()).map(Map.Entry::getKey).orElse(null);
+            ```
+        - q: Group employees by department.
+          a: |
+            ```java
+            record Employee(String name, String dept) {}
+            Map<String, List<String>> byDept = employees.stream()
+                .collect(Collectors.groupingBy(Employee::dept, TreeMap::new, Collectors.mapping(Employee::name, Collectors.toList())));
+            ```
+        - q: Invert a map (values become keys).
+          a: |
+            ```java
+            Map<Integer, String> inverted = map.entrySet().stream()
+                .collect(Collectors.toMap(Map.Entry::getValue, Map.Entry::getKey));
+            ```
+            `toMap` throws `IllegalStateException` on duplicate keys; pass a merge function or use `groupingBy` if values can repeat.
+        - q: Compare two maps and report differences (for example expected versus actual API fields).
+          a: |
+            ```java
+            Set<String> missing = new HashSet<>(expected.keySet()); missing.removeAll(actual.keySet());
+            Set<String> extra = new HashSet<>(actual.keySet());     extra.removeAll(expected.keySet());
+            Map<String, String> changed = expected.entrySet().stream()
+                .filter(e -> actual.containsKey(e.getKey()) && !Objects.equals(e.getValue(), actual.get(e.getKey())))
+                .collect(Collectors.toMap(Map.Entry::getKey, e -> e.getValue() + " -> " + actual.get(e.getKey())));
+            ```
+            QA angle: this is the core of data-comparison utilities in API and database testing.
+  advanced:
+    interview_questions:
+      blocks:
+      - type: heading
+        text: Senior questions
+      - type: qa
+        items:
+        - q: ★ Why was treeification added to HashMap in Java 8?
+          a: |
+            To protect against worst-case behaviour: many keys with colliding hashes (by accident or deliberately — hash-flooding denial-of-service attacks with crafted request parameters) made buckets long linked lists and operations O(n). With red-black tree bins, a crowded bucket costs O(log n). Tree bins work best when keys are `Comparable`; otherwise the map falls back to tie-breaking by class name and identity hash.
+        - q: How would you design a thread-safe counter map used by parallel tests (e.g. counting failures per test class)?
+          a: |
+            Use `ConcurrentHashMap<String, LongAdder>` and `map.computeIfAbsent(key, k -> new LongAdder()).increment()`. `LongAdder` scales better than `AtomicLong` under contention. `merge(key, 1L, Long::sum)` on a `ConcurrentHashMap<String, Long>` is also atomic and simpler.
+        - q: What problem did the old (Java 7) HashMap have in multithreaded code?
+          a: |
+            Concurrent resizing could create a cycle in a bucket's linked list (because entries were transferred in reverse order), causing `get` to loop forever and pin a CPU. Java 8 preserves order during resize, but an unsynchronised `HashMap` shared between writer threads can still lose updates or show inconsistent state. Never share a mutable `HashMap` across threads without synchronisation.
+        - q: How does `ConcurrentHashMap.size()` work, and is it exact?
+          a: |
+            It sums per-cell counters (similar to `LongAdder`), so it is cheap but only an estimate while other threads are modifying the map. `mappingCount()` returns a `long` for very large maps. For exact counts you need external coordination.
+        - q: Design a cache with expiry for test configuration fetched from a slow service.
+          a: |
+            Options: a `ConcurrentHashMap<K, Entry>` where `Entry` holds the value and an expiry time, refreshed in `compute` when expired; or a library such as Caffeine with `expireAfterWrite`. Discuss: stampede protection (only one thread reloads — `computeIfAbsent` gives this per key), memory limits (maximum size with LRU/LFU eviction) and stale-while-revalidate behaviour.
+        - q: What happens with `HashMap` iteration order across Java versions, and why should tests never depend on it?
+          a: |
+            The order depends on hash codes, table size and insertion history, and it changed between versions (e.g. Java 8 changed hash spreading and resize behaviour). Tests that assert the string form of a `HashMap` or compare JSON produced from it in fixed order become flaky after upgrades. Assert maps with `equals` or use `LinkedHashMap`/`TreeMap` when order matters.

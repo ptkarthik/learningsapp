@@ -1,0 +1,169 @@
+slug: http-3xx-redirect-status-codes
+title: HTTP 3xx Redirects and 304 Not Modified
+summary: What 301, 302, 303, 307 and 308 mean, which ones keep the method and body, how 304 works with caches, and how to test redirects with following switched off.
+baseDifficulty: intermediate
+estMinutes: 30
+technologies:
+- http
+- api-testing
+- java
+techVersionNote: HTTP/1.1 semantics per RFC 9110. Examples use curl and REST Assured 7.0.0 against the API lab (Node 18+). Not yet run (audit pending).
+provenance:
+  authorKind: ai
+  model: claude-opus-5-5
+  promptVersion: deep-api-2
+prerequisites:
+- slug: api-practice-labs-setup
+  strength: required
+- slug: http-basics
+  strength: required
+objectives:
+  beginner:
+  - Tell the redirect codes apart.
+  - Test a redirect's status and Location without following it.
+  - Test 304 with If-None-Match.
+references:
+- url: https://www.rfc-editor.org/rfc/rfc9110
+  title: RFC 9110 — HTTP Semantics
+  publisher: IETF
+  isOfficial: true
+- url: https://developer.mozilla.org/en-US/docs/Web/HTTP/Status
+  title: MDN — HTTP response status codes
+  publisher: Mozilla
+  isOfficial: false
+levels:
+  beginner:
+    what_is:
+      blocks:
+      - type: paragraph
+        text: 'A **3xx** response tells the client to look elsewhere. The new URL is in the **Location** header. HTTP clients (REST Assured, browsers, Postman) follow redirects for GET automatically — which is convenient but hides the redirect from your test. **304 Not Modified** is different: it answers a conditional GET and means "your cached copy is still valid", with no body.'
+    why_exists:
+      blocks:
+      - type: heading
+        text: When a tester uses this
+      - type: list
+        items:
+        - Moved or renamed endpoints and old API versions that redirect to new ones.
+        - Login flows and OAuth (302 to the redirect URI).
+        - HTTP to HTTPS redirects.
+        - Cache testing with ETags (304).
+    simple_explanation:
+      blocks:
+      - type: table
+        caption: Redirect codes
+        headers:
+        - Code
+        - Permanent?
+        - Method kept?
+        - Typical use
+        rows:
+        - - 301 Moved Permanently
+          - 'Yes'
+          - Not guaranteed (POST may become GET)
+          - Old URLs
+        - - 302 Found
+          - 'No'
+          - Not guaranteed
+          - Login redirects, OAuth
+        - - 303 See Other
+          - 'No'
+          - No — always GET the new URL
+          - 'After a POST form: ''see the result here'''
+        - - 307 Temporary Redirect
+          - 'No'
+          - Yes, with body
+          - Temporary moves of APIs
+        - - 308 Permanent Redirect
+          - 'Yes'
+          - Yes, with body
+          - Permanent API moves
+        - - 304 Not Modified
+          - '-'
+          - '-'
+          - 'Conditional GET: cached copy is current'
+      - type: callout
+        tone: warning
+        text: Redirects to another host may drop the `Authorization` header (clients do this to avoid leaking credentials). If an API's redirect breaks authenticated calls, that is why.
+    practical_implementation:
+      blocks:
+      - type: paragraph
+        text: 'Start the API lab first (`node api-lab.mjs`, port 3461) — see *API Practice Labs: Setup*. `GET /go?to=...&code=...` redirects with the code you ask for.'
+      - type: code
+        language: java
+        caption: src/test/java/com/example/api/RedirectCodesTest.java
+        code: |+
+          package com.example.api;
+
+          import static io.restassured.RestAssured.given;
+          import static io.restassured.RestAssured.when;
+          import static org.hamcrest.Matchers.*;
+
+          import org.junit.jupiter.api.Test;
+          import org.junit.jupiter.params.ParameterizedTest;
+          import org.junit.jupiter.params.provider.ValueSource;
+
+          class RedirectCodesTest extends LabTest {
+
+              @Test // Example 1: by default REST Assured follows and you only see the end
+              void followedByDefault() {
+                  given().queryParam("to", "/products/1").queryParam("code", 301)
+                      .when().get("/go")
+                      .then().statusCode(200).body("name", equalTo("Desk lamp"));
+              }
+
+              @ParameterizedTest // Example 2: switch following off to test the redirect itself
+              @ValueSource(ints = {301, 302, 303, 307, 308})
+              void eachRedirectCode(int code) {
+                  given().redirects().follow(false)
+                      .queryParam("to", "/products/2").queryParam("code", code)
+                      .when().get("/go")
+                      .then().statusCode(code).header("Location", "/products/2");
+              }
+
+              @Test // Example 3: 304 Not Modified for a conditional GET
+              void notModified304() {
+                  String etag = when().get("/products/1").header("ETag");
+                  given().header("If-None-Match", etag)
+                      .when().get("/products/1")
+                      .then().statusCode(304).body(emptyString());
+              }
+          }
+
+    common_mistakes:
+      blocks:
+      - type: list
+        items:
+        - '**Only asserting the final 200.** A wrong redirect code (302 instead of 308) breaks POST clients but passes such tests.'
+        - '**Not checking the Location value.** Open redirects (Location taken from user input to any host) are a security issue.'
+        - '**Redirect loops.** Clients give up after a limit; test that chains end.'
+        - '**Treating 304 as an error.** It is a success for caches.'
+    exercises_beginner:
+      blocks:
+      - type: exercise
+        prompt: Check that `/go?to=https://evil.example&code=302` is something you would report. What does the lab do?
+        solution: |
+          ```java
+          given().redirects().follow(false).queryParam("to", "https://evil.example").queryParam("code", 302)
+              .when().get("/go").then().statusCode(302).header("Location", "https://evil.example");
+          ```
+          The lab redirects anywhere — an **open redirect**. Real APIs must only redirect to their own or allow-listed hosts; report it.
+    interview_questions:
+      blocks:
+      - type: qa
+        items:
+        - q: What is the difference between 302 and 307?
+          a: 307 requires the client to repeat the same method and body; with 302 clients historically changed POST to GET.
+        - q: How do you test a redirect in REST Assured?
+          a: Use `redirects().follow(false)`, then assert the 3xx code and the Location header.
+        - q: What is an open redirect?
+          a: A redirect whose target comes from user input without validation, letting attackers send users to malicious sites via a trusted URL.
+    topic_assessment:
+      blocks:
+      - type: qa
+        items:
+        - q: Which header holds the redirect target?
+          a: '`Location`.'
+        - q: Which code means 'your cached copy is current'?
+          a: '304.'
+        - q: Permanent redirect that keeps the method?
+          a: '308.'

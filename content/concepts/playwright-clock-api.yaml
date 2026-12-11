@@ -1,0 +1,324 @@
+slug: playwright-clock-api
+title: Controlling Time with the Playwright Clock API
+summary: 'Test timers, dates and timeouts without waiting: clock.install, runFor step by step, setFixedTime for a fixed "now",
+  a calendar that opens on today, pauseAt and fastForward through a session timeout, and resume.'
+baseDifficulty: intermediate
+estMinutes: 30
+technologies:
+- playwright
+- typescript
+techVersionNote: '@playwright/test 1.65.2 with bundled Chromium, Node.js 24, Windows 11; practice web (port 3450) and practice
+  widgets (port 3453) started by webServer. Examples run.'
+provenance:
+  authorKind: ai
+  model: claude-opus-5-5
+  promptVersion: deep-playwright-2
+prerequisites:
+- slug: playwright-auto-waiting-and-timeouts
+  strength: recommended
+objectives:
+  beginner:
+  - Fast-forward timers with install and runFor.
+  - Fix the current date with setFixedTime.
+  intermediate:
+  - Use pauseAt, fastForward and resume.
+  - Avoid off-by-a-few-milliseconds clock bugs in tests.
+references:
+- url: https://playwright.dev/docs/clock
+  title: Clock
+  publisher: Playwright
+  isOfficial: true
+- url: https://playwright.dev/docs/api/class-clock
+  title: Clock API
+  publisher: Playwright
+  isOfficial: true
+levels:
+  beginner:
+    what_is:
+      blocks:
+      - type: paragraph
+        text: '`page.clock` replaces the page''s `Date`, `setTimeout`, `setInterval`, `requestAnimationFrame` and `performance.now`
+          with controllable versions. You can fix "now", jump ahead, or run timers step by step.'
+    why_exists:
+      blocks:
+      - type: paragraph
+        text: Session timeouts, countdowns, "sale ends in 5 minutes", end-of-month reports and calendars that open on today
+          all depend on time. Waiting real minutes is impossible in a suite; a fixed clock makes these tests fast and repeatable.
+    analogy:
+      blocks:
+      - type: paragraph
+        text: A film editor who can freeze a frame, skip ahead an hour, or play one second at a time.
+    simple_explanation:
+      blocks:
+      - type: table
+        headers:
+        - Method
+        - Effect
+        rows:
+        - - '`install({ time? })`'
+          - Take control; time still flows until paused
+        - - '`setFixedTime(date)`'
+          - '`Date.now()` always returns this; timers run normally'
+        - - '`runFor(ms | "mm:ss")`'
+          - Advance and fire timers due in that span
+        - - '`fastForward(ms | "mm:ss")`'
+          - Jump ahead; due timers fire at most once
+        - - '`pauseAt(date)`'
+          - Jump to a time and stop
+        - - '`resume()`'
+          - Let time flow again
+      - type: callout
+        tone: warning
+        text: Install the clock before `page.goto`, so timers created while the page loads use the fake clock.
+    practical_implementation:
+      blocks:
+      - type: paragraph
+        text: 'Setup for every example in this lesson: one npm project with `@playwright/test`, the practice web shop (`practice-web.mjs`,
+          from the Selenium introduction lesson) and the practice widgets site (`practice-widgets.mjs`, published with the
+          Selenium deep-dive lessons) next to this config. `webServer` starts both. Install with `npm install` and `npx playwright
+          install chromium`, run with `npx playwright test`.'
+      - type: code
+        language: json
+        caption: package.json
+        code: |
+          {
+            "name": "playwright-deep-practice",
+            "private": true,
+            "scripts": {
+              "test": "playwright test"
+            },
+            "devDependencies": {
+              "@playwright/test": "1.65.2",
+              "@types/node": "26.6.11"
+            }
+          }
+      - type: code
+        language: typescript
+        caption: playwright.config.ts
+        code: |
+          import { defineConfig, devices } from '@playwright/test';
+
+          export default defineConfig({
+            testDir: './tests',
+            fullyParallel: true,
+            reporter: 'list',
+            use: { baseURL: 'http://localhost:3450', trace: 'retain-on-failure' },
+            webServer: [
+              { command: 'node practice-web.mjs', url: 'http://localhost:3450', env: { PORT: '3450' }, reuseExistingServer: !process.env.CI },
+              { command: 'node practice-widgets.mjs', url: 'http://localhost:3453', env: { PORT: '3453' }, reuseExistingServer: !process.env.CI },
+            ],
+            projects: [{ name: 'chromium', use: { ...devices['Desktop Chrome'] } }],
+          });
+      - type: paragraph
+        text: The input enables after 2 seconds; `runFor(2000)` makes that instant.
+      - type: code
+        language: typescript
+        caption: 'Worked example 1 — runFor: fire timers instantly'
+        code: |
+          test('runFor: fire timers instantly', async ({ page }) => {
+            await page.clock.install();
+            await page.goto('/dynamic');
+            await page.getByRole('button', { name: 'Enable the input' }).click();
+            await expect(page.getByPlaceholder('Enabled after 2 seconds')).toBeDisabled();
+            await page.clock.runFor(2000);
+            await expect(page.getByPlaceholder('Enabled after 2 seconds')).toBeEnabled();
+          });
+      - type: paragraph
+        text: 'Step by step: after 1000 ms the heading is still hidden, after 1500 ms it is visible — checking the intermediate
+          state a real-time test cannot pin down.'
+      - type: code
+        language: typescript
+        caption: Worked example 2 — runFor step by step to check intermediate states
+        code: |
+          test('runFor step by step to check intermediate states', async ({ page }) => {
+            await page.clock.install();
+            await page.goto('/dynamic');
+            await page.getByRole('button', { name: 'Start' }).click();
+            const heading = page.getByRole('heading', { name: 'Hello World!' });
+            await expect(page.getByText('Loading…')).toBeVisible();
+            await page.clock.runFor(1000);
+            await expect(heading).toBeHidden();
+            await page.clock.runFor(500);
+            await expect(heading).toBeVisible();
+          });
+      - type: paragraph
+        text: A fixed "now" for date-dependent pages.
+      - type: code
+        language: typescript
+        caption: 'Worked example 3 — setFixedTime: a fixed "now"'
+        code: |
+          test('setFixedTime: a fixed "now"', async ({ page }) => {
+            await page.clock.setFixedTime(new Date('2026-12-31T23:59:00Z'));
+            await page.goto('/');
+            expect(await page.evaluate(() => new Date().toISOString())).toBe('2026-12-31T23:59:00.000Z');
+          });
+      - type: paragraph
+        text: The calendar widget opens on the current month; with a fixed time it always opens on February 2027.
+      - type: code
+        language: typescript
+        caption: Worked example 4 — a calendar that opens on "today"
+        code: |
+          test('a calendar that opens on "today"', async ({ page }) => {
+            await page.clock.setFixedTime(new Date('2027-02-10T10:00:00'));
+            await page.goto('http://localhost:3453/datepicker');
+            await page.getByLabel('Travel date').click();
+            await expect(page.locator('#dp-month')).toHaveText('February 2027');
+          });
+      - type: paragraph
+        text: A 15-minute timeout scheduled at about 09:00. After `install`, time kept flowing while the page loaded, so the
+          timer was due a few milliseconds after 09:15 — `fastForward('05:00')` from 09:10 did not fire it in the run; `'06:00'`
+          does. Leave a margin.
+      - type: code
+        language: typescript
+        caption: Worked example 5 — pauseAt and fastForward through a session timeout
+        code: |
+          test('pauseAt and fastForward through a session timeout', async ({ page }) => {
+            await page.clock.install({ time: new Date('2026-12-07T09:00:00Z') });
+            await page.goto('/');
+            await page.evaluate(() => setTimeout(() => (document.title = 'Session expired'), 15 * 60 * 1000));
+            await page.clock.pauseAt(new Date('2026-12-07T09:10:00Z'));
+            await expect(page).not.toHaveTitle('Session expired');
+            await page.clock.fastForward('06:00'); // past 09:15 with room to spare
+            await expect(page).toHaveTitle('Session expired');
+          });
+      - type: paragraph
+        text: After pausing, `resume` lets real time flow again.
+      - type: code
+        language: typescript
+        caption: Worked example 6 — resume lets time flow again after a pause
+        code: |
+          test('resume lets time flow again after a pause', async ({ page }) => {
+            await page.clock.install({ time: new Date('2026-12-07T09:00:00Z') });
+            await page.goto('/');
+            await page.clock.pauseAt(new Date('2026-12-07T09:05:00Z'));
+            const paused = await page.evaluate(() => Date.now());
+            await page.clock.resume();
+            await expect.poll(() => page.evaluate(() => Date.now())).toBeGreaterThan(paused);
+          });
+      - type: paragraph
+        text: 'The complete file, ready to run:'
+      - type: code
+        language: typescript
+        caption: tests/clock.spec.ts
+        code: |
+          import { test, expect } from '@playwright/test';
+
+          test('runFor: fire timers instantly', async ({ page }) => {
+            await page.clock.install();
+            await page.goto('/dynamic');
+            await page.getByRole('button', { name: 'Enable the input' }).click();
+            await expect(page.getByPlaceholder('Enabled after 2 seconds')).toBeDisabled();
+            await page.clock.runFor(2000);
+            await expect(page.getByPlaceholder('Enabled after 2 seconds')).toBeEnabled();
+          });
+
+          test('runFor step by step to check intermediate states', async ({ page }) => {
+            await page.clock.install();
+            await page.goto('/dynamic');
+            await page.getByRole('button', { name: 'Start' }).click();
+            const heading = page.getByRole('heading', { name: 'Hello World!' });
+            await expect(page.getByText('Loading…')).toBeVisible();
+            await page.clock.runFor(1000);
+            await expect(heading).toBeHidden();
+            await page.clock.runFor(500);
+            await expect(heading).toBeVisible();
+          });
+
+          test('setFixedTime: a fixed "now"', async ({ page }) => {
+            await page.clock.setFixedTime(new Date('2026-12-31T23:59:00Z'));
+            await page.goto('/');
+            expect(await page.evaluate(() => new Date().toISOString())).toBe('2026-12-31T23:59:00.000Z');
+          });
+
+          test('a calendar that opens on "today"', async ({ page }) => {
+            await page.clock.setFixedTime(new Date('2027-02-10T10:00:00'));
+            await page.goto('http://localhost:3453/datepicker');
+            await page.getByLabel('Travel date').click();
+            await expect(page.locator('#dp-month')).toHaveText('February 2027');
+          });
+
+          test('pauseAt and fastForward through a session timeout', async ({ page }) => {
+            await page.clock.install({ time: new Date('2026-12-07T09:00:00Z') });
+            await page.goto('/');
+            await page.evaluate(() => setTimeout(() => (document.title = 'Session expired'), 15 * 60 * 1000));
+            await page.clock.pauseAt(new Date('2026-12-07T09:10:00Z'));
+            await expect(page).not.toHaveTitle('Session expired');
+            await page.clock.fastForward('06:00'); // past 09:15 with room to spare
+            await expect(page).toHaveTitle('Session expired');
+          });
+
+          test('resume lets time flow again after a pause', async ({ page }) => {
+            await page.clock.install({ time: new Date('2026-12-07T09:00:00Z') });
+            await page.goto('/');
+            await page.clock.pauseAt(new Date('2026-12-07T09:05:00Z'));
+            const paused = await page.evaluate(() => Date.now());
+            await page.clock.resume();
+            await expect.poll(() => page.evaluate(() => Date.now())).toBeGreaterThan(paused);
+          });
+      - type: table
+        caption: When a tester uses these
+        headers:
+        - Method
+        - When a tester uses it
+        - Typical failure
+        rows:
+        - - runFor
+          - Delays, debounces, animations
+          - Clock installed after `goto`
+        - - setFixedTime
+          - Dates in UI, reports, calendars
+          - Expecting it to fire timers
+        - - pauseAt + fastForward
+          - Session expiry, countdowns
+          - Jumping exactly to the due time
+    common_mistakes:
+      blocks:
+      - type: list
+        items:
+        - Mixing a fixed clock with real backend times — the server still uses real time.
+        - Forgetting time zones when constructing dates.
+    exercises_beginner:
+      blocks:
+      - type: exercise
+        prompt: Prove "Hello World!" on `/dynamic` appears only after 1.5 s using the clock.
+        solution: install, goto, click Start, `runFor(1000)` hidden, `runFor(500)` visible.
+    topic_assessment:
+      blocks:
+      - type: qa
+        items:
+        - q: When must the clock be installed?
+          a: Before the page creates the timers — usually before goto.
+        - q: Does setFixedTime fire timers?
+          a: No.
+  intermediate:
+    internals:
+      blocks:
+      - type: paragraph
+        text: 'The clock is injected into every page of the context. `runFor` advances fake time and runs due timers in order,
+          including ones scheduled by those timers. `fastForward` behaves like a laptop waking from sleep: each due timer
+          fires once.'
+    practical_implementation:
+      blocks:
+      - type: steps
+        items:
+        - title: Fixture
+          text: A `clockAt` option fixture installs the clock at the date a test needs.
+        - title: Name the dates
+          text: Keep boundary dates (month end, leap day, DST change) in one test-data file.
+    scenarios:
+      blocks:
+      - type: qa
+        items:
+        - q: A banner must show "5 minutes left" at 23:55 UTC.
+          a: install at 23:54, load, `runFor('01:00')`, assert the banner.
+    common_mistakes:
+      blocks:
+      - type: list
+        items:
+        - Using the clock to hide slow pages; it only changes JavaScript time.
+    exercises_intermediate:
+      blocks:
+      - type: exercise
+        prompt: 'Test a leap-day booking: fix time to 2028-02-29 and open the date picker.'
+        solution: '`setFixedTime(new Date(''2028-02-29T10:00:00''))`, open `/datepicker`, assert February 2028 and that day
+          29 exists.'

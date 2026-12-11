@@ -1,0 +1,314 @@
+slug: sql-validation-queries-for-testers
+title: 'SQL: Data Validation Queries for Testers'
+summary: 'A ready-to-use set of checks run after migrations, batch jobs and tests: duplicates, orphans, reconciliation of
+  amounts, mandatory fields and formats, source-vs-target comparison, table checksums and business-rule checks — each run
+  against seeded defects.'
+baseDifficulty: intermediate
+estMinutes: 35
+technologies:
+- sql
+techVersionNote: PostgreSQL 18.7 (Docker image postgres:18) with psql. Every query and output shown was run on 2026-12-07
+  against the shop schema.
+provenance:
+  authorKind: ai
+  model: claude-opus-5-5
+  promptVersion: deep-devops-1
+prerequisites:
+- slug: sql-select-and-filtering
+  strength: recommended
+objectives:
+  beginner:
+  - Write duplicate, orphan and completeness checks.
+  - Read a reconciliation result.
+  intermediate:
+  - Compare source and target tables and checksums.
+  - Turn checks into automated tests that expect zero rows.
+references:
+- url: https://www.postgresql.org/docs/18/functions-aggregate.html
+  title: Aggregate functions
+  publisher: PostgreSQL
+  isOfficial: true
+- url: https://www.postgresql.org/docs/18/queries-union.html
+  title: Combining queries
+  publisher: PostgreSQL
+  isOfficial: true
+- url: https://www.postgresql.org/docs/18/functions-matching.html
+  title: Pattern matching (regular expressions)
+  publisher: PostgreSQL
+  isOfficial: true
+- url: https://www.postgresql.org/docs/18/functions-string.html
+  title: String functions (md5)
+  publisher: PostgreSQL
+  isOfficial: true
+levels:
+  beginner:
+    what_is:
+      blocks:
+      - type: paragraph
+        text: 'Validation queries return the rows that break a rule. The convention: **zero rows = pass**. They are run after
+          migrations, ETL/batch jobs, and as assertions in automated tests.'
+    why_exists:
+      blocks:
+      - type: paragraph
+        text: 'Data bugs are silent: no exception, just wrong numbers weeks later. A small library of checks finds them the
+          same day.'
+      - type: callout
+        tone: tip
+        text: Release sign-off for a data migration, nightly checks on a test environment, assertions after an end-to-end
+          order test.
+        title: When a tester uses this
+    analogy:
+      blocks:
+      - type: paragraph
+        text: 'A stock-take: count what should be there, count what is there, and investigate every difference.'
+    simple_explanation:
+      blocks:
+      - type: table
+        headers:
+        - Check
+        - Finds
+        rows:
+        - - Duplicates
+          - GROUP BY key HAVING count(*) > 1
+        - - Orphans
+          - Child rows whose parent is missing
+        - - Reconciliation
+          - Totals that should match but do not
+        - - Completeness / format
+          - NULLs and bad formats in required fields
+        - - Source vs target
+          - Rows missing, extra or changed after a copy
+        - - Checksum
+          - Quick equality test of whole tables across environments
+    practical_implementation:
+      blocks:
+      - type: callout
+        tone: note
+        text: Each worked example starts from a freshly loaded `shop-schema.sql` (from the SELECT and filtering lesson). Run
+          it again before an example if earlier statements changed data.
+      - type: heading
+        text: Check 1 — duplicates
+      - type: code
+        language: sql
+        caption: Query
+        code: |
+          SELECT order_id, count(*) AS payments, sum(amount) AS total_paid
+          FROM payments GROUP BY order_id HAVING count(*) > 1;
+      - type: code
+        language: text
+        caption: Output
+        code: |2
+           order_id | payments | total_paid
+          ----------+----------+------------
+                105 |        2 |     481.00
+          (1 row)
+      - type: heading
+        text: Check 2 — orphans
+      - type: code
+        language: sql
+        caption: Query
+        code: |
+          SELECT p.* FROM payments p LEFT JOIN orders o ON o.id = p.order_id WHERE o.id IS NULL;
+      - type: code
+        language: text
+        caption: Output
+        code: |2
+           id | order_id | amount
+          ----+----------+--------
+            5 |      999 |  50.00
+          (1 row)
+      - type: heading
+        text: Check 3 — reconciliation
+      - type: code
+        language: sql
+        caption: Query
+        code: |
+          WITH due AS (SELECT order_id, sum(qty * unit_price) AS due FROM order_items GROUP BY order_id),
+               paid AS (SELECT order_id, sum(amount) AS paid FROM payments GROUP BY order_id)
+          SELECT COALESCE(d.order_id, p.order_id) AS order_id, o.status, d.due, p.paid
+          FROM due d
+          FULL JOIN paid p ON p.order_id = d.order_id
+          LEFT JOIN orders o ON o.id = COALESCE(d.order_id, p.order_id)
+          WHERE d.due IS DISTINCT FROM p.paid
+            AND COALESCE(o.status, '?') NOT IN ('NEW', 'CANCELLED')     -- unpaid is expected for these
+          ORDER BY 1;
+      - type: code
+        language: text
+        caption: Output
+        code: |2
+           order_id | status |  due   |  paid
+          ----------+--------+--------+--------
+                105 | PAID   | 480.00 | 481.00
+                999 |        |        |  50.00
+          (2 rows)
+      - type: paragraph
+        text: The FULL JOIN keeps both sides, so order 105 (paid 1.00 too much) and the orphan 999 both appear; unpaid NEW/CANCELLED
+          orders are excluded because they are expected.
+      - type: heading
+        text: Check 4 — mandatory fields, formats and ranges
+      - type: code
+        language: sql
+        caption: Query
+        code: |
+          SELECT count(*) FILTER (WHERE email !~ '^[^@ ]+@[^@ ]+\.[a-z]+$') AS bad_emails,
+                 count(*) FILTER (WHERE country !~ '^[A-Z]{2}$')            AS bad_country,
+                 count(*) FILTER (WHERE created_at > now())                  AS future_dates
+          FROM customers;
+      - type: code
+        language: text
+        caption: Output
+        code: |2
+           bad_emails | bad_country | future_dates
+          ------------+-------------+--------------
+                    0 |           0 |            0
+          (1 row)
+      - type: heading
+        text: Check 5 — source vs target
+      - type: code
+        language: sql
+        caption: Query
+        code: |
+          CREATE TEMP TABLE orders_copy AS SELECT * FROM orders;
+          UPDATE orders_copy SET status = 'PAID' WHERE id = 103;      -- simulate a migration bug
+          DELETE FROM orders_copy WHERE id = 106;
+          SELECT (SELECT count(*) FROM orders) AS source_rows, (SELECT count(*) FROM orders_copy) AS target_rows;
+          (SELECT 'missing or changed in target' AS side, * FROM orders EXCEPT SELECT 'missing or changed in target', * FROM orders_copy)
+          UNION ALL
+          (SELECT 'extra or changed in target', * FROM orders_copy EXCEPT SELECT 'extra or changed in target', * FROM orders)
+          ORDER BY id, side;
+      - type: code
+        language: text
+        caption: Output
+        code: |
+          SELECT 6
+          UPDATE 1
+          DELETE 1
+           source_rows | target_rows
+          -------------+-------------
+                     6 |           5
+          (1 row)
+
+                       side             | id  | customer_id | status | ordered_on | coupon
+          ------------------------------+-----+-------------+--------+------------+--------
+           extra or changed in target   | 103 |           2 | PAID   | 2026-11-20 |
+           missing or changed in target | 103 |           2 | NEW    | 2026-11-20 |
+           missing or changed in target | 106 |             | NEW    | 2026-12-02 |
+          (3 rows)
+      - type: heading
+        text: Check 6 — checksums
+      - type: code
+        language: sql
+        caption: Query
+        code: |
+          SELECT md5(string_agg(t::text, '|' ORDER BY id)) AS orders_checksum FROM orders t;
+          SELECT md5(string_agg(t::text, '|' ORDER BY id)) AS copy_checksum FROM orders_copy t;
+      - type: code
+        language: text
+        caption: Output
+        code: |2
+                   orders_checksum
+          ----------------------------------
+           a8d112f28efe2a3e54db2459773abb5e
+          (1 row)
+
+                    copy_checksum
+          ----------------------------------
+           8c7dcaea0feb41238d058711f76b11cf
+          (1 row)
+      - type: heading
+        text: Check 7 — a business rule
+      - type: code
+        language: sql
+        caption: Query
+        code: |
+          SELECT p.sku, p.stock_qty, COALESCE(sum(oi.qty), 0) AS sold
+          FROM products p LEFT JOIN order_items oi ON oi.product_id = p.id
+          GROUP BY p.id HAVING p.stock_qty < 0 OR p.stock_qty = 0;
+      - type: code
+        language: text
+        caption: Output
+        code: |2
+            sku  | stock_qty | sold
+          -------+-----------+------
+           MS-01 |         0 |    6
+          (1 row)
+    common_mistakes:
+      blocks:
+      - type: list
+        items:
+        - Checks that return counts instead of the offending rows — you then have to write a second query to investigate.
+        - Comparing only counts after a migration.
+        - Checksums over unordered rows (`string_agg` without ORDER BY) — different every run.
+        - Forgetting NULL-safe comparison (`IS DISTINCT FROM`) in reconciliation.
+    exercises_beginner:
+      blocks:
+      - type: exercise
+        prompt: Write a check for customers with duplicate emails ignoring case.
+        solution: '`SELECT lower(email), count(*) FROM customers GROUP BY lower(email) HAVING count(*) > 1;`'
+      - type: exercise
+        prompt: Order items whose product no longer exists.
+        solution: '`SELECT oi.* FROM order_items oi LEFT JOIN products p ON p.id = oi.product_id WHERE p.id IS NULL;`'
+    interview_questions:
+      blocks:
+      - type: qa
+        items:
+        - q: How do you validate a data migration?
+          a: Row counts per table, EXCEPT in both directions on business columns, checksums, duplicate/orphan/NULL checks,
+            reconciliation of totals, and spot checks of edge records.
+    topic_assessment:
+      blocks:
+      - type: qa
+        items:
+        - q: What does an empty result mean for a validation query?
+          a: The rule holds — pass.
+        - q: Why ORDER BY inside string_agg for a checksum?
+          a: So the concatenation, and the hash, is deterministic.
+  intermediate:
+    internals:
+      blocks:
+      - type: paragraph
+        text: Each check is a set-based query, so it scales to millions of rows if the keys are indexed. `t::text` casts a
+          whole row to its text form, which makes row-level hashing easy; across different databases, normalise types and
+          formats (numeric scale, time zones) before hashing or the checksums never match.
+    practical_implementation:
+      blocks:
+      - type: code
+        language: python
+        caption: test_data_quality.py — every check must return zero rows (pytest + psycopg)
+        code: |
+          import pathlib
+          import psycopg
+          import pytest
+
+          CHECKS = sorted(pathlib.Path("checks").glob("*.sql"))   # one rule per file
+
+
+          @pytest.mark.parametrize("check", CHECKS, ids=lambda p: p.stem)
+          def test_rule_holds(check, conn):
+              rows = conn.execute(check.read_text()).fetchall()
+              assert rows == [], f"{check.stem}: {len(rows)} violating rows, first: {rows[:3]}"
+    scenarios:
+      blocks:
+      - type: qa
+        items:
+        - q: After a nightly import, finance totals are off by 1.00.
+          a: 'Run the reconciliation: order 105 has two payments (480 + 1). Then the duplicate check confirms the double charge
+            — report with the exact rows.'
+    common_mistakes:
+      blocks:
+      - type: list
+        items:
+        - Running heavy checks on production during business hours without limits — use a replica.
+    exercises_intermediate:
+      blocks:
+      - type: exercise
+        prompt: Write a check that every PAID or SHIPPED order is fully paid.
+        solution: Reconciliation CTE (due vs paid) filtered to `status IN ('PAID','SHIPPED')` and `paid IS DISTINCT FROM due`
+          — returns order 105.
+    interview_questions:
+      blocks:
+      - type: qa
+        items:
+        - q: How do you automate data checks?
+          a: Store each rule as a query that returns violating rows, run them in a test suite or pipeline step, and fail with
+            the offending rows in the message.

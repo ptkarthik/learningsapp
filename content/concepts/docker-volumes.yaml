@@ -1,0 +1,212 @@
+slug: docker-volumes
+title: 'Docker: Volumes and Bind Mounts'
+summary: Persist and share data with named volumes, bind mounts and read-only mounts; get reports out of a test container,
+  mount test code into a runner, and know when data survives compose down.
+baseDifficulty: beginner
+estMinutes: 25
+technologies:
+- docker
+techVersionNote: Docker Engine 29.10.1, Compose v5.8.1 on Windows (Git Bash); node:24-alpine, python:3.13-slim, postgres:18.
+  All commands run on 2026-12-07.
+provenance:
+  authorKind: ai
+  model: claude-opus-5-5
+  promptVersion: deep-devops-1
+prerequisites:
+- slug: docker-for-testers
+  strength: recommended
+objectives:
+  beginner:
+  - Create and use named volumes and bind mounts.
+  - Get test reports out of a container.
+  intermediate:
+  - Decide what survives `docker compose down` vs `down -v`.
+  - Avoid permission and path problems on Windows.
+references:
+- url: https://docs.docker.com/engine/storage/volumes/
+  title: Volumes
+  publisher: Docker Docs
+  isOfficial: true
+- url: https://docs.docker.com/engine/storage/bind-mounts/
+  title: Bind mounts
+  publisher: Docker Docs
+  isOfficial: true
+- url: https://docs.docker.com/reference/compose-file/volumes/
+  title: Compose volumes
+  publisher: Docker Docs
+  isOfficial: true
+levels:
+  beginner:
+    what_is:
+      blocks:
+      - type: paragraph
+        text: A container's own filesystem disappears with the container. A **named volume** is storage managed by Docker
+          that outlives containers. A **bind mount** maps a folder from your machine into the container.
+    why_exists:
+      blocks:
+      - type: paragraph
+        text: Tests need to read code and data from your machine and write reports back; databases need data that survives
+          restarts — or deliberately does not.
+      - type: callout
+        tone: tip
+        text: Mount `./results` to collect JUnit XML and screenshots; mount test code read-only into a runner image; keep
+          or wipe a Postgres volume between runs.
+        title: When a tester uses this
+    analogy:
+      blocks:
+      - type: paragraph
+        text: A bind mount is a shared desk drawer between you and the container. A named volume is a storage locker Docker
+          rents for you.
+    simple_explanation:
+      blocks:
+      - type: table
+        headers:
+        - Syntax
+        - Type
+        rows:
+        - - '`-v ref-reports:/out`'
+          - Named volume
+        - - '`-v "$PWD/tests:/suite:ro"`'
+          - Bind mount, read-only
+        - - '`--mount type=bind,src=...,dst=...`'
+          - Explicit long form
+        - - '`docker volume ls / inspect / rm`'
+          - Manage volumes
+        - - '`docker compose down -v`'
+          - Also delete the project's named volumes
+    practical_implementation:
+      blocks:
+      - type: callout
+        tone: tip
+        text: On Windows in Git Bash, set `export MSYS_NO_PATHCONV=1` before commands with container paths such as `-v vol:/out`;
+          otherwise Git Bash rewrites `/out` into `C:/Program Files/Git/out` and the container fails with "No such file or
+          directory" — this happened in our first run.
+        title: Git Bash on Windows
+      - type: heading
+        text: Worked example 1 — named volume shared between containers
+      - type: code
+        language: bash
+        caption: Write in one container, read in another
+        code: |
+          docker volume create ref-reports > /dev/null
+          docker run --rm -v ref-reports:/out alpine:3.25 sh -c 'echo "report 1" > /out/r.txt'
+          docker run --rm -v ref-reports:/out alpine:3.25 cat /out/r.txt
+      - type: code
+        language: text
+        caption: Output
+        code: |
+          report 1
+      - type: heading
+        text: Worked example 2 — read-only bind mount
+      - type: code
+        language: bash
+        caption: Mount the tests folder
+        code: |
+          docker run --rm -v "$PWD/tests:/suite:ro" alpine:3.25 ls /suite
+      - type: code
+        language: text
+        caption: Output
+        code: |
+          Dockerfile
+          smoke.py
+      - type: heading
+        text: 'Worked example 3 — compose: reports out, data kept or wiped'
+      - type: paragraph
+        text: 'In the compose file, `./results:/results` brings the smoke report to the host and `dbdata` is a named volume
+          for Postgres:'
+      - type: code
+        language: bash
+        caption: Volume survives down; -v removes it
+        code: |
+          docker compose --profile test run --rm --build tests && cat results/smoke.txt
+          docker compose down                       # containers + network go, volume dbdata stays
+          docker volume ls --filter name=dcref --format '{{.Name}}'
+          docker compose down -v                    # also remove the named volume
+      - type: code
+        language: text
+        caption: Output
+        code: |
+          PASS health returns 200
+          PASS three seed books
+          dcref_dbdata
+      - type: callout
+        tone: note
+        text: '`docker-entrypoint-initdb.d` scripts run only when the Postgres data directory is empty. With a kept volume,
+          a changed `init.sql` is ignored — run `down -v` to re-seed.'
+    common_mistakes:
+      blocks:
+      - type: list
+        items:
+        - Expecting a changed init script to run against an existing database volume.
+        - Bind-mounting over a folder that the image already filled (e.g. `node_modules`), hiding it.
+        - Relative paths in `docker run -v` (must be absolute; compose accepts `./`).
+        - Files created in a bind mount owned by root on Linux hosts — run the container with `--user $(id -u):$(id -g)`.
+    exercises_beginner:
+      blocks:
+      - type: exercise
+        prompt: Run pytest in `python:3.13-slim` with your tests mounted and the JUnit file written to `./reports`.
+        solution: '`docker run --rm -v "$PWD:/w" -w /w python:3.13-slim sh -c ''pip install -q pytest && pytest --junitxml=reports/junit.xml''`.'
+      - type: exercise
+        prompt: Start each test run with an empty database in compose.
+        solution: '`docker compose down -v` before `up`, or no named volume for the db (anonymous data is removed with the
+          container).'
+    interview_questions:
+      blocks:
+      - type: qa
+        items:
+        - q: Volume vs bind mount?
+          a: A volume is managed by Docker and portable; a bind mount maps a specific host path — good for code and reports,
+            host-dependent.
+    topic_assessment:
+      blocks:
+      - type: qa
+        items:
+        - q: Does `docker compose down` delete named volumes?
+          a: No — only with `-v`.
+        - q: How do you make a mount read-only?
+          a: Append `:ro`.
+  intermediate:
+    internals:
+      blocks:
+      - type: paragraph
+        text: Named volumes live in Docker's data directory (inside the Docker Desktop VM on Windows/macOS). Bind mounts from
+          Windows go through a file-sharing layer, so heavy I/O (e.g. `node_modules`) is much slower than in a volume — that
+          is why the Playwright compose service keeps `/work/node_modules` as an anonymous volume. A `tmpfs` mount (`--tmpfs
+          /tmp`) lives only in memory.
+    practical_implementation:
+      blocks:
+      - type: steps
+        items:
+        - title: Code
+          text: Bind mount, read-only.
+        - title: Reports
+          text: Bind mount to a results folder, cleaned before each run.
+        - title: Database state
+          text: Named volume for speed during development; `down -v` or no volume in CI for clean runs.
+        - title: Secrets
+          text: Mount a file read-only rather than baking it into an image.
+    scenarios:
+      blocks:
+      - type: qa
+        items:
+        - q: The report folder on the host stays empty although the tests ran.
+          a: The test writes to a different path than the mount target, or the run used an old image; check with `docker run
+            --rm ... ls /results` and the mount in `docker inspect`.
+    common_mistakes:
+      blocks:
+      - type: list
+        items:
+        - Backing up a running database by copying the volume folder instead of using `pg_dump`.
+    exercises_intermediate:
+      blocks:
+      - type: exercise
+        prompt: Back up the `dcref_dbdata` volume to a tar file.
+        solution: '`docker run --rm -v dcref_dbdata:/data:ro -v "$PWD:/backup" alpine:3.25 tar czf /backup/db.tgz -C /data
+          .` (with the database stopped).'
+    interview_questions:
+      blocks:
+      - type: qa
+        items:
+        - q: How do you get screenshots from a containerised UI run?
+          a: Bind-mount a results folder and point the framework's output directory at it; in CI upload that folder as an
+            artifact.

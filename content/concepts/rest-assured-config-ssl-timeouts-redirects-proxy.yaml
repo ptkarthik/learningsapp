@@ -1,0 +1,227 @@
+slug: rest-assured-config-ssl-timeouts-redirects-proxy
+title: 'REST Assured: Configuration — SSL, Timeouts, Redirects, Proxy and Encoding'
+summary: 'How to configure REST Assured 7 for real environments: trusting test certificates, read timeouts with the JDK HTTP client, redirect rules, proxies, and default charsets — per request and globally.'
+baseDifficulty: intermediate
+estMinutes: 30
+technologies:
+- api-testing
+- java
+techVersionNote: REST Assured 7.0.0 (json-path-gpath, xml-path-gpath), Jackson 2.23.0, JUnit 6.1.3, Java 17+. Written for the API labs; not yet run (audit pending).
+provenance:
+  authorKind: ai
+  model: claude-opus-5-5
+  promptVersion: deep-api-2
+prerequisites:
+- slug: api-practice-labs-setup
+  strength: required
+- slug: rest-assured-api-testing
+  strength: recommended
+objectives:
+  beginner:
+  - Set timeouts and test slow endpoints.
+  - Trust self-signed certificates in test environments.
+  - Configure redirects and a proxy.
+references:
+- url: https://rest-assured.io/docs/usage/setup/
+  title: REST Assured — Setup and path engines
+  publisher: REST Assured
+  isOfficial: true
+- url: https://github.com/rest-assured/rest-assured/wiki/Usage
+  title: REST Assured — Usage guide
+  publisher: REST Assured
+  isOfficial: true
+- url: https://docs.oracle.com/en/java/javase/21/docs/api/java.net.http/java/net/http/HttpClient.html
+  title: java.net.http.HttpClient (Java 21 API)
+  publisher: Oracle
+  isOfficial: true
+levels:
+  beginner:
+    what_is:
+      blocks:
+      - type: paragraph
+        text: 'Real environments differ from localhost: test servers use self-signed certificates, some calls are slow, traffic must go through a corporate proxy, redirects must be checked rather than followed. REST Assured collects these settings in `RestAssuredConfig`, which you apply per request with `given().config(...)` or globally with `RestAssured.config`. REST Assured 7 uses the JDK''s own HTTP client, so timeouts are set through `HttpClientConfig`.'
+    why_exists:
+      blocks:
+      - type: heading
+        text: When a tester uses this
+      - type: list
+        items:
+        - Running suites against staging with internal certificates.
+        - Testing timeouts and slow dependencies.
+        - Corporate networks with proxies.
+        - Checking redirect behaviour.
+    simple_explanation:
+      blocks:
+      - type: table
+        caption: Settings
+        headers:
+        - Need
+        - Code
+        rows:
+        - - Read timeout
+          - '`config().httpClient(HttpClientConfig.httpClientConfig().readTimeout(Duration.ofSeconds(2)))`'
+        - - Trust any certificate (test only)
+          - '`relaxedHTTPSValidation()`'
+        - - Trust a specific store
+          - '`trustStore("certs/test.jks", "changeit")`'
+        - - Do not follow redirects
+          - '`redirects().follow(false)`'
+        - - Max redirects
+          - '`config().redirect(RedirectConfig.redirectConfig().maxRedirects(3))`'
+        - - Proxy
+          - '`proxy("localhost", 3465)` or `RestAssured.proxy = host(...).withPort(...)`'
+        - - Default charset
+          - '`config().encoderConfig(EncoderConfig.encoderConfig().defaultContentCharset("UTF-8"))`'
+      - type: callout
+        tone: warning
+        text: '`relaxedHTTPSValidation()` turns off certificate checks. Use it only against test systems, never as a default in a framework that might be pointed at production.'
+    practical_implementation:
+      blocks:
+      - type: paragraph
+        text: 'Start the API lab first (`node api-lab.mjs`, port 3461) — see *API Practice Labs: Setup*. For the proxy example, also save and start this small proxy on port 3465; it forwards requests and adds a `Via` header so you can see it was used.'
+      - type: code
+        language: javascript
+        caption: proxy-lab.mjs
+        code: |+
+          // proxy-lab.mjs — a tiny forward proxy for practice (HTTP only). Start: node proxy-lab.mjs
+          import { createServer, request } from 'node:http';
+          const PORT = Number(process.env.PORT ?? 3465);
+          createServer((req, res) => {
+            const target = new URL(req.url);          // a proxy receives the absolute URL
+            const up = request({ hostname: target.hostname, port: target.port, path: target.pathname + target.search,
+              method: req.method, headers: { ...req.headers, via: '1.1 proxy-lab' } }, (r) => {
+              res.writeHead(r.statusCode, { ...r.headers, via: '1.1 proxy-lab' });
+              r.pipe(res);
+            });
+            up.on('error', () => { res.writeHead(502); res.end(); });
+            req.pipe(up);
+          }).listen(PORT, () => console.log(`proxy lab on http://localhost:${PORT}`));
+
+      - type: paragraph
+        text: 'For the HTTPS example, create a self-signed certificate once and start an HTTPS copy of a tiny endpoint on port 3466:'
+      - type: code
+        language: bash
+        caption: Create a test certificate (OpenSSL)
+        code: |+
+          openssl req -x509 -newkey rsa:2048 -nodes -keyout lab-key.pem -out lab-cert.pem -days 30 -subj "/CN=localhost"
+
+      - type: code
+        language: javascript
+        caption: https-lab.mjs
+        code: |+
+          // https-lab.mjs — HTTPS with a self-signed certificate. Start: node https-lab.mjs
+          import { createServer } from 'node:https';
+          import { readFileSync } from 'node:fs';
+          const PORT = Number(process.env.PORT ?? 3466);
+          createServer({ key: readFileSync('lab-key.pem'), cert: readFileSync('lab-cert.pem') }, (req, res) => {
+            res.writeHead(200, { 'Content-Type': 'application/json' });
+            res.end(JSON.stringify({ secure: true, path: req.url }));
+          }).listen(PORT, () => console.log(`HTTPS lab on https://localhost:${PORT}`));
+
+      - type: code
+        language: java
+        caption: src/test/java/com/example/api/ConfigTest.java
+        code: |
+          package com.example.api;
+
+          import static io.restassured.RestAssured.*;
+          import static org.hamcrest.Matchers.*;
+          import static org.junit.jupiter.api.Assertions.*;
+
+          import io.restassured.common.exception.ResponseTimeoutException;
+          import io.restassured.config.HttpClientConfig;
+          import io.restassured.config.RedirectConfig;
+          import io.restassured.config.RestAssuredConfig;
+          import java.time.Duration;
+          import org.junit.jupiter.api.Test;
+
+          class ConfigTest extends LabTest {
+
+              static final RestAssuredConfig TWO_SECONDS = RestAssuredConfig.config()
+                  .httpClient(HttpClientConfig.httpClientConfig().readTimeout(Duration.ofSeconds(2)));
+
+              @Test // Example 1: within the timeout
+              void fastEnough() {
+                  given().config(TWO_SECONDS).queryParam("ms", 500).get("/slow").then().statusCode(200);
+              }
+
+              @Test // Example 2: over the timeout throws
+              void tooSlow() {
+                  assertThrows(ResponseTimeoutException.class,
+                      () -> given().config(TWO_SECONDS).queryParam("ms", 3000).get("/slow"));
+              }
+
+              @Test // Example 3: response-time assertion (no exception, just a check)
+              void responseTimeCheck() {
+                  given().queryParam("ms", 200).get("/slow").then().time(lessThan(1500L));
+              }
+
+              @Test // Example 4: redirects — off, and a limit
+              void redirects() {
+                  given().redirects().follow(false).queryParam("to", "/products/1").queryParam("code", 302)
+                      .get("/go").then().statusCode(302);
+                  given().config(RestAssuredConfig.config().redirect(RedirectConfig.redirectConfig().maxRedirects(1)))
+                      .queryParam("to", "/products/1").queryParam("code", 302)
+                      .get("/go").then().statusCode(200);
+              }
+
+              @Test // Example 5: through the proxy
+              void viaProxy() {
+                  given().proxy("localhost", 3465).get("/products/1")
+                      .then().statusCode(200).header("Via", "1.1 proxy-lab");
+              }
+
+              @Test // Example 6: self-signed HTTPS — fails by default, works when trust is relaxed (test systems only)
+              void selfSignedHttps() {
+                  assertThrows(Exception.class, () -> get("https://localhost:3466/hello"));
+                  given().relaxedHTTPSValidation().get("https://localhost:3466/hello")
+                      .then().statusCode(200).body("secure", equalTo(true));
+              }
+          }
+    common_mistakes:
+      blocks:
+      - type: list
+        items:
+        - '**No timeouts at all.** A hanging service hangs the whole CI job.'
+        - '**relaxedHTTPSValidation in shared framework code.** Use a trust store for the test CA instead.'
+        - '**Assuming proxies are transparent.** They can change headers, strip auth or cache responses.'
+        - '**Following redirects silently** when the redirect itself is under test.'
+    exercises_beginner:
+      blocks:
+      - type: exercise
+        prompt: Make every test in a suite use a 5-second read timeout without changing each test.
+        solution: |
+          ```java
+          @BeforeAll
+          static void timeouts() {
+              RestAssured.config = RestAssuredConfig.config()
+                  .httpClient(HttpClientConfig.httpClientConfig().readTimeout(Duration.ofSeconds(5)));
+          }
+          ```
+          Or put the config into the shared RequestSpecification with `setConfig(...)`.
+      - type: exercise
+        prompt: Instead of relaxing validation, trust only the lab certificate. Outline the steps.
+        solution: |
+          1. `keytool -importcert -alias lab -file lab-cert.pem -keystore lab-trust.jks -storepass changeit -noprompt`
+          2. `given().trustStore("lab-trust.jks", "changeit").get("https://localhost:3466/hello")`
+          Only that certificate is trusted; other invalid certificates still fail.
+    interview_questions:
+      blocks:
+      - type: qa
+        items:
+        - q: Why should tests have timeouts?
+          a: So a slow or hung dependency fails a test quickly with a clear error instead of blocking the pipeline.
+        - q: relaxedHTTPSValidation versus a trust store?
+          a: Relaxed validation trusts every certificate (risky); a trust store trusts only the certificates or CA you add.
+        - q: How do you test that an API responds within an SLA?
+          a: Assert `time(lessThan(ms))` for functional smoke checks; measure real performance with a load tool, not single test calls.
+    topic_assessment:
+      blocks:
+      - type: qa
+        items:
+        - q: Which exception does REST Assured 7 throw on a read timeout?
+          a: '`ResponseTimeoutException`.'
+        - q: Call to stop following redirects?
+          a: '`redirects().follow(false)`.'
+        - q: Call to send through a proxy?
+          a: '`proxy(host, port)`.'

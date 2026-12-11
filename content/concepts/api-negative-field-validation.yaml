@@ -1,0 +1,233 @@
+slug: api-negative-field-validation
+title: 'API Negative Testing: Field Validation (Required, Types, Formats, Enums, Unknown Fields)'
+summary: 'A systematic way to test request field validation: missing and empty values, wrong types, invalid formats and enums, nulls, unknown fields — with parameterized tests and checks on the error response and on side effects.'
+baseDifficulty: intermediate
+estMinutes: 30
+technologies:
+- api-testing
+- java
+techVersionNote: REST Assured 7.0.0 (json-path-gpath, xml-path-gpath), Jackson 2.23.0, JUnit 6.1.3, Java 17+. Written for the API labs; not yet run (audit pending).
+provenance:
+  authorKind: ai
+  model: claude-opus-5-5
+  promptVersion: deep-api-2
+prerequisites:
+- slug: api-practice-labs-setup
+  strength: required
+- slug: http-4xx-client-error-status-codes
+  strength: recommended
+objectives:
+  beginner:
+  - Derive negative cases for every field systematically.
+  - Write parameterized validation tests.
+  - Check error responses and that nothing was saved.
+references:
+- url: https://owasp.org/API-Security/editions/2023/en/0x11-t10/
+  title: OWASP API Security Top 10 (2023)
+  publisher: OWASP
+  isOfficial: true
+- url: https://www.rfc-editor.org/rfc/rfc9457
+  title: RFC 9457 — Problem Details for HTTP APIs
+  publisher: IETF
+  isOfficial: true
+- url: https://www.istqb.org/certifications/certified-tester-foundation-level
+  title: ISTQB Certified Tester Foundation Level
+  publisher: ISTQB
+  isOfficial: true
+levels:
+  beginner:
+    what_is:
+      blocks:
+      - type: paragraph
+        text: '**Field validation testing** checks that an API refuses bad input with a clear 4xx error and changes nothing. For each field you ask the same questions: what if it is missing, empty, null, the wrong type, the wrong format, not in the allowed list, too short or too long? Plus questions about the whole body: unknown fields, duplicates, an array instead of an object. Doing this from a checklist, as parameterized tests, finds far more defects than ad-hoc tries.'
+    why_exists:
+      blocks:
+      - type: heading
+        text: When a tester uses this
+      - type: list
+        items:
+        - Every create and update endpoint.
+        - After changes to models or validation libraries.
+        - Security reviews (mass assignment through unknown fields).
+        - Reviewing error messages for clarity and leaks.
+    simple_explanation:
+      blocks:
+      - type: table
+        caption: Checklist per field (the lab's product rules)
+        headers:
+        - Case
+        - name (1–50 chars)
+        - price (0 < p ≤ 10000, 2 decimals)
+        - category (enum)
+        - stock (integer ≥ 0)
+        rows:
+        - - Missing
+          - '400'
+          - '400'
+          - '400'
+          - '400'
+        - - 'null'
+          - '400'
+          - '400'
+          - '400'
+          - '400'
+        - - Empty / zero
+          - '"" → 400'
+          - 0 → 400
+          - '"" → 400'
+          - 0 → valid
+        - - Wrong type
+          - 123 → 400
+          - '"9.99" → 400'
+          - 1 → 400
+          - 1.5 → 400
+        - - Format / range
+          - 51 chars → 400
+          - 9.999 → 400
+          - '"garden" → 400'
+          - -1 → 400
+        - - Whitespace
+          - '"   " → 400'
+          - '-'
+          - '" home" → 400'
+          - '-'
+      - type: table
+        caption: What every validation response should have
+        headers:
+        - Check
+        - Why
+        rows:
+        - - Status 400 (or 422 per API)
+          - Correct client behaviour
+        - - Field name in the error
+          - Clients can highlight the field
+        - - All errors at once, not just the first
+          - Fewer round trips
+        - - No stack trace or internals
+          - Security
+        - - Nothing created or changed
+          - No partial writes
+    practical_implementation:
+      blocks:
+      - type: paragraph
+        text: 'Start the API lab first (`node api-lab.mjs`, port 3461) — see *API Practice Labs: Setup*.'
+      - type: code
+        language: java
+        caption: src/test/java/com/example/api/FieldValidationTest.java
+        code: |
+          package com.example.api;
+
+          import static io.restassured.RestAssured.*;
+          import static org.hamcrest.Matchers.*;
+          import static org.junit.jupiter.api.Assertions.*;
+
+          import java.util.HashMap;
+          import java.util.Map;
+          import java.util.stream.Stream;
+          import org.junit.jupiter.api.Test;
+          import org.junit.jupiter.params.ParameterizedTest;
+          import org.junit.jupiter.params.provider.Arguments;
+          import org.junit.jupiter.params.provider.MethodSource;
+          import org.junit.jupiter.params.provider.ValueSource;
+
+          class FieldValidationTest extends LabTest {
+
+                 static Map<String, Object> valid() {
+                  return new HashMap<>(Map.of("name", "Mug", "category", "home", "price", 4.5, "stock", 3));
+              }
+
+              static io.restassured.response.Response create(Object body) {
+                  return given().contentType("application/json").body(body).post("/products");
+              }
+
+              @ParameterizedTest(name = "missing {0}") // Example 1: every required field
+              @ValueSource(strings = {"name", "category", "price", "stock"})
+              void missingField(String field) {
+                  Map<String, Object> body = valid();
+                  body.remove(field);
+                  create(body).then().statusCode(400).body("errors.field", hasItem(field));
+              }
+
+              static Stream<Arguments> badValues() {   // Example 2: a table of bad values
+                  return Stream.of(
+                      Arguments.of("name", null), Arguments.of("name", ""), Arguments.of("name", "   "), Arguments.of("name", 123),
+                      Arguments.of("name", "x".repeat(51)),
+                      Arguments.of("category", "garden"), Arguments.of("category", "HOME"), Arguments.of("category", 1),
+                      Arguments.of("price", 0), Arguments.of("price", -1), Arguments.of("price", "9.99"), Arguments.of("price", 9.999),
+                      Arguments.of("price", 10000.01),
+                      Arguments.of("stock", -1), Arguments.of("stock", 1.5), Arguments.of("stock", "3"));
+              }
+
+              @ParameterizedTest(name = "{0} = {1}")
+              @MethodSource("badValues")
+              void badValue(String field, Object value) {
+                  Map<String, Object> body = valid();
+                  body.put(field, value);
+                  create(body).then().statusCode(400)
+                      .contentType("application/problem+json")
+                      .body("errors.field", hasItem(field));
+                  get("/products").then().body("total", equalTo(6));     // nothing saved
+              }
+
+              @Test // Example 3: all errors are reported together
+              void allErrorsAtOnce() {
+                  create(Map.of()).then().statusCode(400)
+                      .body("errors.field", containsInAnyOrder("name", "category", "price", "stock"));
+              }
+
+              @Test // Example 4: unknown fields (mass assignment) are refused
+              void unknownFieldRefused() {
+                  Map<String, Object> body = valid();
+                  body.put("id", 1);
+                  body.put("version", 99);
+                  create(body).then().statusCode(400).body("errors.field", hasItems("id", "version"));
+              }
+
+              @Test // Example 5: the body is not an object
+              void notAnObject() {
+                  create(java.util.List.of(valid())).then().statusCode(400).body("errors[0].message", equalTo("body must be a JSON object"));
+              }
+
+              @Test // Example 6: valid edge values are accepted
+              void validEdges() {
+                  Map<String, Object> body = valid();
+                  body.put("stock", 0);
+                  body.put("price", 0.01);
+                  body.put("name", "x".repeat(50));
+                  create(body).then().statusCode(201);
+              }
+          }
+    common_mistakes:
+      blocks:
+      - type: list
+        items:
+        - '**Testing only one invalid value per field.** Types, formats, ranges and nulls fail in different code paths.'
+        - '**Not checking that nothing was saved.**'
+        - '**Forgetting update endpoints** (PUT/PATCH) — they often validate less than POST.'
+        - '**Accepting a generic ''Bad request''** without the field name — report usability problems too.'
+    exercises_beginner:
+      blocks:
+      - type: exercise
+        prompt: Repeat the bad-value table for PATCH (merge patch) on product 1. Which cases change?
+        solution: |
+          Missing fields become valid (PATCH is partial), so drop the missing-field cases. All bad values must still be refused with 400 and product 1 must be unchanged afterwards. `null` on a required field must also be refused (in Merge Patch it would mean 'remove').
+    interview_questions:
+      blocks:
+      - type: qa
+        items:
+        - q: How do you design negative tests for a field?
+          a: 'Use a checklist: missing, null, empty, whitespace, wrong type, wrong format, outside range/enum, boundary values, special characters — and check the error and that nothing changed.'
+        - q: What is mass assignment?
+          a: Clients setting fields they should not (id, role, price) by adding them to the request body; APIs must ignore or reject such fields.
+        - q: Why check side effects in negative tests?
+          a: Some APIs save part of the data before failing validation, leaving inconsistent records.
+    topic_assessment:
+      blocks:
+      - type: qa
+        items:
+        - q: Status for a missing required field?
+          a: 400 (or 422 if the API uses it).
+        - q: What must not happen after a rejected POST?
+          a: Any record being created or changed.
+        - q: Name of the vulnerability where clients set protected fields?
+          a: Mass assignment.

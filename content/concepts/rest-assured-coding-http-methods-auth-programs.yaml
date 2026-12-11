@@ -1,0 +1,1330 @@
+slug: rest-assured-coding-http-methods-auth-programs
+title: 'REST Assured Coding Programs: HTTP Methods, Params, Headers, Cookies and Auth'
+summary: Complete REST Assured 5 Java programs for sending requests — a JDK HttpServer practice API to run them against, GET, POST, PUT, PATCH, DELETE, HEAD and OPTIONS, path and query params, JSON bodies from strings and Maps, Location headers, request and response headers, Content-Type and Accept, cookies and a session flow, basic auth (preemptive and challenged), bearer tokens from a login call, API keys in header and query, form params, multipart upload, redirects, XML responses, timeouts and a full CRUD TestNG class — each with full code, a one-line explanation and real output.
+baseDifficulty: intermediate
+estMinutes: 38
+technologies:
+- api-testing
+- java
+techVersionNote: REST Assured 5.5, Java 17+, TestNG 7.10. Outputs are real runs against the DemoApi stub (first program), restarted fresh for each program.
+provenance:
+  authorKind: ai
+  model: claude-opus-5-5
+  promptVersion: iq-1
+prerequisites:
+- slug: rest-assured-given-when-then-anatomy
+  strength: recommended
+objectives:
+  beginner:
+  - Answer the fresher-level questions on this topic clearly, with a small example.
+  intermediate:
+  - Answer 2–5-year-experience questions, including output and coding questions.
+  advanced:
+  - 'Handle senior and scenario questions: trade-offs, internals and design.'
+references:
+- url: https://github.com/rest-assured/rest-assured/wiki/Usage
+  title: REST Assured usage guide
+  publisher: REST Assured project
+  isOfficial: true
+- url: https://hamcrest.org/JavaHamcrest/tutorial
+  title: Java Hamcrest tutorial
+  publisher: Hamcrest
+  isOfficial: true
+- url: https://www.rfc-editor.org/rfc/rfc9110
+  title: 'RFC 9110: HTTP Semantics'
+  publisher: IETF
+  isOfficial: true
+levels:
+  beginner:
+    simple_explanation:
+      blocks:
+      - type: heading
+        text: How to use this bank
+      - type: list
+        items:
+        - ★ marks the most-asked programs.
+        - Start the practice API first (the first program, `java DemoApi`, port 3460); every other program in the REST Assured banks calls it, so outputs match exactly.
+        - 'Pattern: given() = request setup, when() = method + path, then() = assertions, extract() = read values.'
+        - 'Static imports: io.restassured.RestAssured.* and org.hamcrest.Matchers.*.'
+    interview_questions:
+      blocks:
+      - type: heading
+        text: The practice API and first requests
+      - type: qa
+        items:
+        - q: '★ Program: Practice API stub (DemoApi) — part 1 of 4'
+          a: |
+            Imports, seed data and helpers (query parsing, JSON send, bearer token). Paste the four parts in order into one DemoApi.java.
+            ```java
+            import com.fasterxml.jackson.databind.JsonNode;
+            import com.fasterxml.jackson.databind.ObjectMapper;
+            import com.sun.net.httpserver.HttpExchange;
+            import com.sun.net.httpserver.HttpServer;
+            import java.io.IOException;
+            import java.net.InetSocketAddress;
+            import java.net.URLDecoder;
+            import java.nio.charset.StandardCharsets;
+            import java.util.*;
+            import java.util.concurrent.Executors;
+
+            /** Practice REST API for the REST Assured programs. Run: java DemoApi  (listens on http://localhost:3460). */
+            public class DemoApi {
+                static final ObjectMapper M = new ObjectMapper();
+                static final Map<Integer, Map<String, Object>> USERS = new TreeMap<>();
+                static final Map<String, Map<String, Object>> ORDERS = new LinkedHashMap<>();
+                static final List<Map<String, Object>> PRODUCTS = new ArrayList<>();
+                static final String TOKEN = "demo-token-123", SESSION = "sess-abc123";
+                static int nextUser = 4, nextOrder = 1001, limitedCalls = 0;
+
+                public static void main(String[] args) throws IOException {
+                    int port = args.length > 0 ? Integer.parseInt(args[0]) : 3460;
+                    seed();
+                    HttpServer server = HttpServer.create(new InetSocketAddress("localhost", port), 0);
+                    server.createContext("/api/", DemoApi::handle);
+                    server.setExecutor(Executors.newFixedThreadPool(8));
+                    server.start();
+                    System.out.println("Demo API on http://localhost:" + port);
+                }
+
+                static Map<String, Object> user(int id, String name, String email, String role, boolean active) {
+                    Map<String, Object> u = new LinkedHashMap<>();
+                    u.put("id", id); u.put("name", name); u.put("email", email); u.put("role", role); u.put("active", active);
+                    return u;
+                }
+                static void product(int id, String name, double price, String cat, List<String> tags, String wh, int qty) {
+                    Map<String, Object> p = new LinkedHashMap<>();
+                    p.put("id", id); p.put("name", name); p.put("price", price); p.put("category", cat); p.put("tags", tags);
+                    p.put("stock", new LinkedHashMap<>(Map.of("warehouse", wh, "qty", qty)));
+                    PRODUCTS.add(p);
+                }
+                static void seed() {
+                    USERS.put(1, user(1, "Asha Rao", "asha@demo.test", "admin", true));
+                    USERS.put(2, user(2, "Ben Lee", "ben@demo.test", "tester", true));
+                    USERS.put(3, user(3, "Chen Wu", "chen@demo.test", "developer", false));
+                    product(101, "Backpack", 29.99, "bags", List.of("travel", "school"), "BLR", 40);
+                    product(102, "Bike Light", 9.99, "outdoor", List.of("cycling"), "BLR", 0);
+                    product(103, "Laptop Sleeve", 19.5, "bags", List.of("tech", "travel"), "PNQ", 12);
+                    product(104, "Water Bottle", 12.0, "outdoor", List.of("sports", "travel"), "PNQ", 75);
+                    product(105, "Desk Lamp", 45.0, "home", List.of(), "DEL", 5);
+                }
+
+                static synchronized void handle(HttpExchange ex) throws IOException {
+                    try {
+                        route(ex);
+                    } catch (Exception e) {
+                        send(ex, 500, Map.of("error", String.valueOf(e.getMessage())));
+                    }
+                }
+
+                static Map<String, String> query(String raw) {
+                    Map<String, String> q = new TreeMap<>();
+                    if (raw == null) return q;
+                    for (String kv : raw.split("&")) {
+                        String[] p = kv.split("=", 2);
+                        q.put(URLDecoder.decode(p[0], StandardCharsets.UTF_8), p.length > 1 ? URLDecoder.decode(p[1], StandardCharsets.UTF_8) : "");
+                    }
+                    return q;
+                }
+
+                static void send(HttpExchange ex, int code, Object body) throws IOException {
+                    if (body == null) { ex.sendResponseHeaders(code, -1); ex.close(); return; }
+                    byte[] bytes = (body instanceof String s ? s : M.writeValueAsString(body)).getBytes(StandardCharsets.UTF_8);
+                    if (!ex.getResponseHeaders().containsKey("Content-Type")) ex.getResponseHeaders().set("Content-Type", "application/json; charset=utf-8");
+                    ex.sendResponseHeaders(code, bytes.length);
+                    ex.getResponseBody().write(bytes);
+                    ex.close();
+                }
+
+                static JsonNode json(HttpExchange ex, String body) throws IOException {
+                    String ct = Optional.ofNullable(ex.getRequestHeaders().getFirst("Content-Type")).orElse("");
+                    if (!ct.contains("json")) { send(ex, 415, Map.of("error", "Content-Type must be application/json")); return null; }
+                    try { JsonNode n = M.readTree(body); if (n == null || !n.isObject()) throw new IOException(); return n; }
+                    catch (Exception e) { send(ex, 400, Map.of("error", "malformed JSON")); return null; }
+                }
+
+                static String bearer(HttpExchange ex) {
+                    String a = ex.getRequestHeaders().getFirst("Authorization");
+                    return a != null && a.startsWith("Bearer ") ? a.substring(7) : null;
+                }
+
+            ```
+            Output:
+            ```text
+            (no output on its own — this is part of DemoApi.java)
+            ```
+            Why: the listing is split only for reading; the four parts form one class.
+        - q: 'Program: Practice API stub (DemoApi) — part 2 of 4'
+          a: |
+            The router: auth, basic auth, API key, echo, session cookie, slow, XML, rate limit, status, redirect and upload endpoints.
+            ```java
+                static void route(HttpExchange ex) throws IOException {
+                    String m = ex.getRequestMethod(), path = ex.getRequestURI().getPath();
+                    Map<String, String> q = query(ex.getRequestURI().getRawQuery());
+                    String body = new String(ex.getRequestBody().readAllBytes(), StandardCharsets.UTF_8);
+                    String[] p = path.replaceAll("/+$", "").split("/");
+                    String res = p.length > 2 ? p[2] : "";
+                    String id = p.length > 3 ? p[3] : null;
+
+                    switch (res) {
+                        case "users" -> users(ex, m, id, q, body);
+                        case "products" -> products(ex, id, q);
+                        case "orders" -> orders(ex, m, id, p.length > 4 ? p[4] : null, body);
+                        case "auth" -> {
+                            JsonNode n = json(ex, body); if (n == null) return;
+                            if ("admin".equals(n.path("username").asText()) && "secret".equals(n.path("password").asText()))
+                                send(ex, 200, Map.of("token", TOKEN, "expiresIn", 3600, "tokenType", "Bearer"));
+                            else send(ex, 401, Map.of("error", "invalid credentials"));
+                        }
+                        case "me" -> {
+                            String t = bearer(ex);
+                            if (t == null) send(ex, 401, Map.of("error", "missing token"));
+                            else if (!t.equals(TOKEN)) send(ex, 401, Map.of("error", "invalid token"));
+                            else send(ex, 200, Map.of("username", "admin", "roles", List.of("admin", "tester")));
+                        }
+                        case "basic" -> {
+                            String a = ex.getRequestHeaders().getFirst("Authorization");
+                            String ok = "Basic " + Base64.getEncoder().encodeToString("admin:secret".getBytes());
+                            if (ok.equals(a)) send(ex, 200, Map.of("user", "admin", "auth", "basic"));
+                            else { ex.getResponseHeaders().set("WWW-Authenticate", "Basic realm=\"demo\""); send(ex, 401, Map.of("error", "unauthorized")); }
+                        }
+                        case "keyed" -> {
+                            String key = Optional.ofNullable(ex.getRequestHeaders().getFirst("x-api-key")).orElse(q.get("api_key"));
+                            if ("key-42".equals(key)) send(ex, 200, Map.of("ok", true, "plan", "free"));
+                            else send(ex, 403, Map.of("error", "invalid or missing API key"));
+                        }
+                        case "echo" -> {
+                            Map<String, Object> out = new LinkedHashMap<>();
+                            out.put("method", m); out.put("path", path); out.put("query", q);
+                            Map<String, String> h = new TreeMap<>();
+                            ex.getRequestHeaders().forEach((k, v) -> {
+                                String lk = k.toLowerCase();
+                                if (!Set.of("host", "connection", "accept-encoding", "content-length", "user-agent").contains(lk)) h.put(lk, String.join(",", v));
+                            });
+                            out.put("headers", h);
+                            out.put("body", body);
+                            send(ex, 200, out);
+                        }
+                        case "session" -> {
+                            if ("login".equals(id)) {
+                                ex.getResponseHeaders().add("Set-Cookie", "SESSION=" + SESSION + "; Path=/; HttpOnly");
+                                send(ex, 200, Map.of("loggedIn", true));
+                            } else {
+                                String c = Optional.ofNullable(ex.getRequestHeaders().getFirst("Cookie")).orElse("");
+                                if (c.contains("SESSION=" + SESSION)) send(ex, 200, Map.of("items", List.of("Backpack"), "count", 1));
+                                else send(ex, 401, Map.of("error", "no session"));
+                            }
+                        }
+                        case "slow" -> {
+                            try { Thread.sleep(Long.parseLong(q.getOrDefault("ms", "1500"))); } catch (InterruptedException ignored) { }
+                            send(ex, 200, Map.of("slept", Long.parseLong(q.getOrDefault("ms", "1500"))));
+                        }
+                        case "xml" -> {
+                            ex.getResponseHeaders().set("Content-Type", "application/xml");
+                            send(ex, 200, "<user><id>1</id><name>Asha Rao</name><roles><role>admin</role><role>tester</role></roles></user>");
+                        }
+                        case "limited" -> {
+                            limitedCalls++;
+                            int remaining = Math.max(0, 3 - limitedCalls);
+                            ex.getResponseHeaders().set("X-RateLimit-Limit", "3");
+                            ex.getResponseHeaders().set("X-RateLimit-Remaining", String.valueOf(remaining));
+                            if (limitedCalls > 3) { ex.getResponseHeaders().set("Retry-After", "1"); send(ex, 429, Map.of("error", "too many requests")); }
+                            else send(ex, 200, Map.of("call", limitedCalls));
+                        }
+                        case "status" -> {
+                            int code = Integer.parseInt(id);
+                            send(ex, code, code == 204 ? null : Map.of("status", code));
+                        }
+                        case "redirect" -> { ex.getResponseHeaders().set("Location", "/api/users/1"); send(ex, 302, null); }
+                        case "upload" -> {
+                            String ct = Optional.ofNullable(ex.getRequestHeaders().getFirst("Content-Type")).orElse("");
+                            if (!ct.startsWith("multipart/form-data")) { send(ex, 415, Map.of("error", "multipart required")); return; }
+                            int i = body.indexOf("filename=\"");
+                            String fn = i < 0 ? "" : body.substring(i + 10, body.indexOf('"', i + 10));
+                            send(ex, 201, Map.of("filename", fn, "multipart", true));
+                        }
+                        case "broken-user" -> send(ex, 200, Map.of("id", "7", "email", "not-an-email"));
+                        default -> send(ex, 404, Map.of("error", "no route " + path));
+                    }
+                }
+
+            ```
+            Output:
+            ```text
+            (no output on its own — this is part of DemoApi.java)
+            ```
+            Why: the listing is split only for reading; the four parts form one class.
+        - q: 'Program: Practice API stub (DemoApi) — part 3 of 4'
+          a: |
+            The /api/users handler: list with paging and filters, create with validation, GET, HEAD, PUT, PATCH and DELETE.
+            ```java
+                static void users(HttpExchange ex, String m, String id, Map<String, String> q, String body) throws IOException {
+                    if (id == null) {
+                        switch (m) {
+                            case "GET" -> {
+                                List<Map<String, Object>> all = new ArrayList<>(USERS.values());
+                                if (q.containsKey("role")) all.removeIf(u -> !u.get("role").equals(q.get("role")));
+                                if (q.containsKey("active")) all.removeIf(u -> !String.valueOf(u.get("active")).equals(q.get("active")));
+                                int page, size;
+                                try { page = Integer.parseInt(q.getOrDefault("page", "1")); size = Integer.parseInt(q.getOrDefault("size", "10")); }
+                                catch (NumberFormatException e) { send(ex, 400, Map.of("error", "page and size must be numbers")); return; }
+                                if (page < 1 || size < 1 || size > 50) { send(ex, 400, Map.of("error", "page must be >= 1 and size between 1 and 50")); return; }
+                                int from = Math.min((page - 1) * size, all.size()), to = Math.min(from + size, all.size());
+                                Map<String, Object> out = new LinkedHashMap<>();
+                                out.put("page", page); out.put("size", size); out.put("total", all.size()); out.put("data", all.subList(from, to));
+                                send(ex, 200, out);
+                            }
+                            case "POST" -> {
+                                JsonNode n = json(ex, body); if (n == null) return;
+                                String name = n.path("name").asText(""), email = n.path("email").asText("");
+                                if (name.isBlank()) { send(ex, 400, Map.of("error", "name is required")); return; }
+                                if (name.length() > 50) { send(ex, 400, Map.of("error", "name must be at most 50 characters")); return; }
+                                if (!email.matches("[^@\\s]+@[^@\\s]+\\.[a-z]{2,}")) { send(ex, 400, Map.of("error", "email is invalid")); return; }
+                                if (USERS.values().stream().anyMatch(u -> u.get("email").equals(email))) { send(ex, 409, Map.of("error", "email already exists")); return; }
+                                Map<String, Object> u = user(nextUser++, name, email, n.path("role").asText("tester"), true);
+                                u.put("createdAt", "2026-12-11T10:00:00Z");
+                                USERS.put((Integer) u.get("id"), u);
+                                ex.getResponseHeaders().set("Location", "/api/users/" + u.get("id"));
+                                send(ex, 201, u);
+                            }
+                            case "OPTIONS" -> { ex.getResponseHeaders().set("Allow", "GET, POST, OPTIONS"); send(ex, 204, null); }
+                            default -> send(ex, 405, Map.of("error", "method not allowed"));
+                        }
+                        return;
+                    }
+                    int uid;
+                    try { uid = Integer.parseInt(id); } catch (NumberFormatException e) { send(ex, 400, Map.of("error", "id must be a number")); return; }
+                    Map<String, Object> u = USERS.get(uid);
+                    if (u == null) { send(ex, 404, Map.of("error", "User not found")); return; }
+                    switch (m) {
+                        case "GET" -> send(ex, 200, u);
+                        case "HEAD" -> { ex.getResponseHeaders().set("Content-Type", "application/json"); send(ex, 200, null); }
+                        case "PUT" -> {
+                            JsonNode n = json(ex, body); if (n == null) return;
+                            if (!n.hasNonNull("name") || !n.hasNonNull("email")) { send(ex, 400, Map.of("error", "PUT needs name and email")); return; }
+                            u.put("name", n.get("name").asText()); u.put("email", n.get("email").asText());
+                            u.put("role", n.path("role").asText("tester")); u.put("active", n.path("active").asBoolean(true));
+                            u.put("updatedAt", "2026-12-11T11:00:00Z");
+                            send(ex, 200, u);
+                        }
+                        case "PATCH" -> {
+                            JsonNode n = json(ex, body); if (n == null) return;
+                            n.fields().forEachRemaining(e -> { if (!e.getKey().equals("id")) u.put(e.getKey(), M.convertValue(e.getValue(), Object.class)); });
+                            u.put("updatedAt", "2026-12-11T11:00:00Z");
+                            send(ex, 200, u);
+                        }
+                        case "DELETE" -> { USERS.remove(uid); send(ex, 204, null); }
+                        default -> send(ex, 405, Map.of("error", "method not allowed"));
+                    }
+                }
+
+            ```
+            Output:
+            ```text
+            (no output on its own — this is part of DemoApi.java)
+            ```
+            Why: the listing is split only for reading; the four parts form one class.
+        - q: 'Program: Practice API stub (DemoApi) — part 4 of 4'
+          a: |
+            The /api/products and /api/orders handlers, and the end of the class. Compile and run all four parts together.
+            ```java
+                static void products(HttpExchange ex, String id, Map<String, String> q) throws IOException {
+                    if (id != null) {
+                        Optional<Map<String, Object>> p = PRODUCTS.stream().filter(x -> String.valueOf(x.get("id")).equals(id)).findFirst();
+                        if (p.isPresent()) send(ex, 200, p.get()); else send(ex, 404, Map.of("error", "Product not found"));
+                        return;
+                    }
+                    List<Map<String, Object>> list = new ArrayList<>(PRODUCTS);
+                    if (q.containsKey("category")) list.removeIf(x -> !x.get("category").equals(q.get("category")));
+                    if (q.containsKey("minPrice")) list.removeIf(x -> (Double) x.get("price") < Double.parseDouble(q.get("minPrice")));
+                    if ("price".equals(q.get("sort"))) list.sort(Comparator.comparingDouble(x -> (Double) x.get("price")));
+                    if ("-price".equals(q.get("sort"))) list.sort(Comparator.comparingDouble(x -> -(Double) x.get("price")));
+                    Map<String, Object> out = new LinkedHashMap<>();
+                    out.put("store", "Demo Shop"); out.put("currency", "USD"); out.put("count", list.size()); out.put("products", list);
+                    send(ex, 200, out);
+                }
+
+                static void orders(HttpExchange ex, String m, String id, String action, String body) throws IOException {
+                    if (id == null && m.equals("POST")) {
+                        JsonNode n = json(ex, body); if (n == null) return;
+                        int pid = n.path("productId").asInt(-1), qty = n.path("qty").asInt(0);
+                        Optional<Map<String, Object>> p = PRODUCTS.stream().filter(x -> x.get("id").equals(pid)).findFirst();
+                        if (p.isEmpty()) { send(ex, 404, Map.of("error", "Product not found")); return; }
+                        if (qty < 1 || qty > 10) { send(ex, 422, Map.of("error", "qty must be between 1 and 10")); return; }
+                        Map<String, Object> o = new LinkedHashMap<>();
+                        o.put("orderId", "ORD-" + nextOrder++); o.put("productId", pid); o.put("qty", qty);
+                        o.put("total", Math.round((Double) p.get().get("price") * qty * 100) / 100.0); o.put("status", "CREATED");
+                        ORDERS.put((String) o.get("orderId"), o);
+                        send(ex, 201, o);
+                        return;
+                    }
+                    Map<String, Object> o = id == null ? null : ORDERS.get(id);
+                    if (o == null) { send(ex, 404, Map.of("error", "Order not found")); return; }
+                    if ("cancel".equals(action) && m.equals("POST")) {
+                        if ("CANCELLED".equals(o.get("status"))) { send(ex, 409, Map.of("error", "order already cancelled")); return; }
+                        o.put("status", "CANCELLED");
+                    }
+                    send(ex, 200, o);
+                }
+            }
+            ```
+            Output:
+            ```text
+            Demo API on http://localhost:3460
+            ```
+            Why: a local stub makes API tests fast and repeatable; in real projects WireMock or a test environment plays this role. It needs Jackson on the classpath (REST Assured projects already have it).
+        - q: '★ Program: First GET request — print status code and body'
+          a: |
+            given().when().get() returns a Response you can inspect.
+            ```java
+            import static io.restassured.RestAssured.*;
+
+            import io.restassured.response.Response;
+
+            public class FirstGet {
+                public static void main(String[] args) {
+                    baseURI = "http://localhost:3460";
+                    Response res = given().when().get("/api/users/1");
+                    System.out.println("Status: " + res.getStatusCode());
+                    System.out.println("Body: " + res.asString());
+                }
+            }
+            ```
+            Output:
+            ```text
+            Status: 200
+            Body: {"id":1,"name":"Asha Rao","email":"asha@demo.test","role":"admin","active":true}
+            ```
+            Why: setting the static baseURI once lets every request use relative paths.
+        - q: '★ Program: GET with then() assertions — status, content type and fields'
+          a: |
+            Validate in the same chain with Hamcrest matchers.
+            ```java
+            import static io.restassured.RestAssured.*;
+            import static org.hamcrest.Matchers.*;
+
+            import io.restassured.http.ContentType;
+
+            public class GetWithAssertions {
+                public static void main(String[] args) {
+                    baseURI = "http://localhost:3460";
+                    given()
+                    .when()
+                        .get("/api/users/2")
+                    .then()
+                        .statusCode(200)
+                        .contentType(ContentType.JSON)
+                        .body("name", equalTo("Ben Lee"))
+                        .body("role", equalTo("tester"))
+                        .body("active", is(true));
+                    System.out.println("All assertions on /api/users/2 passed");
+                }
+            }
+            ```
+            Output:
+            ```text
+            All assertions on /api/users/2 passed
+            ```
+            Why: if any assertion fails, REST Assured throws an AssertionError that names the path, the expected and the actual value.
+        - q: '★ Program: Path parameters with pathParam'
+          a: |
+            Placeholders in braces are filled from pathParam.
+            ```java
+            import static io.restassured.RestAssured.*;
+            import static org.hamcrest.Matchers.*;
+
+            public class PathParams {
+                public static void main(String[] args) {
+                    baseURI = "http://localhost:3460";
+                    String name = given()
+                            .pathParam("id", 3)
+                        .when()
+                            .get("/api/users/{id}")
+                        .then()
+                            .statusCode(200)
+                            .body("id", equalTo(3))
+                            .extract().path("name");
+                    System.out.println("User 3 is " + name);
+                    String inline = get("/api/users/{id}", 1).path("email");
+                    System.out.println("User 1 email (inline param) is " + inline);
+                }
+            }
+            ```
+            Output:
+            ```text
+            User 3 is Chen Wu
+            User 1 email (inline param) is asha@demo.test
+            ```
+            Why: path params are URL-encoded for you; the unnamed form get(path, value) fills placeholders in order.
+        - q: '★ Program: Query parameters for filtering and paging'
+          a: |
+            queryParam builds ?role=tester&page=1&size=5.
+            ```java
+            import static io.restassured.RestAssured.*;
+            import static org.hamcrest.Matchers.*;
+
+            import io.restassured.response.Response;
+
+            public class QueryParams {
+                public static void main(String[] args) {
+                    baseURI = "http://localhost:3460";
+                    Response r = given()
+                            .queryParam("role", "tester")
+                            .queryParam("page", 1)
+                            .queryParam("size", 5)
+                        .when()
+                            .get("/api/users")
+                        .then()
+                            .statusCode(200)
+                            .body("total", equalTo(1))
+                            .extract().response();
+                    System.out.println("Filtered users: " + r.path("data.name"));
+                    System.out.println("page=" + r.path("page") + " size=" + r.path("size"));
+                }
+            }
+            ```
+            Output:
+            ```text
+            Filtered users: [Ben Lee]
+            page=1 size=5
+            ```
+            Why: for GET requests REST Assured also accepts param(), but queryParam() states the intent clearly.
+        - q: 'Program: Several query parameters from a Map'
+          a: |
+            queryParams(Map) is handy when filters come from test data.
+            ```java
+            import static io.restassured.RestAssured.*;
+
+            import java.util.LinkedHashMap;
+            import java.util.Map;
+
+            public class QueryParamMap {
+                public static void main(String[] args) {
+                    baseURI = "http://localhost:3460";
+                    Map<String, Object> filters = new LinkedHashMap<>();
+                    filters.put("category", "bags");
+                    filters.put("sort", "price");
+                    var names = given().queryParams(filters).when().get("/api/products").then().statusCode(200)
+                            .extract().jsonPath().getList("products.name");
+                    System.out.println("Bags by price: " + names);
+                }
+            }
+            ```
+            Output:
+            ```text
+            Bags by price: [Laptop Sleeve, Backpack]
+            ```
+            Why: data-driven filter tests become one method with a Map per DataProvider row.
+        - q: 'Program: Echo the full request URL that REST Assured builds'
+          a: |
+            The echo endpoint returns what the server received.
+            ```java
+            import static io.restassured.RestAssured.*;
+
+            public class SeeTheRequest {
+                public static void main(String[] args) {
+                    baseURI = "http://localhost:3460";
+                    var json = given()
+                            .queryParam("q", "laptop bag")
+                            .queryParam("tags", "travel", "school")
+                        .when()
+                            .get("/api/echo")
+                        .then().extract().jsonPath();
+                    System.out.println("path: " + json.getString("path"));
+                    System.out.println("query q: " + json.getString("query.q"));
+                    System.out.println("query tags: " + json.getString("query.tags"));
+                }
+            }
+            ```
+            Output:
+            ```text
+            path: /api/echo
+            query q: laptop bag
+            query tags: school
+            ```
+            Why: spaces are encoded for you; a multi-value param is sent as tags=travel&tags=school (the stub keeps the last one).
+      - type: heading
+        text: Create, update and delete
+      - type: qa
+        items:
+        - q: '★ Program: POST a JSON string to create a user'
+          a: |
+            Set the content type and send the body.
+            ```java
+            import static io.restassured.RestAssured.*;
+            import static org.hamcrest.Matchers.*;
+
+            import io.restassured.http.ContentType;
+            import io.restassured.response.Response;
+
+            public class PostJsonString {
+                public static void main(String[] args) {
+                    baseURI = "http://localhost:3460";
+                    String body = """
+                            {"name": "Divya Nair", "email": "divya@demo.test", "role": "tester"}
+                            """;
+                    Response r = given()
+                            .contentType(ContentType.JSON)
+                            .body(body)
+                        .when()
+                            .post("/api/users")
+                        .then()
+                            .statusCode(201)
+                            .body("id", notNullValue())
+                            .body("name", equalTo("Divya Nair"))
+                            .extract().response();
+                    System.out.println("Created user id " + r.path("id") + ": " + r.asString());
+                }
+            }
+            ```
+            Output:
+            ```text
+            Created user id 4: {"id":4,"name":"Divya Nair","email":"divya@demo.test","role":"tester","active":true,"createdAt":"2026-12-11T10:00:00Z"}
+            ```
+            Why: text blocks (Java 15+) make JSON bodies readable without escaping quotes.
+        - q: '★ Program: POST a Map body (serialised to JSON by Jackson)'
+          a: |
+            REST Assured converts Maps and POJOs to JSON when the content type is JSON.
+            ```java
+            import static io.restassured.RestAssured.*;
+
+            import io.restassured.http.ContentType;
+            import java.util.HashMap;
+            import java.util.Map;
+
+            public class PostMapBody {
+                public static void main(String[] args) {
+                    baseURI = "http://localhost:3460";
+                    Map<String, Object> user = new HashMap<>();
+                    user.put("name", "Eli Park");
+                    user.put("email", "eli@demo.test");
+                    user.put("role", "developer");
+                    int id = given().contentType(ContentType.JSON).body(user)
+                            .when().post("/api/users")
+                            .then().statusCode(201).extract().path("id");
+                    System.out.println("New id: " + id);
+                    System.out.println("Fetched back: " + get("/api/users/" + id).path("name"));
+                }
+            }
+            ```
+            Output:
+            ```text
+            New id: 4
+            Fetched back: Eli Park
+            ```
+            Why: without contentType(JSON) the Map would not be serialised as JSON; the server here then answers 415.
+        - q: 'Program: Read the Location header and follow it'
+          a: |
+            A 201 usually points to the new resource.
+            ```java
+            import static io.restassured.RestAssured.*;
+
+            import io.restassured.http.ContentType;
+            import io.restassured.response.Response;
+
+            public class LocationHeader {
+                public static void main(String[] args) {
+                    baseURI = "http://localhost:3460";
+                    Response created = given().contentType(ContentType.JSON)
+                            .body("{\"name\":\"Fay Khan\",\"email\":\"fay@demo.test\"}")
+                            .post("/api/users");
+                    String location = created.getHeader("Location");
+                    System.out.println("Status " + created.statusCode() + ", Location: " + location);
+                    System.out.println("GET Location -> " + get(location).path("email"));
+                }
+            }
+            ```
+            Output:
+            ```text
+            Status 201, Location: /api/users/4
+            GET Location -> fay@demo.test
+            ```
+            Why: following Location proves the create really persisted the resource.
+        - q: '★ Program: PUT to replace a resource'
+          a: |
+            PUT sends the whole object; missing fields get defaults.
+            ```java
+            import static io.restassured.RestAssured.*;
+            import static org.hamcrest.Matchers.*;
+
+            import io.restassured.http.ContentType;
+
+            public class PutReplace {
+                public static void main(String[] args) {
+                    baseURI = "http://localhost:3460";
+                    String json = given().contentType(ContentType.JSON)
+                            .body("{\"name\":\"Ben Lee\",\"email\":\"ben.lee@demo.test\",\"role\":\"lead\",\"active\":true}")
+                        .when().put("/api/users/2")
+                        .then().statusCode(200)
+                            .body("email", equalTo("ben.lee@demo.test"))
+                            .body("role", equalTo("lead"))
+                            .body("updatedAt", notNullValue())
+                        .extract().asString();
+                    System.out.println(json);
+                }
+            }
+            ```
+            Output:
+            ```text
+            {"id":2,"name":"Ben Lee","email":"ben.lee@demo.test","role":"lead","active":true,"updatedAt":"2026-12-11T11:00:00Z"}
+            ```
+            Why: PUT is idempotent — sending it twice leaves the same state, which is worth asserting.
+        - q: '★ Program: PATCH to update one field'
+          a: |
+            PATCH sends only what changes.
+            ```java
+            import static io.restassured.RestAssured.*;
+            import static org.hamcrest.Matchers.*;
+
+            import io.restassured.http.ContentType;
+
+            public class PatchOneField {
+                public static void main(String[] args) {
+                    baseURI = "http://localhost:3460";
+                    given().contentType(ContentType.JSON).body("{\"active\": true}")
+                        .when().patch("/api/users/3")
+                        .then().statusCode(200)
+                            .body("active", is(true))
+                            .body("name", equalTo("Chen Wu"));
+                    System.out.println("User 3 active now: " + get("/api/users/3").path("active"));
+                }
+            }
+            ```
+            Output:
+            ```text
+            User 3 active now: true
+            ```
+            Why: assert that untouched fields (name) did not change — PATCH bugs often wipe other fields.
+        - q: '★ Program: DELETE and confirm the resource is gone'
+          a: |
+            Expect 204, then 404 on GET.
+            ```java
+            import static io.restassured.RestAssured.*;
+            import static org.hamcrest.Matchers.*;
+
+            public class DeleteAndVerify {
+                public static void main(String[] args) {
+                    baseURI = "http://localhost:3460";
+                    int del = when().delete("/api/users/3").then().statusCode(204).extract().statusCode();
+                    System.out.println("DELETE status: " + del);
+                    given().when().get("/api/users/3").then().statusCode(404).body("error", equalTo("User not found"));
+                    System.out.println("GET after delete: 404 User not found");
+                    System.out.println("DELETE again: " + delete("/api/users/3").statusCode());
+                }
+            }
+            ```
+            Output:
+            ```text
+            DELETE status: 204
+            GET after delete: 404 User not found
+            DELETE again: 404
+            ```
+            Why: repeating DELETE is a good idempotency check — this API answers 404, some APIs answer 204 again.
+        - q: 'Program: HEAD and OPTIONS requests'
+          a: |
+            HEAD returns headers only; OPTIONS lists allowed methods.
+            ```java
+            import static io.restassured.RestAssured.*;
+
+            import io.restassured.response.Response;
+
+            public class HeadAndOptions {
+                public static void main(String[] args) {
+                    baseURI = "http://localhost:3460";
+                    Response head = head("/api/users/1");
+                    System.out.println("HEAD status " + head.statusCode() + ", body length " + head.asString().length());
+                    Response opt = options("/api/users");
+                    System.out.println("OPTIONS status " + opt.statusCode() + ", Allow: " + opt.header("Allow"));
+                }
+            }
+            ```
+            Output:
+            ```text
+            HEAD status 200, body length 0
+            OPTIONS status 204, Allow: GET, POST, OPTIONS
+            ```
+            Why: HEAD is a cheap existence check; OPTIONS matters for CORS preflight testing.
+  intermediate:
+    interview_questions:
+      blocks:
+      - type: heading
+        text: Response details
+      - type: qa
+        items:
+        - q: '★ Program: Assert and print the response time'
+          a: |
+            time() returns milliseconds; then().time(matcher) asserts it.
+            ```java
+            import static io.restassured.RestAssured.*;
+            import static org.hamcrest.Matchers.*;
+
+            import java.util.concurrent.TimeUnit;
+
+            public class ResponseTime {
+                public static void main(String[] args) {
+                    baseURI = "http://localhost:3460";
+                    long ms = get("/api/products").time();
+                    System.out.println("Products answered in under 2s: " + (ms < 2000));
+                    given().queryParam("ms", 300).when().get("/api/slow")
+                        .then().time(greaterThan(250L), TimeUnit.MILLISECONDS).time(lessThan(3L), TimeUnit.SECONDS);
+                    System.out.println("Slow endpoint took between 250 ms and 3 s");
+                }
+            }
+            ```
+            Output:
+            ```text
+            Products answered in under 2s: true
+            Slow endpoint took between 250 ms and 3 s
+            ```
+            Why: time checks in functional tests are guards against big regressions, not real performance tests.
+        - q: 'Program: Read status line, headers and pretty-print the body'
+          a: |
+            The Response gives every part of the HTTP reply.
+            ```java
+            import static io.restassured.RestAssured.*;
+
+            import io.restassured.response.Response;
+
+            public class ResponseParts {
+                public static void main(String[] args) {
+                    baseURI = "http://localhost:3460";
+                    Response r = get("/api/products/101");
+                    System.out.println(r.getStatusLine());
+                    System.out.println("Content-Type: " + r.getContentType());
+                    System.out.println("Has Date header: " + r.getHeaders().hasHeaderWithName("Date"));
+                    r.prettyPrint();
+                }
+            }
+            ```
+            Output:
+            ```text
+            HTTP/1.1 200 OK
+            Content-Type: application/json; charset=utf-8
+            Has Date header: true
+            {
+                "id": 101,
+                "name": "Backpack",
+                "price": 29.99,
+                "category": "bags",
+                "tags": [
+                    "travel",
+                    "school"
+                ],
+                "stock": {
+                    "warehouse": "BLR",
+                    "qty": 40
+                }
+            }
+            ```
+            Why: prettyPrint() prints and returns the body — handy while writing a test, noisy in CI.
+        - q: '★ Program: Validate response headers'
+          a: |
+            header() assertions accept Hamcrest matchers.
+            ```java
+            import static io.restassured.RestAssured.*;
+            import static org.hamcrest.Matchers.*;
+
+            public class ValidateHeaders {
+                public static void main(String[] args) {
+                    baseURI = "http://localhost:3460";
+                    for (int i = 0; i < 2; i++) get("/api/limited");
+                    given().when().get("/api/limited")
+                        .then().statusCode(200)
+                            .header("X-RateLimit-Limit", "3")
+                            .header("X-RateLimit-Remaining", equalTo("0"))
+                            .header("Content-Type", containsString("application/json"));
+                    System.out.println("Rate-limit headers are correct on the third call");
+                    System.out.println("Fourth call: " + get("/api/limited").statusCode() + ", Retry-After " + get("/api/limited").header("Retry-After"));
+                }
+            }
+            ```
+            Output:
+            ```text
+            Rate-limit headers are correct on the third call
+            Fourth call: 429, Retry-After 1
+            ```
+            Why: header names are case-insensitive in HTTP, and REST Assured matches them that way.
+      - type: heading
+        text: Headers and cookies
+      - type: qa
+        items:
+        - q: '★ Program: Send custom headers'
+          a: |
+            header() for one, headers(Map) for many.
+            ```java
+            import static io.restassured.RestAssured.*;
+
+            import java.util.Map;
+
+            public class SendHeaders {
+                public static void main(String[] args) {
+                    baseURI = "http://localhost:3460";
+                    var received = given()
+                            .header("X-Request-Id", "req-001")
+                            .headers(Map.of("X-Tenant", "acme", "X-Client-Version", "2.4.0"))
+                        .when().get("/api/echo")
+                        .then().statusCode(200).extract().jsonPath().getMap("headers");
+                    System.out.println(received);
+                }
+            }
+            ```
+            Output:
+            ```text
+            {accept=*/*, x-client-version=2.4.0, x-request-id=req-001, x-tenant=acme}
+            ```
+            Why: correlation ids such as X-Request-Id make it easy to find a failing test's call in server logs.
+        - q: '★ Program: Content-Type and Accept headers'
+          a: |
+            contentType() describes what you send; accept() what you want back.
+            ```java
+            import static io.restassured.RestAssured.*;
+
+            import io.restassured.http.ContentType;
+
+            public class ContentTypeAccept {
+                public static void main(String[] args) {
+                    baseURI = "http://localhost:3460";
+                    var h = given()
+                            .contentType(ContentType.JSON)
+                            .accept(ContentType.JSON)
+                            .body("{\"ping\":true}")
+                        .when().post("/api/echo")
+                        .then().extract().jsonPath();
+                    System.out.println("content-type sent: " + h.getString("headers.content-type"));
+                    System.out.println("accept sent: " + h.getString("headers.accept"));
+                    System.out.println("body received: " + h.getString("body"));
+                }
+            }
+            ```
+            Output:
+            ```text
+            content-type sent: application/json
+            accept sent: application/json, application/javascript, text/javascript, text/json
+            body received: {"ping":true}
+            ```
+            Why: accept(ContentType.JSON) expands to every JSON media type; for form params REST Assured adds charset=ISO-8859-1 unless EncoderConfig says otherwise.
+        - q: 'Program: Send cookies with a request'
+          a: |
+            cookie() adds name/value pairs to the Cookie header.
+            ```java
+            import static io.restassured.RestAssured.*;
+
+            public class SendCookies {
+                public static void main(String[] args) {
+                    baseURI = "http://localhost:3460";
+                    String cookieHeader = given()
+                            .cookie("theme", "dark")
+                            .cookie("lang", "en-IN")
+                        .when().get("/api/echo")
+                        .then().extract().path("headers.cookie");
+                    System.out.println("Cookie header: " + cookieHeader);
+                }
+            }
+            ```
+            Output:
+            ```text
+            Cookie header: theme=dark; lang=en-IN
+            ```
+            Why: use cookies(Map) or a Cookies object when the list comes from an earlier response.
+        - q: '★ Program: Session cookie flow — login, then reuse the cookie'
+          a: |
+            Read Set-Cookie from login, send it to a protected endpoint.
+            ```java
+            import static io.restassured.RestAssured.*;
+            import static org.hamcrest.Matchers.*;
+
+            import io.restassured.http.Cookie;
+            import io.restassured.response.Response;
+
+            public class SessionCookieFlow {
+                public static void main(String[] args) {
+                    baseURI = "http://localhost:3460";
+                    Response login = post("/api/session/login");
+                    String session = login.getCookie("SESSION");
+                    Cookie detailed = login.getDetailedCookie("SESSION");
+                    System.out.println("SESSION=" + session + " httpOnly=" + detailed.isHttpOnly() + " path=" + detailed.getPath());
+                    given().cookie("SESSION", session).when().get("/api/session/cart")
+                        .then().statusCode(200).body("count", equalTo(1));
+                    System.out.println("Cart with cookie: 200");
+                    System.out.println("Cart without cookie: " + get("/api/session/cart").statusCode());
+                }
+            }
+            ```
+            Output:
+            ```text
+            SESSION=sess-abc123 httpOnly=true path=/
+            Cart with cookie: 200
+            Cart without cookie: 401
+            ```
+            Why: also test the "without cookie" path — that is the security check.
+      - type: heading
+        text: Authentication
+      - type: qa
+        items:
+        - q: '★ Program: Basic auth (preemptive)'
+          a: |
+            preemptive() sends the Authorization header on the first request.
+            ```java
+            import static io.restassured.RestAssured.*;
+            import static org.hamcrest.Matchers.*;
+
+            public class BasicAuthPreemptive {
+                public static void main(String[] args) {
+                    baseURI = "http://localhost:3460";
+                    given().auth().preemptive().basic("admin", "secret")
+                        .when().get("/api/basic/profile")
+                        .then().statusCode(200).body("user", equalTo("admin"));
+                    System.out.println("Preemptive basic auth: 200 OK");
+                }
+            }
+            ```
+            Output:
+            ```text
+            Preemptive basic auth: 200 OK
+            ```
+            Why: plain auth().basic() first waits for a 401 challenge; preemptive saves that round trip.
+        - q: '★ Program: Wrong basic-auth credentials return 401 with a challenge'
+          a: |
+            Check status and the WWW-Authenticate header.
+            ```java
+            import static io.restassured.RestAssured.*;
+            import static org.hamcrest.Matchers.*;
+
+            public class BasicAuthWrong {
+                public static void main(String[] args) {
+                    baseURI = "http://localhost:3460";
+                    String challenge = given().auth().preemptive().basic("admin", "wrong")
+                        .when().get("/api/basic/profile")
+                        .then().statusCode(401).body("error", equalTo("unauthorized"))
+                        .extract().header("WWW-Authenticate");
+                    System.out.println("401 with WWW-Authenticate: " + challenge);
+                    System.out.println("No credentials: " + get("/api/basic/profile").statusCode());
+                }
+            }
+            ```
+            Output:
+            ```text
+            401 with WWW-Authenticate: Basic realm="demo"
+            No credentials: 401
+            ```
+            Why: a correct 401 must include WWW-Authenticate (RFC 9110); missing it is a real, reportable bug.
+        - q: 'Program: Challenged (non-preemptive) basic auth'
+          a: |
+            REST Assured answers the server's 401 challenge automatically.
+            ```java
+            import static io.restassured.RestAssured.*;
+
+            public class BasicAuthChallenged {
+                public static void main(String[] args) {
+                    baseURI = "http://localhost:3460";
+                    int status = given().auth().basic("admin", "secret").when().get("/api/basic/profile").statusCode();
+                    System.out.println("Challenged basic auth status: " + status);
+                }
+            }
+            ```
+            Output:
+            ```text
+            Challenged basic auth status: 200
+            ```
+            Why: this needs the server to send WWW-Authenticate; servers that just return 401 without it only work with preemptive.
+        - q: '★ Program: Bearer token — log in, extract the token, call a protected API'
+          a: |
+            Chain the login response into an Authorization header.
+            ```java
+            import static io.restassured.RestAssured.*;
+            import static org.hamcrest.Matchers.*;
+
+            import io.restassured.http.ContentType;
+
+            public class BearerTokenFlow {
+                public static void main(String[] args) {
+                    baseURI = "http://localhost:3460";
+                    String token = given().contentType(ContentType.JSON)
+                            .body("{\"username\":\"admin\",\"password\":\"secret\"}")
+                        .when().post("/api/auth/login")
+                        .then().statusCode(200).body("expiresIn", equalTo(3600))
+                        .extract().path("token");
+                    System.out.println("Token: " + token);
+                    given().header("Authorization", "Bearer " + token)
+                        .when().get("/api/me")
+                        .then().statusCode(200).body("roles", hasItems("admin", "tester"));
+                    System.out.println("GET /api/me with token: 200");
+                }
+            }
+            ```
+            Output:
+            ```text
+            Token: demo-token-123
+            GET /api/me with token: 200
+            ```
+            Why: in a framework, fetch the token once (for example in @BeforeSuite) and put it in a RequestSpecification.
+        - q: '★ Program: Missing and invalid tokens are rejected'
+          a: |
+            Negative auth checks for a bearer-protected endpoint.
+            ```java
+            import static io.restassured.RestAssured.*;
+            import static org.hamcrest.Matchers.*;
+
+            public class TokenNegative {
+                public static void main(String[] args) {
+                    baseURI = "http://localhost:3460";
+                    given().when().get("/api/me").then().statusCode(401).body("error", equalTo("missing token"));
+                    given().auth().oauth2("expired-or-fake").when().get("/api/me").then().statusCode(401).body("error", equalTo("invalid token"));
+                    given().header("Authorization", "demo-token-123").when().get("/api/me").then().statusCode(401);
+                    System.out.println("missing -> 401, invalid -> 401, no 'Bearer ' prefix -> 401");
+                }
+            }
+            ```
+            Output:
+            ```text
+            missing -> 401, invalid -> 401, no 'Bearer ' prefix -> 401
+            ```
+            Why: auth().oauth2(token) is shorthand for the "Authorization: Bearer token" header.
+        - q: '★ Program: API key in a header and in a query parameter'
+          a: |
+            Many public APIs accept either.
+            ```java
+            import static io.restassured.RestAssured.*;
+
+            public class ApiKeyAuth {
+                public static void main(String[] args) {
+                    baseURI = "http://localhost:3460";
+                    System.out.println("header key: " + given().header("x-api-key", "key-42").get("/api/keyed").statusCode());
+                    System.out.println("query key: " + given().queryParam("api_key", "key-42").get("/api/keyed").statusCode());
+                    System.out.println("wrong key: " + given().header("x-api-key", "nope").get("/api/keyed").statusCode());
+                    System.out.println("no key: " + get("/api/keyed").path("error"));
+                }
+            }
+            ```
+            Output:
+            ```text
+            header key: 200
+            query key: 200
+            wrong key: 403
+            no key: invalid or missing API key
+            ```
+            Why: keys in query strings end up in server and proxy logs — a point worth raising in a security review.
+  advanced:
+    interview_questions:
+      blocks:
+      - type: heading
+        text: Other request types and configuration
+      - type: qa
+        items:
+        - q: 'Program: Form parameters (application/x-www-form-urlencoded)'
+          a: |
+            formParam encodes fields like an HTML form submit.
+            ```java
+            import static io.restassured.RestAssured.*;
+
+            public class FormParams {
+                public static void main(String[] args) {
+                    baseURI = "http://localhost:3460";
+                    var j = given()
+                            .formParam("username", "admin")
+                            .formParam("remember", "true")
+                        .when().post("/api/echo")
+                        .then().extract().jsonPath();
+                    System.out.println("content-type: " + j.getString("headers.content-type"));
+                    System.out.println("body: " + j.getString("body"));
+                }
+            }
+            ```
+            Output:
+            ```text
+            content-type: application/x-www-form-urlencoded; charset=ISO-8859-1
+            body: username=admin&remember=true
+            ```
+            Why: OAuth2 token endpoints use form params, so this shows up in auth tests too.
+        - q: '★ Program: Multipart file upload'
+          a: |
+            multiPart attaches a file the way a browser form does.
+            ```java
+            import static io.restassured.RestAssured.*;
+            import static org.hamcrest.Matchers.*;
+
+            import java.io.File;
+            import java.nio.file.Files;
+
+            public class MultipartUpload {
+                public static void main(String[] args) throws Exception {
+                    baseURI = "http://localhost:3460";
+                    File f = Files.createTempFile("invoice-", ".pdf").toFile();
+                    Files.writeString(f.toPath(), "%PDF-1.4 demo");
+                    String name = given()
+                            .multiPart("file", f, "application/pdf")
+                            .multiPart("description", "December invoice")
+                        .when().post("/api/upload")
+                        .then().statusCode(201).body("multipart", is(true))
+                        .extract().path("filename");
+                    System.out.println("Server received file named like invoice-*.pdf: " + name.matches("invoice-\\d+\\.pdf"));
+                    f.delete();
+                }
+            }
+            ```
+            Output:
+            ```text
+            Server received file named like invoice-*.pdf: true
+            ```
+            Why: REST Assured sets multipart/form-data with a boundary automatically; do not set Content-Type by hand.
+        - q: 'Program: Redirects — follow vs inspect'
+          a: |
+            redirects().follow(false) lets you assert the 302 itself.
+            ```java
+            import static io.restassured.RestAssured.*;
+
+            import io.restassured.response.Response;
+
+            public class Redirects {
+                public static void main(String[] args) {
+                    baseURI = "http://localhost:3460";
+                    Response noFollow = given().redirects().follow(false).get("/api/redirect");
+                    System.out.println("Not followed: " + noFollow.statusCode() + " -> " + noFollow.header("Location"));
+                    Response followed = get("/api/redirect");
+                    System.out.println("Followed: " + followed.statusCode() + " " + followed.path("name"));
+                }
+            }
+            ```
+            Output:
+            ```text
+            Not followed: 302 -> /api/users/1
+            Followed: 200 Asha Rao
+            ```
+            Why: login and short-link flows need the 302 and Location asserted, not only the final page.
+        - q: '★ Program: Parse an XML response with XmlPath'
+          a: |
+            XML bodies use GPath on XmlPath.
+            ```java
+            import static io.restassured.RestAssured.*;
+            import static org.hamcrest.Matchers.*;
+
+            import io.restassured.path.xml.XmlPath;
+
+            public class XmlResponse {
+                public static void main(String[] args) {
+                    baseURI = "http://localhost:3460";
+                    given().when().get("/api/xml").then().statusCode(200).body("user.name", equalTo("Asha Rao"));
+                    XmlPath xml = get("/api/xml").xmlPath();
+                    System.out.println("id=" + xml.getInt("user.id") + " roles=" + xml.getList("user.roles.role"));
+                }
+            }
+            ```
+            Output:
+            ```text
+            id=1 roles=[admin, tester]
+            ```
+            Why: the root element name is part of the path (user.name), unlike JSON where you start inside the object.
+        - q: '★ Program: Socket timeout for slow endpoints'
+          a: |
+            HttpClientConfig sets connection and read timeouts.
+            ```java
+            import static io.restassured.RestAssured.*;
+
+            import io.restassured.config.HttpClientConfig;
+            import io.restassured.config.RestAssuredConfig;
+
+            public class TimeoutConfig {
+                public static void main(String[] args) {
+                    baseURI = "http://localhost:3460";
+                    RestAssuredConfig cfg = RestAssuredConfig.config().httpClient(HttpClientConfig.httpClientConfig()
+                            .setParam("http.connection.timeout", 2000)
+                            .setParam("http.socket.timeout", 500));
+                    System.out.println("Fast call (50 ms): " + given().config(cfg).queryParam("ms", 50).get("/api/slow").statusCode());
+                    try {
+                        given().config(cfg).queryParam("ms", 2000).get("/api/slow");
+                        System.out.println("no timeout");
+                    } catch (Exception e) {
+                        System.out.println("Slow call (2 s) timed out: " + e.getClass().getSimpleName());
+                    }
+                }
+            }
+            ```
+            Output:
+            ```text
+            Fast call (50 ms): 200
+            Slow call (2 s) timed out: SocketTimeoutException
+            ```
+            Why: without a timeout a hung server hangs the whole suite; set it once in a base specification.
+        - q: 'Program: baseURI, port and basePath configuration'
+          a: |
+            Split the URL into parts so environments are easy to switch.
+            ```java
+            import static io.restassured.RestAssured.*;
+
+            public class BaseConfig {
+                public static void main(String[] args) {
+                    baseURI = "http://localhost";
+                    port = 3460;
+                    basePath = "/api";
+                    System.out.println("GET users/1 -> " + get("/users/1").path("name"));
+                    System.out.println("Per-request override -> " + given().basePath("/api/products").get("/101").path("name"));
+                    reset();
+                    System.out.println("After reset baseURI=" + baseURI + " port=" + port);
+                }
+            }
+            ```
+            Output:
+            ```text
+            GET users/1 -> Asha Rao
+            Per-request override -> Backpack
+            After reset baseURI=http://localhost port=-1
+            ```
+            Why: static settings are global — call reset() in teardown, or prefer RequestSpecifications for parallel runs.
+        - q: 'Program: Log the request and response only when validation fails'
+          a: "ifValidationFails() keeps CI logs clean but complete on failure.\n```java\nimport static io.restassured.RestAssured.*;\nimport static org.hamcrest.Matchers.*;\n\npublic class LogIfFails {\n    public static void main(String[] args) {\n        baseURI = \"http://localhost:3460\";\n        given().log().ifValidationFails()\n            .when().get(\"/api/users/1\")\n            .then().log().ifValidationFails().statusCode(200).body(\"name\", equalTo(\"Asha Rao\"));\n        System.out.println(\"Passed - nothing was logged\");\n        try {\n            given().log().ifValidationFails().when().get(\"/api/users/1\")\n                .then().log().ifValidationFails().statusCode(201);\n        } catch (AssertionError e) {\n            System.out.println(\"Failed as expected: \" + e.getMessage().lines().findFirst().orElse(\"\"));\n        }\n    }\n}\n```\nOutput:\n```text\nPassed - nothing was logged\nRequest method:\tGET\nRequest URI:\thttp://localhost:3460/api/users/1\nProxy:\t\t\t<none>\nRequest params:\t<none>\nQuery params:\t<none>\nForm params:\t<none>\nPath params:\t<none>\nHeaders:\t\tAccept=*/*\nCookies:\t\t<none>\nMultiparts:\t\t<none>\nBody:\t\t\t<none>\n\nHTTP/1.1 200 OK\nDate: Fri, 11 Dec 2026 05:05:33 GMT\nContent-type: application/json; charset=utf-8\nContent-length: 80\n\n{\n    \"id\": 1,\n    \"name\": \"Asha Rao\",\n    \"email\": \"asha@demo.test\",\n    \"role\": \"admin\",\n    \"active\": true\n}\nFailed as expected: 1 expectation failed.\n```\nWhy: enableLoggingOfRequestAndResponseIfValidationFails() switches this on globally.\n"
+        - q: '★ Program: Full CRUD test class with TestNG'
+          a: |
+            Create → read → update → delete, sharing the id between tests.
+            ```java
+            import static io.restassured.RestAssured.*;
+            import static org.hamcrest.Matchers.*;
+
+            import io.restassured.http.ContentType;
+            import org.testng.annotations.BeforeClass;
+            import org.testng.annotations.Test;
+
+            public class UserCrudTest {
+                private int userId;
+
+                @BeforeClass public void setup() { baseURI = "http://localhost:3460"; }
+
+                @Test(priority = 1)
+                public void create() {
+                    userId = given().contentType(ContentType.JSON).body("{\"name\":\"Gita\",\"email\":\"gita@demo.test\"}")
+                            .when().post("/api/users").then().statusCode(201).extract().path("id");
+                    System.out.println("created " + userId);
+                }
+
+                @Test(priority = 2, dependsOnMethods = "create")
+                public void read() {
+                    given().pathParam("id", userId).get("/api/users/{id}").then().statusCode(200).body("name", equalTo("Gita"));
+                    System.out.println("read " + userId);
+                }
+
+                @Test(priority = 3, dependsOnMethods = "read")
+                public void update() {
+                    given().contentType(ContentType.JSON).body("{\"role\":\"lead\"}").patch("/api/users/" + userId)
+                            .then().statusCode(200).body("role", equalTo("lead"));
+                    System.out.println("updated " + userId);
+                }
+
+                @Test(priority = 4, dependsOnMethods = "update")
+                public void remove() {
+                    delete("/api/users/" + userId).then().statusCode(204);
+                    get("/api/users/" + userId).then().statusCode(404);
+                    System.out.println("deleted " + userId);
+                }
+            }
+            ```
+            Output:
+            ```text
+            created 4
+            read 4
+            updated 4
+            deleted 4
+
+            ===============================================
+            Command line suite
+            Total tests run: 4, Passes: 4, Failures: 0, Skips: 0
+            ===============================================
+            ```
+            Why: dependsOnMethods skips later steps if create fails, so you see one real failure instead of four.

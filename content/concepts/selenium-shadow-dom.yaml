@@ -1,0 +1,295 @@
+slug: selenium-shadow-dom
+title: Selenium Shadow DOM — Shadow Roots, Nested Components and Closed Roots
+summary: 'Reach elements inside web components: get the shadow root, search it with CSS, step through nested shadow roots,
+  and see how open and closed roots behave in WebDriver and in page JavaScript.'
+baseDifficulty: intermediate
+estMinutes: 25
+technologies:
+- selenium
+- java
+- python
+techVersionNote: Selenium 4.54.0 (Java and Python), JUnit 6.1.3, Surefire 3.6.1, Java 21 (release 17), pytest 9.2.0, Chrome
+  158 headless.
+provenance:
+  authorKind: ai
+  model: claude-opus-5-5
+  promptVersion: deep-selenium-1
+prerequisites:
+- slug: selenium-locators
+  strength: recommended
+- slug: selenium-practice-widgets-site
+  strength: recommended
+objectives:
+  beginner:
+  - Find elements inside a shadow root.
+  intermediate:
+  - Handle nested and closed shadow roots and wrap components.
+references:
+- url: https://www.selenium.dev/documentation/webdriver/elements/finders/#shadow-dom
+  title: Finding elements in shadow DOM
+  publisher: Selenium
+  isOfficial: true
+- url: https://developer.mozilla.org/en-US/docs/Web/API/Web_components/Using_shadow_DOM
+  title: Using shadow DOM
+  publisher: MDN
+  isOfficial: false
+levels:
+  beginner:
+    what_is:
+      blocks:
+      - type: paragraph
+        text: Web components keep their inner HTML in a **shadow root**, separate from the page's DOM. Normal `findElement`
+          calls do not look inside. Selenium 4's `getShadowRoot()` (Python `.shadow_root`) returns a SearchContext for that
+          inner tree.
+    why_exists:
+      blocks:
+      - type: paragraph
+        text: Design systems (Salesforce Lightning, Ionic, Shoelace, many company component libraries) use shadow DOM. Without
+          shadow-root access, half the controls on such pages are unreachable.
+    simple_explanation:
+      blocks:
+      - type: table
+        headers:
+        - Task
+        - Java
+        - Python
+        rows:
+        - - Get the root
+          - '`host.getShadowRoot()`'
+          - '`host.shadow_root`'
+        - - Find inside
+          - '`root.findElement(By.cssSelector("#send"))`'
+          - '`root.find_element(By.CSS_SELECTOR, "#send")`'
+        - - Nested component
+          - '`root.findElement(...).getShadowRoot()` — one hop per root'
+          - same
+        - - No shadow root
+          - '`NoSuchShadowRootException`'
+          - '`NoSuchShadowRootException`'
+    practical_implementation:
+      blocks:
+      - type: callout
+        tone: note
+        text: 'Run the practice widgets site first (`node practice-widgets.mjs`, lesson selenium-practice-widgets-site). The
+          tests read its address from the `WIDGETS_URL` environment variable and default to http://localhost:3335. Java: `mvn
+          test -Dtest=ClassName`. Python: `pip install selenium pytest`, then `pytest tests/` from the project folder.'
+      - type: code
+        language: xml
+        caption: pom.xml
+        code: |
+          <?xml version="1.0" encoding="UTF-8"?>
+          <project xmlns="http://maven.apache.org/POM/4.0.0">
+            <modelVersion>4.0.0</modelVersion>
+            <groupId>com.example</groupId>
+            <artifactId>widget-tests</artifactId>
+            <version>1.0-SNAPSHOT</version>
+
+            <properties>
+              <maven.compiler.release>17</maven.compiler.release>
+              <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
+            </properties>
+
+            <dependencies>
+              <dependency>
+                <groupId>org.seleniumhq.selenium</groupId>
+                <artifactId>selenium-java</artifactId>
+                <version>4.54.0</version>
+                <scope>test</scope>
+              </dependency>
+              <dependency>
+                <groupId>org.junit.jupiter</groupId>
+                <artifactId>junit-jupiter</artifactId>
+                <version>6.1.3</version>
+                <scope>test</scope>
+              </dependency>
+            </dependencies>
+
+            <build>
+              <plugins>
+                <plugin>
+                  <groupId>org.apache.maven.plugins</groupId>
+                  <artifactId>maven-surefire-plugin</artifactId>
+                  <version>3.6.1</version>
+                </plugin>
+              </plugins>
+            </build>
+          </project>
+      - type: code
+        language: java
+        caption: src/test/java/com/example/widgets/WidgetsBase.java
+        code: |
+          package com.example.widgets;
+
+          import java.time.Duration;
+          import org.junit.jupiter.api.AfterEach;
+          import org.junit.jupiter.api.BeforeEach;
+          import org.openqa.selenium.WebDriver;
+          import org.openqa.selenium.chrome.ChromeDriver;
+          import org.openqa.selenium.chrome.ChromeOptions;
+          import org.openqa.selenium.support.ui.WebDriverWait;
+
+          /** Starts a headless Chrome for each test and points it at the practice widgets site. */
+          abstract class WidgetsBase {
+
+              static final String BASE_URL = System.getenv().getOrDefault("WIDGETS_URL", "http://localhost:3335");
+              WebDriver driver;
+              WebDriverWait wait;
+
+              ChromeOptions options() {
+                  return new ChromeOptions().addArguments("--headless=new", "--window-size=1280,900");
+              }
+
+              @BeforeEach
+              void startBrowser() {
+                  driver = new ChromeDriver(options());
+                  wait = new WebDriverWait(driver, Duration.ofSeconds(5));
+              }
+
+              @AfterEach
+              void quitBrowser() {
+                  if (driver != null) {
+                      driver.quit();
+                  }
+              }
+
+              void open(String path) {
+                  driver.get(BASE_URL + path);
+              }
+          }
+      - type: code
+        language: python
+        caption: tests/conftest.py
+        code: |
+          import os
+
+          import pytest
+          from selenium import webdriver
+          from selenium.webdriver.support.ui import WebDriverWait
+
+          BASE_URL = os.environ.get("WIDGETS_URL", "http://localhost:3335")
+
+
+          @pytest.fixture
+          def driver():
+              options = webdriver.ChromeOptions()
+              options.add_argument("--headless=new")
+              options.add_argument("--window-size=1280,900")
+              driver = webdriver.Chrome(options=options)
+              yield driver
+              driver.quit()
+
+
+          @pytest.fixture
+          def wait(driver):
+              return WebDriverWait(driver, 5)
+
+
+          @pytest.fixture
+          def open_page(driver):
+              return lambda path: driver.get(BASE_URL + path)
+      - type: code
+        language: java
+        caption: src/test/java/com/example/widgets/ShadowDomTest.java
+        code: |
+          package com.example.widgets;
+
+          import static org.junit.jupiter.api.Assertions.assertEquals;
+          import static org.junit.jupiter.api.Assertions.assertThrows;
+
+          import org.junit.jupiter.api.Test;
+          import org.openqa.selenium.By;
+          import org.openqa.selenium.JavascriptExecutor;
+          import org.openqa.selenium.NoSuchShadowRootException;
+          import org.openqa.selenium.SearchContext;
+          import org.openqa.selenium.WebElement;
+          import org.openqa.selenium.chrome.ChromeDriver;
+
+          class ShadowDomTest extends WidgetsBase {
+
+              @Test
+              void nestedAndClosedShadowRoots() {
+                  open("/shadow");
+                  SearchContext card = driver.findElement(By.id("card")).getShadowRoot();
+                  card.findElement(By.cssSelector("#message")).sendKeys("hello");
+                  card.findElement(By.cssSelector("#send")).click();
+                  assertEquals("Sent: hello", driver.findElement(By.id("result")).getText());
+
+                  SearchContext badge = card.findElement(By.cssSelector("#badge")).getShadowRoot(); // one hop per shadow root
+                  assertEquals("online", badge.findElement(By.cssSelector(".badge")).getText());
+
+                  WebElement closedHost = driver.findElement(By.id("closed-host"));
+                  assertEquals(null, ((JavascriptExecutor) driver).executeScript("return arguments[0].shadowRoot;", closedHost));
+                  assertEquals("Hidden button",                                          // page JS cannot reach it; ChromeDriver can
+                      closedHost.getShadowRoot().findElement(By.cssSelector("#secret")).getText());
+                  assertThrows(NoSuchShadowRootException.class, () -> driver.findElement(By.id("result")).getShadowRoot());
+              }
+          }
+      - type: code
+        language: python
+        caption: tests/test_shadow_dom.py
+        code: |
+          from selenium.common.exceptions import NoSuchShadowRootException
+          from selenium.webdriver.common.by import By
+          import pytest
+
+
+          def test_nested_shadow_roots(driver, open_page):
+              open_page("/shadow")
+              card = driver.find_element(By.ID, "card").shadow_root
+              card.find_element(By.CSS_SELECTOR, "#message").send_keys("hi")
+              card.find_element(By.CSS_SELECTOR, "#send").click()
+              assert driver.find_element(By.ID, "result").text == "Sent: hi"
+
+              badge = card.find_element(By.CSS_SELECTOR, "#badge").shadow_root
+              assert badge.find_element(By.CSS_SELECTOR, ".badge").text == "online"
+              with pytest.raises(NoSuchShadowRootException):
+                  driver.find_element(By.ID, "result").shadow_root
+      - type: callout
+        tone: tip
+        text: 'When a tester uses this: Wrap each component in a small component object (UserCard with send(message) and status()),
+          so shadow-root hops live in one place. Use CSS selectors only inside shadow roots.'
+      - type: callout
+        tone: note
+        text: In our Chrome 158 run, WebDriver could open the closed shadow root on /shadow, while page JavaScript (`element.shadowRoot`)
+          returned null. Other browsers may refuse closed roots; do not build tests that depend on it.
+    common_mistakes:
+      blocks:
+      - type: list
+        items:
+        - '**XPath inside a shadow root** → `InvalidArgumentException`/`InvalidSelectorException`; only CSS (and id/name-like
+          CSS) work.'
+        - '**Searching the page for an inner element** → `NoSuchElementException`.'
+        - '**Skipping a level of nesting** — each shadow root must be entered separately.'
+        - '**Keeping a shadow root after the component re-renders** → stale reference; get it again.'
+    exercises_beginner:
+      blocks:
+      - type: exercise
+        prompt: 'Read the user name shown inside #card.'
+        solution: '`driver.findElement(By.id("card")).getShadowRoot().findElement(By.cssSelector(".name")).getText()` → `tester`.'
+    topic_assessment:
+      blocks:
+      - type: qa
+        items:
+        - q: Which locator types work inside a shadow root?
+          a: CSS selectors (By.cssSelector, and By.id/className/tagName which Selenium converts to CSS). XPath does not cross
+            shadow boundaries.
+  intermediate:
+    internals:
+      blocks:
+      - type: paragraph
+        text: '`getShadowRoot()` calls the W3C Get Element Shadow Root command; the returned ShadowRoot supports Find Element(s)
+          From Shadow Root with CSS. A closed root is hidden from page scripts by design; whether a driver exposes it is the
+          browser''s choice.'
+    scenarios:
+      blocks:
+      - type: paragraph
+        text: A team wrote JavaScript `querySelector` chains through five shadow roots for every click. Moving to getShadowRoot()
+          with component objects halved the code and restored real WebDriver clicks, which check visibility and overlap.
+    exercises_intermediate:
+      blocks:
+      - type: exercise
+        prompt: Write a Java component object for user-card.
+        solution: '`class UserCard { private final SearchContext root; UserCard(WebElement host) { root = host.getShadowRoot();
+          } void send(String m) { root.findElement(By.cssSelector("#message")).sendKeys(m); root.findElement(By.cssSelector("#send")).click();
+          } String status() { return root.findElement(By.cssSelector("#badge")).getShadowRoot().findElement(By.cssSelector(".badge")).getText();
+          } }`'

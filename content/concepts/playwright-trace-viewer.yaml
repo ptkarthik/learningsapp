@@ -1,0 +1,283 @@
+slug: playwright-trace-viewer
+title: Recording and Reading Traces with the Playwright Trace Viewer
+summary: Record traces with the trace option or by hand — around one flow, in chunks, with groups — open them with show-trace,
+  and read actions, DOM snapshots, network, console and source to find out why a test failed.
+baseDifficulty: intermediate
+estMinutes: 30
+technologies:
+- playwright
+- typescript
+techVersionNote: '@playwright/test 1.65.2 with bundled Chromium, Node.js 24, Windows 11; practice web (port 3450) and practice
+  widgets (port 3453) started by webServer. Examples run.'
+provenance:
+  authorKind: ai
+  model: claude-opus-5-5
+  promptVersion: deep-playwright-2
+prerequisites:
+- slug: playwright-debugging-and-reporting
+  strength: recommended
+objectives:
+  beginner:
+  - Turn on traces in the config and open one.
+  - Read the main panels of the trace viewer.
+  intermediate:
+  - Record traces by hand with chunks and groups.
+  - Avoid the conflict between the trace option and manual tracing.
+references:
+- url: https://playwright.dev/docs/trace-viewer
+  title: Trace viewer
+  publisher: Playwright
+  isOfficial: true
+- url: https://playwright.dev/docs/api/class-tracing
+  title: Tracing API
+  publisher: Playwright
+  isOfficial: true
+levels:
+  beginner:
+    what_is:
+      blocks:
+      - type: paragraph
+        text: 'A **trace** is a zip with everything about a test run: each action with before/after DOM snapshots, screenshots,
+          network requests, console messages and the source line. The **trace viewer** (`npx playwright show-trace file.zip`,
+          UI mode, or trace.playwright.dev) replays it.'
+    why_exists:
+      blocks:
+      - type: paragraph
+        text: '"It failed in CI" is not a bug report. A trace lets you step through the failure after the fact — see the page
+          at the moment of the failed click, the response that came back, the console error — without re-running anything.'
+    analogy:
+      blocks:
+      - type: paragraph
+        text: 'A flight recorder: after the event you can replay every instrument, second by second.'
+    simple_explanation:
+      blocks:
+      - type: table
+        headers:
+        - Way
+        - How
+        rows:
+        - - Config
+          - '`use: { trace: ''on-first-retry'' | ''retain-on-failure'' | ''on'' }`'
+        - - By hand
+          - '`context.tracing.start({ screenshots, snapshots, sources })` … `stop({ path })`'
+        - - Open
+          - '`npx playwright show-trace path/to/trace.zip` or the HTML report''s trace link'
+      - type: callout
+        tone: warning
+        text: The `trace` option and manual `context.tracing.start()` cannot both own a context — with the option on, start()
+          fails with "Tracing has been already started". This file turns the option off.
+    practical_implementation:
+      blocks:
+      - type: paragraph
+        text: 'Setup for every example in this lesson: one npm project with `@playwright/test`, the practice web shop (`practice-web.mjs`,
+          from the Selenium introduction lesson) and the practice widgets site (`practice-widgets.mjs`, published with the
+          Selenium deep-dive lessons) next to this config. `webServer` starts both. Install with `npm install` and `npx playwright
+          install chromium`, run with `npx playwright test`.'
+      - type: code
+        language: json
+        caption: package.json
+        code: |
+          {
+            "name": "playwright-deep-practice",
+            "private": true,
+            "scripts": {
+              "test": "playwright test"
+            },
+            "devDependencies": {
+              "@playwright/test": "1.65.2",
+              "@types/node": "26.6.11"
+            }
+          }
+      - type: code
+        language: typescript
+        caption: playwright.config.ts
+        code: |
+          import { defineConfig, devices } from '@playwright/test';
+
+          export default defineConfig({
+            testDir: './tests',
+            fullyParallel: true,
+            reporter: 'list',
+            use: { baseURL: 'http://localhost:3450', trace: 'retain-on-failure' },
+            webServer: [
+              { command: 'node practice-web.mjs', url: 'http://localhost:3450', env: { PORT: '3450' }, reuseExistingServer: !process.env.CI },
+              { command: 'node practice-widgets.mjs', url: 'http://localhost:3453', env: { PORT: '3453' }, reuseExistingServer: !process.env.CI },
+            ],
+            projects: [{ name: 'chromium', use: { ...devices['Desktop Chrome'] } }],
+          });
+      - type: paragraph
+        text: A manual trace around one flow, with sources so the viewer shows the test code next to each action.
+      - type: code
+        language: typescript
+        caption: Worked example 1 — record a trace around one flow
+        code: |
+          test('record a trace around one flow', async ({ context, page }, testInfo) => {
+            await context.tracing.start({ screenshots: true, snapshots: true, sources: true, title: 'checkout validation' });
+            await page.goto('/checkout');
+            await page.getByRole('button', { name: 'Place order' }).click();
+            await expect(page.getByRole('alert')).toHaveText('First name is required');
+            await context.tracing.stop({ path: testInfo.outputPath('checkout-trace.zip') });
+          });
+      - type: paragraph
+        text: 'Chunks: one trace file per part of a long test, so each file stays small and focused.'
+      - type: code
+        language: typescript
+        caption: 'Worked example 2 — chunks: one trace file per part of a long test'
+        code: |
+          test('chunks: one trace file per part of a long test', async ({ context, page }, testInfo) => {
+            await context.tracing.start({ screenshots: true, snapshots: true });
+            await context.tracing.startChunk({ title: 'add to cart' });
+            await page.goto('/shop');
+            await page.getByRole('button', { name: 'Add to cart' }).first().click();
+            await context.tracing.stopChunk({ path: testInfo.outputPath('1-add.zip') });
+            await context.tracing.startChunk({ title: 'cart' });
+            await page.goto('/cart');
+            await expect(page.locator('.cart-item')).toHaveCount(1);
+            await context.tracing.stopChunk({ path: testInfo.outputPath('2-cart.zip') });
+            await context.tracing.stop();
+          });
+      - type: paragraph
+        text: 'Groups: `tracing.group`/`groupEnd` fold related actions under a readable name in the viewer.'
+      - type: code
+        language: typescript
+        caption: Worked example 3 — group actions so the trace reads like test steps
+        code: |
+          test('group actions so the trace reads like test steps', async ({ context, page }, testInfo) => {
+            await context.tracing.start({ screenshots: true, snapshots: true });
+            await context.tracing.group('log in as alice');
+            await page.goto('/login');
+            await page.getByLabel('Username').fill('alice');
+            await page.getByLabel('Password').fill('alice-pass');
+            await page.getByRole('button', { name: 'Log in' }).click();
+            await context.tracing.groupEnd();
+            await expect(page.getByRole('status')).toHaveText('Welcome, alice!');
+            await context.tracing.stop({ path: testInfo.outputPath('login-trace.zip') });
+          });
+      - type: paragraph
+        text: 'The complete file, ready to run:'
+      - type: code
+        language: typescript
+        caption: tests/trace-viewer.spec.ts
+        code: |
+          import { test, expect } from '@playwright/test';
+
+          test.use({ trace: 'off' }); // this file records traces by hand
+
+          test('record a trace around one flow', async ({ context, page }, testInfo) => {
+            await context.tracing.start({ screenshots: true, snapshots: true, sources: true, title: 'checkout validation' });
+            await page.goto('/checkout');
+            await page.getByRole('button', { name: 'Place order' }).click();
+            await expect(page.getByRole('alert')).toHaveText('First name is required');
+            await context.tracing.stop({ path: testInfo.outputPath('checkout-trace.zip') });
+          });
+
+          test('chunks: one trace file per part of a long test', async ({ context, page }, testInfo) => {
+            await context.tracing.start({ screenshots: true, snapshots: true });
+            await context.tracing.startChunk({ title: 'add to cart' });
+            await page.goto('/shop');
+            await page.getByRole('button', { name: 'Add to cart' }).first().click();
+            await context.tracing.stopChunk({ path: testInfo.outputPath('1-add.zip') });
+            await context.tracing.startChunk({ title: 'cart' });
+            await page.goto('/cart');
+            await expect(page.locator('.cart-item')).toHaveCount(1);
+            await context.tracing.stopChunk({ path: testInfo.outputPath('2-cart.zip') });
+            await context.tracing.stop();
+          });
+
+          test('group actions so the trace reads like test steps', async ({ context, page }, testInfo) => {
+            await context.tracing.start({ screenshots: true, snapshots: true });
+            await context.tracing.group('log in as alice');
+            await page.goto('/login');
+            await page.getByLabel('Username').fill('alice');
+            await page.getByLabel('Password').fill('alice-pass');
+            await page.getByRole('button', { name: 'Log in' }).click();
+            await context.tracing.groupEnd();
+            await expect(page.getByRole('status')).toHaveText('Welcome, alice!');
+            await context.tracing.stop({ path: testInfo.outputPath('login-trace.zip') });
+          });
+      - type: table
+        caption: Reading a trace
+        headers:
+        - Panel
+        - What you look for
+        rows:
+        - - Actions list
+          - Which step failed and how long each took
+        - - Before/after snapshot
+          - What the page looked like; pick locators in it
+        - - Network
+          - Status codes, payloads of calls around the failure
+        - - Console
+          - Errors logged by the app
+        - - Source
+          - The exact test line
+        - - Errors / Call log
+          - What Playwright waited for
+      - type: table
+        caption: When a tester uses these
+        headers:
+        - Technique
+        - When a tester uses it
+        - Typical failure
+        rows:
+        - - 'trace: ''on-first-retry'''
+          - CI default with retries
+          - No retries configured → no trace
+        - - 'trace: ''retain-on-failure'''
+          - CI without retries
+          - Large artefacts on very long suites
+        - - manual tracing
+          - Long journeys, performance investigations
+          - Conflict with the trace option
+    common_mistakes:
+      blocks:
+      - type: list
+        items:
+        - 'Leaving `trace: ''on''` for the whole suite in CI.'
+        - Not uploading `test-results/` as a CI artefact — the traces are lost.
+        - Sharing traces publicly — they contain page data and network bodies.
+    exercises_beginner:
+      blocks:
+      - type: exercise
+        prompt: Configure traces so CI keeps them only for failing tests.
+        solution: '`use: { trace: ''retain-on-failure'' }`.'
+    topic_assessment:
+      blocks:
+      - type: qa
+        items:
+        - q: Command to open a trace?
+          a: '`npx playwright show-trace trace.zip`.'
+        - q: Which trace mode needs retries?
+          a: '`''on-first-retry''`.'
+  intermediate:
+    internals:
+      blocks:
+      - type: paragraph
+        text: Tracing records protocol-level actions and serialises DOM snapshots (not just images), so the viewer can show
+          the real page structure at each step and let you test locators against it. Chunks share one tracing session; each
+          `stopChunk` writes the events since `startChunk`.
+    practical_implementation:
+      blocks:
+      - type: steps
+        items:
+        - title: CI artefacts
+          text: Upload `test-results/` on failure; open traces from the HTML report.
+        - title: Triage routine
+          text: 'Actions → failed step → snapshot → network → console → decide: app bug, test bug or environment.'
+    scenarios:
+      blocks:
+      - type: qa
+        items:
+        - q: A click "succeeded" but nothing happened.
+          a: In the trace, the after-snapshot shows a spinner overlay appearing right after the click; the network tab shows
+            a 500. App bug, with evidence.
+    common_mistakes:
+      blocks:
+      - type: list
+        items:
+        - Reading only the error text and never opening the trace.
+    exercises_intermediate:
+      blocks:
+      - type: exercise
+        prompt: Record one trace chunk per checkout step (cart, details, confirmation).
+        solution: start once; `startChunk({ title })`/`stopChunk({ path })` around each step; stop at the end.

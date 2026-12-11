@@ -1,0 +1,187 @@
+slug: rest-assured-serialization-and-deserialization
+title: 'REST Assured: Serialization and Deserialization with Jackson'
+summary: 'How REST Assured turns Java objects into JSON and back with Jackson: as(), TypeRef for lists, unknown fields, naming, dates, BigDecimal for money, and custom ObjectMapper configuration.'
+baseDifficulty: intermediate
+estMinutes: 30
+technologies:
+- api-testing
+- java
+techVersionNote: REST Assured 7.0.0 (json-path-gpath, xml-path-gpath), Jackson 2.23.0, JUnit 6.1.3, Java 17+. Written for the API labs; not yet run (audit pending).
+provenance:
+  authorKind: ai
+  model: claude-opus-5-5
+  promptVersion: deep-api-2
+prerequisites:
+- slug: api-practice-labs-setup
+  strength: required
+- slug: rest-assured-api-testing
+  strength: recommended
+objectives:
+  beginner:
+  - Deserialize responses into POJOs and lists.
+  - Configure Jackson (unknown fields, BigDecimal, naming).
+  - Decide when to assert on objects versus JSON paths.
+references:
+- url: https://github.com/rest-assured/rest-assured/wiki/Usage
+  title: REST Assured — Usage guide
+  publisher: REST Assured
+  isOfficial: true
+- url: https://github.com/FasterXML/jackson-databind
+  title: Jackson databind
+  publisher: FasterXML
+  isOfficial: true
+levels:
+  beginner:
+    what_is:
+      blocks:
+      - type: paragraph
+        text: '**Serialization** turns a Java object into JSON for the request body; **deserialization** turns the response JSON into a Java object with `.as(Type.class)`. REST Assured delegates both to Jackson when it is on the classpath. With typed objects you get IDE completion, compile-time safety and natural `assertEquals` checks — but you also inherit Jackson''s rules, so you must know how it treats unknown fields, numbers and dates.'
+    why_exists:
+      blocks:
+      - type: heading
+        text: When a tester uses this
+      - type: list
+        items:
+        - Frameworks with model classes for each API resource.
+        - Comparing a whole response object with an expected one.
+        - Money values (use BigDecimal, never double).
+        - 'Contract drift: unknown fields can make deserialization fail — decide whether that should fail tests.'
+    simple_explanation:
+      blocks:
+      - type: table
+        caption: Common tasks
+        headers:
+        - Task
+        - Code
+        rows:
+        - - One object
+          - '`.as(Product.class)`'
+        - - A list
+          - '`.as(new TypeRef<List<Product>>() {})`'
+        - - A part of the body
+          - '`.jsonPath().getObject("items", Product[].class)`'
+        - - Ignore unknown fields
+          - '`@JsonIgnoreProperties(ignoreUnknown = true)` or mapper config'
+        - - Different JSON names
+          - '`@JsonProperty("total_price")`'
+        - - Own mapper
+          - '`ObjectMapperConfig.jackson2ObjectMapperFactory(...)`'
+    practical_implementation:
+      blocks:
+      - type: paragraph
+        text: 'Start the API lab first (`node api-lab.mjs`, port 3461) — see *API Practice Labs: Setup*.'
+      - type: code
+        language: java
+        caption: src/test/java/com/example/api/SerializationTest.java
+        code: |
+          package com.example.api;
+
+          import static io.restassured.RestAssured.*;
+          import static org.hamcrest.Matchers.*;
+          import static org.junit.jupiter.api.Assertions.*;
+
+          import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
+          import com.fasterxml.jackson.databind.DeserializationFeature;
+          import com.fasterxml.jackson.databind.ObjectMapper;
+          import io.restassured.common.mapper.TypeRef;
+          import io.restassured.config.ObjectMapperConfig;
+          import io.restassured.config.RestAssuredConfig;
+          import io.restassured.http.ContentType;
+          import java.math.BigDecimal;
+          import java.util.List;
+          import org.junit.jupiter.api.Test;
+
+          class SerializationTest extends LabTest {
+
+              @JsonIgnoreProperties(ignoreUnknown = true)
+              record Product(int id, String name, String category, BigDecimal price, int stock) {}
+
+              @JsonIgnoreProperties(ignoreUnknown = true)
+              record Page(List<Product> items, int page, int size, int total, int totalPages) {}
+
+              record NewProduct(String name, String category, BigDecimal price, int stock) {}
+
+              @Test // Example 1: one object
+              void oneObject() {
+                  Product p = get("/products/2").as(Product.class);
+                  assertEquals("USB-C cable", p.name());
+                  assertEquals(new BigDecimal("9.99"), p.price());
+              }
+
+              @Test // Example 2: a wrapper with a list
+              void pageObject() {
+                  Page page = given().queryParam("size", 3).get("/products").as(Page.class);
+                  assertEquals(3, page.items().size());
+                  assertEquals(6, page.total());
+              }
+
+              @Test // Example 3: a generic list with TypeRef
+              void listWithTypeRef() {
+                  List<Product> items = get("/products").jsonPath().getList("items", Product.class);
+                  assertTrue(items.stream().allMatch(p -> p.price().signum() > 0));
+              }
+
+              @Test // Example 4: round trip — serialize a request, deserialize the response, compare
+              void roundTrip() {
+                  NewProduct sent = new NewProduct("Mug", "home", new BigDecimal("4.50"), 3);
+                  Product created = given().contentType(ContentType.JSON).body(sent)
+                      .when().post("/products").then().statusCode(201).extract().as(Product.class);
+                  assertEquals(sent.name(), created.name());
+                  assertEquals(0, sent.price().compareTo(created.price()));   // compareTo ignores scale (4.50 vs 4.5)
+              }
+
+              @Test // Example 5: strict mapper — fail when the API adds unknown fields
+              void strictMapperDetectsContractDrift() {
+                  record StrictProduct(int id, String name) {}
+                  RestAssuredConfig strict = RestAssuredConfig.config().objectMapperConfig(
+                      ObjectMapperConfig.objectMapperConfig().jackson2ObjectMapperFactory((type, charset) ->
+                          new ObjectMapper().enable(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES)));
+                  assertThrows(Exception.class, () -> given().config(strict).get("/products/1").as(StrictProduct.class));
+              }
+          }
+    common_mistakes:
+      blocks:
+      - type: list
+        items:
+        - '**double for money.** 0.1 + 0.2 is not 0.3 in double; use BigDecimal and compare with `compareTo`.'
+        - '**`BigDecimal.equals`** treats 4.5 and 4.50 as different; use `compareTo`.'
+        - '**Silently ignoring unknown fields everywhere.** You will miss contract changes; choose deliberately per test suite.'
+        - '**Asserting only on the POJO.** Fields missing from the class are never checked; combine with schema validation or JSON-path checks.'
+    exercises_beginner:
+      blocks:
+      - type: exercise
+        prompt: Deserialize `GET /products?category=office` into the Page record and check both items are in the office category.
+        solution: |
+          ```java
+          Page page = given().queryParam("category", "office").get("/products").as(Page.class);
+          assertTrue(page.items().stream().allMatch(p -> p.category().equals("office")));
+          assertEquals(2, page.total());
+          ```
+      - type: exercise
+        prompt: Configure REST Assured so that `path("price")` returns BigDecimal instead of Float.
+        solution: |
+          ```java
+          RestAssuredConfig big = RestAssuredConfig.config().jsonConfig(
+              JsonConfig.jsonConfig().numberReturnType(JsonPathConfig.NumberReturnType.BIG_DECIMAL));
+          given().config(big).get("/products/2").then().body("price", equalTo(new BigDecimal("9.99")));
+          ```
+    interview_questions:
+      blocks:
+      - type: qa
+        items:
+        - q: What is the difference between serialization and deserialization?
+          a: Serialization converts objects to a wire format (JSON) for sending; deserialization converts received JSON into objects.
+        - q: How do you deserialize a generic list?
+          a: With a TypeRef (`as(new TypeRef<List<T>>(){})`) or `jsonPath().getList(path, T.class)`, because generic types are erased at runtime.
+        - q: Should tests fail on unknown fields?
+          a: 'It depends: consumer-style tests usually ignore them (additive changes are allowed), contract or schema tests should detect them deliberately.'
+    topic_assessment:
+      blocks:
+      - type: qa
+        items:
+        - q: Which annotation ignores unknown JSON fields?
+          a: '`@JsonIgnoreProperties(ignoreUnknown = true)`.'
+        - q: Which Java type should represent money?
+          a: BigDecimal.
+        - q: Method to turn a response into an object?
+          a: '`.as(Type.class)`.'

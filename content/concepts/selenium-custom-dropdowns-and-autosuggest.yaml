@@ -1,0 +1,329 @@
+slug: selenium-custom-dropdowns-and-autosuggest
+title: Selenium Custom Drop-downs and Auto-suggest — Listboxes, Debounced Suggestions and Keyboard Choice
+summary: 'Automate drop-downs built from divs and lists, and auto-suggest (autocomplete) fields: open, wait, pick by text
+  with the mouse or the keyboard, and check the no-results case.'
+baseDifficulty: intermediate
+estMinutes: 35
+technologies:
+- selenium
+- java
+- python
+techVersionNote: Selenium 4.54.0 (Java and Python), JUnit 6.1.3, Surefire 3.6.1, Java 21 (release 17), pytest 9.2.0, Chrome
+  158 headless.
+provenance:
+  authorKind: ai
+  model: claude-opus-5-5
+  promptVersion: deep-selenium-1
+prerequisites:
+- slug: selenium-select-dropdowns
+  strength: recommended
+- slug: selenium-waits
+  strength: recommended
+- slug: selenium-practice-widgets-site
+  strength: recommended
+objectives:
+  beginner:
+  - Choose an option in a custom drop-down.
+  intermediate:
+  - Automate debounced auto-suggest fields by mouse and keyboard.
+references:
+- url: https://www.selenium.dev/documentation/webdriver/waits/
+  title: Waiting strategies
+  publisher: Selenium
+  isOfficial: true
+- url: https://www.w3.org/WAI/ARIA/apg/patterns/combobox/
+  title: Combobox pattern
+  publisher: W3C WAI
+  isOfficial: true
+levels:
+  beginner:
+    what_is:
+      blocks:
+      - type: paragraph
+        text: Component libraries draw drop-downs with a button and a list (`role="listbox"`, items with `role="option"`)
+          instead of a `<select>`. Auto-suggest fields show a list of matches while you type, usually after a short pause
+          (debounce) and a call to the server.
+    why_exists:
+      blocks:
+      - type: paragraph
+        text: 'These widgets are asynchronous: the list opens after an animation, suggestions arrive after a network call.
+          Clicking straight after typing finds nothing or the previous list. The Select class does not work on them, so you
+          need a small, reliable recipe.'
+    simple_explanation:
+      blocks:
+      - type: steps
+        items:
+        - title: Open
+          text: Click the toggle (custom drop-down) or type at least the minimum characters (auto-suggest).
+        - title: Wait
+          text: Wait until the option you want is clickable, or until the number of suggestions is more than zero.
+        - title: Pick
+          text: Click the option located by its visible text, or use Arrow keys and Enter.
+        - title: Check
+          text: Assert the chosen value where the app shows it (button text, input value, hidden field).
+      - type: table
+        headers:
+        - Page
+        - Open with
+        - Options
+        - Delay
+        rows:
+        - - /dropdown
+          - '#fruit-toggle'
+          - '#fruit-options [role=option]'
+          - 300 ms
+        - - /autosuggest
+          - 'typing 2+ letters in #city'
+          - '#suggestions li.suggestion'
+          - 300 ms debounce + fetch
+    practical_implementation:
+      blocks:
+      - type: callout
+        tone: note
+        text: 'Run the practice widgets site first (`node practice-widgets.mjs`, lesson selenium-practice-widgets-site). The
+          tests read its address from the `WIDGETS_URL` environment variable and default to http://localhost:3335. Java: `mvn
+          test -Dtest=ClassName`. Python: `pip install selenium pytest`, then `pytest tests/` from the project folder.'
+      - type: code
+        language: xml
+        caption: pom.xml
+        code: |
+          <?xml version="1.0" encoding="UTF-8"?>
+          <project xmlns="http://maven.apache.org/POM/4.0.0">
+            <modelVersion>4.0.0</modelVersion>
+            <groupId>com.example</groupId>
+            <artifactId>widget-tests</artifactId>
+            <version>1.0-SNAPSHOT</version>
+
+            <properties>
+              <maven.compiler.release>17</maven.compiler.release>
+              <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
+            </properties>
+
+            <dependencies>
+              <dependency>
+                <groupId>org.seleniumhq.selenium</groupId>
+                <artifactId>selenium-java</artifactId>
+                <version>4.54.0</version>
+                <scope>test</scope>
+              </dependency>
+              <dependency>
+                <groupId>org.junit.jupiter</groupId>
+                <artifactId>junit-jupiter</artifactId>
+                <version>6.1.3</version>
+                <scope>test</scope>
+              </dependency>
+            </dependencies>
+
+            <build>
+              <plugins>
+                <plugin>
+                  <groupId>org.apache.maven.plugins</groupId>
+                  <artifactId>maven-surefire-plugin</artifactId>
+                  <version>3.6.1</version>
+                </plugin>
+              </plugins>
+            </build>
+          </project>
+      - type: code
+        language: java
+        caption: src/test/java/com/example/widgets/WidgetsBase.java
+        code: |
+          package com.example.widgets;
+
+          import java.time.Duration;
+          import org.junit.jupiter.api.AfterEach;
+          import org.junit.jupiter.api.BeforeEach;
+          import org.openqa.selenium.WebDriver;
+          import org.openqa.selenium.chrome.ChromeDriver;
+          import org.openqa.selenium.chrome.ChromeOptions;
+          import org.openqa.selenium.support.ui.WebDriverWait;
+
+          /** Starts a headless Chrome for each test and points it at the practice widgets site. */
+          abstract class WidgetsBase {
+
+              static final String BASE_URL = System.getenv().getOrDefault("WIDGETS_URL", "http://localhost:3335");
+              WebDriver driver;
+              WebDriverWait wait;
+
+              ChromeOptions options() {
+                  return new ChromeOptions().addArguments("--headless=new", "--window-size=1280,900");
+              }
+
+              @BeforeEach
+              void startBrowser() {
+                  driver = new ChromeDriver(options());
+                  wait = new WebDriverWait(driver, Duration.ofSeconds(5));
+              }
+
+              @AfterEach
+              void quitBrowser() {
+                  if (driver != null) {
+                      driver.quit();
+                  }
+              }
+
+              void open(String path) {
+                  driver.get(BASE_URL + path);
+              }
+          }
+      - type: code
+        language: python
+        caption: tests/conftest.py
+        code: |
+          import os
+
+          import pytest
+          from selenium import webdriver
+          from selenium.webdriver.support.ui import WebDriverWait
+
+          BASE_URL = os.environ.get("WIDGETS_URL", "http://localhost:3335")
+
+
+          @pytest.fixture
+          def driver():
+              options = webdriver.ChromeOptions()
+              options.add_argument("--headless=new")
+              options.add_argument("--window-size=1280,900")
+              driver = webdriver.Chrome(options=options)
+              yield driver
+              driver.quit()
+
+
+          @pytest.fixture
+          def wait(driver):
+              return WebDriverWait(driver, 5)
+
+
+          @pytest.fixture
+          def open_page(driver):
+              return lambda path: driver.get(BASE_URL + path)
+      - type: code
+        language: java
+        caption: src/test/java/com/example/widgets/CustomDropdownAndAutosuggestTest.java
+        code: |
+          package com.example.widgets;
+
+          import static org.junit.jupiter.api.Assertions.assertEquals;
+
+          import java.util.List;
+          import org.junit.jupiter.api.Test;
+          import org.openqa.selenium.By;
+          import org.openqa.selenium.Keys;
+          import org.openqa.selenium.WebElement;
+          import org.openqa.selenium.support.ui.ExpectedConditions;
+
+          class CustomDropdownAndAutosuggestTest extends WidgetsBase {
+
+              @Test
+              void customDropdownIsClickedLikeAnyOtherElement() {
+                  open("/dropdown");
+                  chooseFromListbox(By.id("fruit-toggle"), "Mango");
+
+                  assertEquals("mango", driver.findElement(By.id("chosen-fruit")).getText());
+                  assertEquals("Mango", driver.findElement(By.id("fruit-toggle")).getText());
+                  assertEquals("false", driver.findElement(By.id("fruit-toggle")).getDomAttribute("aria-expanded"));
+              }
+
+              @Test
+              void autosuggestPickWithTheMouse() {
+                  open("/autosuggest");
+                  driver.findElement(By.id("city")).sendKeys("ba");
+
+                  List<WebElement> suggestions = wait.until(
+                      ExpectedConditions.numberOfElementsToBeMoreThan(By.cssSelector("#suggestions li.suggestion"), 0));
+                  assertEquals(List.of("Bangalore", "Bangkok", "Barcelona"), suggestions.stream().map(WebElement::getText).toList());
+
+                  suggestions.stream().filter(s -> s.getText().equals("Bangkok")).findFirst().orElseThrow().click();
+                  assertEquals("Bangkok", driver.findElement(By.id("chosen-city")).getText());
+                  assertEquals("Bangkok", driver.findElement(By.id("city")).getDomProperty("value"));
+              }
+
+              @Test
+              void autosuggestPickWithTheKeyboardAndNoMatches() {
+                  open("/autosuggest");
+                  WebElement city = driver.findElement(By.id("city"));
+                  city.sendKeys("mu");
+                  wait.until(ExpectedConditions.numberOfElementsToBe(By.cssSelector("#suggestions li.suggestion"), 2));
+                  city.sendKeys(Keys.ARROW_DOWN, Keys.ARROW_DOWN, Keys.ENTER);
+                  assertEquals("Munich", driver.findElement(By.id("chosen-city")).getText());
+
+                  city.clear();
+                  city.sendKeys("zz");
+                  wait.until(ExpectedConditions.textToBePresentInElementLocated(By.id("suggestions"), "No matches"));
+              }
+
+              /** Opens a custom drop-down and clicks the option with the given text, waiting for each step. */
+              void chooseFromListbox(By toggle, String optionText) {
+                  driver.findElement(toggle).click();
+                  By option = By.xpath("//*[@role='listbox']/*[@role='option'][normalize-space()='" + optionText + "']");
+                  wait.until(ExpectedConditions.elementToBeClickable(option)).click();
+              }
+          }
+      - type: code
+        language: python
+        caption: tests/test_custom_dropdowns.py
+        code: |
+          from selenium.webdriver.common.by import By
+          from selenium.webdriver.common.keys import Keys
+          from selenium.webdriver.support import expected_conditions as EC
+
+
+          def test_custom_dropdown_and_autosuggest(driver, wait, open_page):
+              open_page("/dropdown")
+              driver.find_element(By.ID, "fruit-toggle").click()
+              wait.until(EC.element_to_be_clickable((By.XPATH, "//*[@role='option'][normalize-space()='Mango']"))).click()
+              assert driver.find_element(By.ID, "chosen-fruit").text == "mango"
+
+              open_page("/autosuggest")
+              city = driver.find_element(By.ID, "city")
+              city.send_keys("mu")
+              wait.until(lambda d: len(d.find_elements(By.CSS_SELECTOR, "#suggestions li.suggestion")) == 2)
+              city.send_keys(Keys.ARROW_DOWN, Keys.ARROW_DOWN, Keys.ENTER)
+              assert driver.find_element(By.ID, "chosen-city").text == "Munich"
+      - type: callout
+        tone: tip
+        text: 'When a tester uses this: Put the open-wait-click steps into one helper (chooseFromListbox) or a page-object
+          method, and locate options by role and visible text, which survive restyling. For auto-suggest, also test the keyboard
+          path and the no-results message.'
+    common_mistakes:
+      blocks:
+      - type: list
+        items:
+        - '**Using `new Select(...)` on a div** → `UnexpectedTagNameException`.'
+        - '**Clicking the first suggestion right after sendKeys** → `NoSuchElementException` or a stale list from the previous
+          term.'
+        - '**Waiting for the list container only.** It may exist empty; wait for the option or for a count above zero.'
+        - '**Typing too fast for a debounce-based field?** Not a problem — the debounce waits for you to stop; the wait handles
+          the delay.'
+        - '**Picking by index** when the server can reorder results — pick by text.'
+    exercises_beginner:
+      blocks:
+      - type: exercise
+        prompt: Choose "Cherry" from /dropdown and assert aria-expanded after the choice.
+        solution: '`chooseFromListbox(By.id("fruit-toggle"), "Cherry")`, then `assertEquals("false", driver.findElement(By.id("fruit-toggle")).getDomAttribute("aria-expanded"))`
+          and `#chosen-fruit` = `cherry`.'
+    topic_assessment:
+      blocks:
+      - type: qa
+        items:
+        - q: Why does `numberOfElementsToBeMoreThan(locator, 0)` work better than `visibilityOfElementLocated(#suggestions)`?
+          a: The list element is always present (maybe empty). Waiting for at least one suggestion waits for the data.
+  intermediate:
+    internals:
+      blocks:
+      - type: paragraph
+        text: The auto-suggest page clears the list on each keystroke, waits 300 ms after the last one, then fetches /api/cities.
+          That means the old list disappears and a new one is created — any WebElement you held from an earlier list becomes
+          stale. Always look up suggestions after the wait.
+    scenarios:
+      blocks:
+      - type: paragraph
+        text: 'A flight search auto-suggest was flaky in CI: the test typed "Ban", clicked the first suggestion and sometimes
+          got "Barcelona" from the "Ba" request that answered late. Waiting for the exact option text ("Bangalore") instead
+          of the first item removed the race.'
+    exercises_intermediate:
+      blocks:
+      - type: exercise
+        prompt: Write a test that types `zz` in /autosuggest and asserts that no option can be chosen.
+        solution: Wait for `textToBePresentInElementLocated(By.id("suggestions"), "No matches")`, then assert `driver.findElements(By.cssSelector("#suggestions
+          li.suggestion")).isEmpty()`.

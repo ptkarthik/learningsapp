@@ -1,0 +1,199 @@
+slug: api-idempotency-and-retry-testing
+title: 'API Testing: Idempotency Keys, Safe Retries and Duplicate Prevention'
+summary: 'How to test idempotency: which methods are idempotent by definition, how Idempotency-Key makes POST safe to retry, what replays must return, what happens when a key is reused with a different body, and how clients should retry.'
+baseDifficulty: intermediate
+estMinutes: 30
+technologies:
+- api-testing
+- java
+techVersionNote: REST Assured 7.0.0 (json-path-gpath, xml-path-gpath), Jackson 2.23.0, JUnit 6.1.3, Java 17+. Written for the API labs; not yet run (audit pending).
+provenance:
+  authorKind: ai
+  model: claude-opus-5-5
+  promptVersion: deep-api-2
+prerequisites:
+- slug: api-practice-labs-setup
+  strength: required
+- slug: http-4xx-client-error-status-codes
+  strength: recommended
+objectives:
+  beginner:
+  - Test that methods meant to be idempotent are.
+  - Test Idempotency-Key replays and conflicts.
+  - Test client retry rules (what to retry, when).
+references:
+- url: https://datatracker.ietf.org/doc/draft-ietf-httpapi-idempotency-key-header/
+  title: The Idempotency-Key HTTP Header Field (Internet-Draft)
+  publisher: IETF HTTPAPI Working Group
+  isOfficial: true
+- url: https://www.rfc-editor.org/rfc/rfc9110
+  title: RFC 9110 — HTTP Semantics
+  publisher: IETF
+  isOfficial: true
+levels:
+  beginner:
+    what_is:
+      blocks:
+      - type: paragraph
+        text: 'Networks fail after the server has done the work but before the client gets the answer. The client cannot know whether to retry. **Idempotent** operations (GET, HEAD, PUT, DELETE) can be repeated safely by definition. POST cannot, so APIs offer an **Idempotency-Key** header: the client sends a unique key per logical operation; the server stores the first result and, for a repeat with the same key, **replays** it instead of doing the work again. Reusing a key with a *different* body must be refused.'
+    why_exists:
+      blocks:
+      - type: heading
+        text: When a tester uses this
+      - type: list
+        items:
+        - Payments, orders, transfers — anything that must not happen twice.
+        - Mobile clients on unreliable networks.
+        - Message consumers with at-least-once delivery.
+        - Retry policies in SDKs and gateways.
+    simple_explanation:
+      blocks:
+      - type: table
+        caption: Idempotency-Key behaviour (lab and common practice)
+        headers:
+        - Request
+        - Expected
+        rows:
+        - - First POST with key K
+          - 201, resource created
+        - - Same key K, same body
+          - 'Same status and body replayed (lab adds `Idempotent-Replayed: true`)'
+        - - Same key K, different body
+          - '422 (some APIs: 409)'
+        - - No key
+          - Each POST creates a new resource
+        - - Key expires (hours/days)
+          - A later request is treated as new
+      - type: table
+        caption: What a client may retry
+        headers:
+        - Failure
+        - Retry?
+        rows:
+        - - Connection refused before sending
+          - 'Yes'
+        - - 503 / 429 with Retry-After
+          - Yes, after waiting
+        - - Timeout on GET/PUT/DELETE
+          - 'Yes'
+        - - Timeout on POST without key
+          - No — may duplicate
+        - - Timeout on POST with key
+          - Yes, same key
+        - - 400/401/403/404/422
+          - No — will fail again
+    practical_implementation:
+      blocks:
+      - type: paragraph
+        text: 'Start the API lab first (`node api-lab.mjs`, port 3461) — see *API Practice Labs: Setup*.'
+      - type: code
+        language: java
+        caption: src/test/java/com/example/api/IdempotencyTest.java
+        code: |
+          package com.example.api;
+
+          import static io.restassured.RestAssured.*;
+          import static org.hamcrest.Matchers.*;
+          import static org.junit.jupiter.api.Assertions.*;
+
+          import io.restassured.response.Response;
+          import java.util.Map;
+          import java.util.UUID;
+          import org.junit.jupiter.api.Test;
+
+          class IdempotencyTest extends LabTest {
+
+              static final Map<String, Object> MUG = Map.of("name", "Mug", "category", "home", "price", 4.5, "stock", 1);
+
+              static Response post(String key, Object body) {
+                  var req = given().contentType("application/json").body(body);
+                  if (key != null) req.header("Idempotency-Key", key);
+                  return req.post("/products");
+              }
+
+              @Test // Example 1: a replay returns the same result and creates nothing new
+              void replay() {
+                  String key = UUID.randomUUID().toString();
+                  Response first = post(key, MUG);
+                  Response again = post(key, MUG);
+                  assertEquals(201, again.statusCode());
+                  assertEquals(first.asString(), again.asString());
+                  assertEquals("true", again.header("Idempotent-Replayed"));
+                  get("/products").then().body("total", org.hamcrest.Matchers.equalTo(7));
+              }
+
+              @Test // Example 2: same key, different body → refused
+              void keyReuseWithDifferentBody() {
+                  String key = UUID.randomUUID().toString();
+                  post(key, MUG).then().statusCode(201);
+                  post(key, Map.of("name", "Other", "category", "home", "price", 4.5, "stock", 1)).then().statusCode(422);
+              }
+
+              @Test // Example 3: without a key, POST is not idempotent
+              void noKeyDuplicates() {
+                  post(null, MUG);
+                  post(null, MUG);
+                  get("/products").then().body("total", org.hamcrest.Matchers.equalTo(8));
+              }
+
+              @Test // Example 4: PUT and DELETE are idempotent by definition
+              void putAndDeleteAreIdempotent() {
+                  Map<String, Object> full = Map.of("name", "Lamp", "category", "home", "price", 20, "stock", 1);
+                  given().contentType("application/json").body(full).put("/products/1").then().statusCode(200);
+                  String once = get("/products/1").asString();
+                  given().contentType("application/json").body(full).put("/products/1").then().statusCode(200);
+                  assertEquals(once, get("/products/1").asString());
+
+                  delete("/products/2").then().statusCode(204);
+                  delete("/products/2").then().statusCode(404);   // same state: gone
+              }
+
+              @Test // Example 5: an invalid request is not stored under the key
+              void failedRequestsAreNotCached() {
+                  String key = UUID.randomUUID().toString();
+                  post(key, Map.of("name", "")).then().statusCode(400);
+                  post(key, MUG).then().statusCode(201);     // the key was not 'used up' by the failure
+              }
+          }
+      - type: callout
+        tone: note
+        text: 'Behaviour for failed first attempts differs between APIs: some store 4xx results under the key, others (like the lab) only store successes. Whatever the rule, it must be documented and tested.'
+    common_mistakes:
+      blocks:
+      - type: list
+        items:
+        - '**Generating a new key for each retry.** The key must identify the operation, not the attempt.'
+        - '**Not testing key reuse with a different body.** Otherwise a client bug can silently return the wrong resource.'
+        - '**Retrying 4xx errors.** They fail again; only retry transient failures.'
+        - '**Forgetting concurrency.** Two parallel requests with the same key must also create one resource (see the concurrency lesson).'
+    exercises_beginner:
+      blocks:
+      - type: exercise
+        prompt: Write a test that a replay also returns the same `Location` header as the first response.
+        solution: |
+          ```java
+          String key = UUID.randomUUID().toString();
+          String loc1 = post(key, MUG).header("Location");
+          String loc2 = post(key, MUG).header("Location");
+          assertEquals(loc1, loc2);
+          ```
+    interview_questions:
+      blocks:
+      - type: qa
+        items:
+        - q: Which HTTP methods are idempotent?
+          a: GET, HEAD, OPTIONS, PUT and DELETE (and TRACE). POST and PATCH are not guaranteed to be.
+        - q: How does an Idempotency-Key work?
+          a: The client sends a unique key per operation; the server stores the outcome with the key and returns the stored outcome for repeats, without redoing the work.
+        - q: What should happen if a key is reused with a different body?
+          a: The server should reject it (422 or 409), because the key no longer identifies one operation.
+    topic_assessment:
+      blocks:
+      - type: qa
+        items:
+        - q: Is POST idempotent?
+          a: No.
+        - q: Header used to make POST retries safe?
+          a: Idempotency-Key.
+        - q: Should a client retry a 400?
+          a: No.

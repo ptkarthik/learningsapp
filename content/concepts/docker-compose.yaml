@@ -1,0 +1,285 @@
+slug: docker-compose
+title: 'Docker Compose: A Complete Test Environment in One File'
+summary: 'Run database, API and test runner together with docker compose: build args, env_file, depends_on with health conditions,
+  profiles, scaling with port ranges, run --rm --build, up --wait, logs, exec and down -v — every command run against a real
+  stack.'
+baseDifficulty: intermediate
+estMinutes: 40
+technologies:
+- docker
+- ci-cd
+techVersionNote: Docker Engine 29.10.1, Compose v5.8.1 on Windows (Git Bash); node:24-alpine, python:3.13-slim, postgres:18.
+  All commands run on 2026-12-07.
+provenance:
+  authorKind: ai
+  model: claude-opus-5-5
+  promptVersion: deep-devops-1
+prerequisites:
+- slug: docker-for-testers
+  strength: recommended
+- slug: docker-healthchecks
+  strength: recommended
+objectives:
+  beginner:
+  - Start, inspect and stop a multi-container stack.
+  - Run a test service once and use its exit code.
+  intermediate:
+  - Use profiles, env files and scaling.
+  - Make compose runs reliable in CI.
+references:
+- url: https://docs.docker.com/reference/compose-file/services/
+  title: Compose services reference
+  publisher: Docker Docs
+  isOfficial: true
+- url: https://docs.docker.com/reference/cli/docker/compose/
+  title: docker compose CLI
+  publisher: Docker Docs
+  isOfficial: true
+- url: https://docs.docker.com/compose/how-tos/profiles/
+  title: Using profiles
+  publisher: Docker Docs
+  isOfficial: true
+levels:
+  beginner:
+    what_is:
+      blocks:
+      - type: paragraph
+        text: Compose describes several containers, their networks and volumes in `compose.yaml` and starts them with one
+          command. Each service gets a DNS name equal to its service name.
+    why_exists:
+      blocks:
+      - type: paragraph
+        text: A realistic test environment — database, app, mocks and test runner — becomes one reviewed file that runs the
+          same on every laptop and CI agent.
+      - type: callout
+        tone: tip
+        text: '`docker compose up -d --wait` before an API suite, `docker compose run --rm tests` as the CI test step, `down
+          -v` for a clean slate.'
+        title: When a tester uses this
+    analogy:
+      blocks:
+      - type: paragraph
+        text: 'An orchestra score: each instrument (service) has its part, and the conductor (compose) starts them in the
+          right order.'
+    simple_explanation:
+      blocks:
+      - type: table
+        headers:
+        - Command
+        - Use
+        rows:
+        - - '`docker compose config`'
+          - Validate and print the final config
+        - - '`docker compose up -d --build --wait`'
+          - Build, start, wait until healthy
+        - - '`docker compose ps`'
+          - Status of services
+        - - '`docker compose run --rm --build tests`'
+          - Run a one-off service; returns its exit code
+        - - '`docker compose --profile test …`'
+          - Enable services in a profile
+        - - '`docker compose up -d --scale api=3`'
+          - Several replicas
+        - - '`docker compose logs -f api`'
+          - Logs
+        - - '`docker compose exec db psql …`'
+          - Command in a running service
+        - - '`docker compose down [-v]`'
+          - Stop and remove (and volumes)
+    practical_implementation:
+      blocks:
+      - type: paragraph
+        text: 'The examples containerise the practice REST API from the API testing fundamentals lesson (`practice-api.mjs`,
+          Node, no dependencies). The project folder looks like this: `api/` (Dockerfile + practice-api.mjs), `tests/` (Dockerfile
+          + smoke.py), `db/init.sql`, `db.env`, `compose.yaml`.'
+      - type: code
+        language: yaml
+        caption: compose.yaml
+        code: |
+          name: dcref
+
+          services:
+            db:
+              image: postgres:18
+              env_file: [db.env]                     # POSTGRES_USER / PASSWORD / DB
+              ports:
+                - "55480:5432"
+              volumes:
+                - dbdata:/var/lib/postgresql          # named volume: data survives "down"
+                - ./db/init.sql:/docker-entrypoint-initdb.d/init.sql:ro
+              healthcheck:
+                test: ["CMD-SHELL", "pg_isready -U qa -d qa"]
+                interval: 2s
+                timeout: 2s
+                retries: 20
+
+            api:
+              build:
+                context: ./api
+                args:
+                  NODE_VERSION: "24"
+              init: true
+              ports:
+                - "3480-3482:3480"                    # a range, so "--scale api=3" gets one host port each
+              depends_on:
+                db:
+                  condition: service_healthy
+
+            tests:
+              build:
+                context: ./tests
+                target: smoke
+              profiles: [test]                        # only started with --profile test (or by name)
+              environment:
+                API_BASE_URL: http://api:3480         # service name = host name on the compose network
+              volumes:
+                - ./results:/results
+              depends_on:
+                api:
+                  condition: service_healthy
+
+          volumes:
+            dbdata:
+      - type: code
+        language: text
+        caption: db.env
+        code: |
+          POSTGRES_USER=qa
+          POSTGRES_PASSWORD=qa-pass
+          POSTGRES_DB=qa
+      - type: code
+        language: sql
+        caption: db/init.sql
+        code: |
+          CREATE TABLE test_runs (
+            id         serial PRIMARY KEY,
+            suite      text NOT NULL,
+            passed     int  NOT NULL,
+            failed     int  NOT NULL,
+            started_at timestamptz NOT NULL DEFAULT now()
+          );
+          INSERT INTO test_runs (suite, passed, failed) VALUES ('smoke', 2, 0);
+      - type: heading
+        text: Worked example — the whole workflow
+      - type: code
+        language: bash
+        caption: compose-run.sh
+        code: |
+          # compose-run.sh — the compose workflow, start to finish
+          set -e
+          docker compose up -d --build --wait            # build, start db + api, wait until both are healthy
+          docker compose ps --format 'table {{.Service}}\t{{.Status}}\t{{.Ports}}'
+          docker compose --profile test run --rm --build tests   # run the smoke suite once; exit code = suite result
+          cat results/smoke.txt
+          docker compose exec -T db psql -U qa -d qa -tAc "SELECT suite, passed, failed FROM test_runs"
+          docker compose logs --tail 2 api
+          docker compose up -d --scale api=3 --wait      # three API replicas
+          docker compose ps api --format '{{.Name}} {{.Ports}}'
+          docker compose up -d --scale api=1 --wait
+          docker compose down                            # containers + network go, volume dbdata stays
+          docker volume ls --filter name=dcref --format '{{.Name}}'
+          docker compose down -v                         # also remove the named volume
+      - type: code
+        language: text
+        caption: Output (progress lines removed)
+        code: |
+          SERVICE   STATUS                   PORTS
+          api       Up 5 seconds (healthy)   0.0.0.0:3482->3480/tcp, [::]:3482->3480/tcp
+          db        Up 8 seconds (healthy)   0.0.0.0:55480->5432/tcp, [::]:55480->5432/tcp
+          PASS health returns 200
+          PASS three seed books
+          PASS health returns 200
+          PASS three seed books
+          smoke|2|0
+          api-1  | Practice API on http://localhost:3480
+          dcref-api-1 0.0.0.0:3482->3480/tcp, [::]:3482->3480/tcp
+          dcref-api-2 0.0.0.0:3480->3480/tcp, [::]:3480->3480/tcp
+          dcref-api-3 0.0.0.0:3481->3480/tcp, [::]:3481->3480/tcp
+          dcref_dbdata
+      - type: paragraph
+        text: 'Notes from the run: with a port range, each replica takes any free port from the range (here api-1 got 3482).
+          The PASS lines appear twice because `run` prints the container''s output and the script then prints `results/smoke.txt`.
+          `set -e` makes the script stop with the tests'' exit code if the suite fails.'
+      - type: callout
+        tone: warning
+        text: 'Our first run printed `FAIL three seed books` even after the test was fixed: `docker compose run` reuses an
+          already-built image. Use `run --build` (or `up --build`) so the test image contains your latest code.'
+    common_mistakes:
+      blocks:
+      - type: list
+        items:
+        - '`depends_on: [db]` without a condition — it waits for the container to start, not for the database to be ready.'
+        - Fixed host ports on a service you want to scale ("port is already allocated"); use a range or no host port.
+        - Forgetting `--build`, testing stale images.
+        - Leaving stacks running after CI jobs — always `down -v` in an always-run step.
+    exercises_beginner:
+      blocks:
+      - type: exercise
+        prompt: Start only db and api, wait until both are healthy, then show their status.
+        solution: '`docker compose up -d --wait db api` then `docker compose ps`.'
+      - type: exercise
+        prompt: Make the tests service start only when requested.
+        solution: '`profiles: [test]` on the service; run with `--profile test` or by naming it in `run`.'
+    interview_questions:
+      blocks:
+      - type: qa
+        items:
+        - q: How do you run integration tests with Docker Compose in CI?
+          a: '`up -d --build --wait` for dependencies, `run --rm tests` for the suite (exit code = result), collect reports
+            from a bind mount, and `down -v` always.'
+    topic_assessment:
+      blocks:
+      - type: qa
+        items:
+        - q: What does `--wait` do?
+          a: Waits until services are running/healthy before returning.
+        - q: Which file does `env_file` read?
+          a: A file of KEY=value lines injected as container environment variables.
+  intermediate:
+    internals:
+      blocks:
+      - type: paragraph
+        text: 'The project name (`name:` or folder name) prefixes containers, networks and volumes (`dcref-api-1`, `dcref_default`,
+          `dcref_dbdata`). Variable substitution `${VAR}` in compose.yaml comes from the shell or a `.env` file next to it
+          — different from `env_file`, which sets variables inside containers. `depends_on` conditions: `service_started`,
+          `service_healthy`, `service_completed_successfully` (good for one-shot migration/seed services).'
+    practical_implementation:
+      blocks:
+      - type: code
+        language: yaml
+        caption: compose.ci.yaml — override for CI
+        code: |
+          services:
+            api:
+              ports: !reset []                 # no host ports needed in CI
+            tests:
+              environment:
+                PYTEST_ADDOPTS: --junitxml=/results/junit.xml
+      - type: code
+        language: bash
+        caption: Use both files
+        code: |
+          docker compose -f compose.yaml -f compose.ci.yaml --profile test run --rm --build tests
+    scenarios:
+      blocks:
+      - type: qa
+        items:
+        - q: Two CI jobs on the same agent collide on container names and ports.
+          a: Give each job a unique project name (`-p job-$BUILD_ID`) and avoid fixed host ports in CI.
+    common_mistakes:
+      blocks:
+      - type: list
+        items:
+        - Putting secrets in compose.yaml committed to Git; use `.env` (ignored) or CI secrets.
+    exercises_intermediate:
+      blocks:
+      - type: exercise
+        prompt: Add a one-shot `seed` service that loads test data, and make the API wait for it to finish successfully.
+        solution: 'Service `seed` with `depends_on: db: condition: service_healthy`; in api `depends_on: seed: condition:
+          service_completed_successfully`.'
+    interview_questions:
+      blocks:
+      - type: qa
+        items:
+        - q: '`.env` vs `env_file`?'
+          a: '`.env` feeds `${VAR}` substitution in the compose file; `env_file` injects variables into the container.'

@@ -1,0 +1,157 @@
+slug: http-caching-headers
+title: 'HTTP Caching Headers: Cache-Control, Expires and Personal Data'
+summary: What Cache-Control directives mean (no-store, no-cache, private, public, max-age), how caching mistakes leak personal data or serve stale data, and how to test caching headers on every endpoint.
+baseDifficulty: intermediate
+estMinutes: 30
+technologies:
+- http
+- api-testing
+- java
+techVersionNote: HTTP/1.1 semantics per RFC 9110. Examples use curl and REST Assured 7.0.0 against the API lab (Node 18+). Not yet run (audit pending).
+provenance:
+  authorKind: ai
+  model: claude-opus-5-5
+  promptVersion: deep-api-2
+prerequisites:
+- slug: api-practice-labs-setup
+  strength: required
+- slug: http-basics
+  strength: required
+objectives:
+  beginner:
+  - Read and explain Cache-Control directives.
+  - Test that personal and token responses are not cacheable.
+references:
+- url: https://www.rfc-editor.org/rfc/rfc9111
+  title: RFC 9111 — HTTP Caching
+  publisher: IETF
+  isOfficial: true
+- url: https://developer.mozilla.org/en-US/docs/Web/HTTP/Headers
+  title: MDN — HTTP headers
+  publisher: Mozilla
+  isOfficial: false
+levels:
+  beginner:
+    what_is:
+      blocks:
+      - type: paragraph
+        text: 'Browsers, CDNs, proxies and mobile HTTP clients cache responses according to the **Cache-Control** header (and, in older systems, `Expires`). The server decides: `max-age=60` means "fresh for 60 seconds", `no-cache` means "you may store it but must check with me before reuse", `no-store` means "never store it", `private` means "only the user''s own client may store it, not shared caches".'
+    why_exists:
+      blocks:
+      - type: heading
+        text: When a tester uses this
+      - type: list
+        items:
+        - 'Endpoints that return personal data, tokens or money: must be `no-store` or at least `private`.'
+        - 'Catalogue and reference data: a sensible `max-age` improves speed.'
+        - Bugs where users see old data after an update.
+        - CDN configuration changes.
+    simple_explanation:
+      blocks:
+      - type: table
+        caption: Cache-Control directives
+        headers:
+        - Directive
+        - Meaning
+        - Use for
+        rows:
+        - - '`no-store`'
+          - Never store
+          - Tokens, personal data, payments
+        - - '`no-cache`'
+          - Store, but revalidate before each use
+          - Lists that change often
+        - - '`private`'
+          - Only the end client may store it
+          - Per-user pages
+        - - '`public`'
+          - Shared caches may store it
+          - Public catalogue data
+        - - '`max-age=N`'
+          - Fresh for N seconds
+          - Reference data
+        - - '`s-maxage=N`'
+          - Freshness for shared caches only
+          - CDN tuning
+      - type: callout
+        tone: warning
+        text: A response with personal data and `public` or a long `max-age` without `private` can be served by a CDN to the next user who asks for the same URL.
+    practical_implementation:
+      blocks:
+      - type: paragraph
+        text: 'Start the API lab first (`node api-lab.mjs`, port 3461) — see *API Practice Labs: Setup*.'
+      - type: code
+        language: java
+        caption: src/test/java/com/example/api/CachingHeadersTest.java
+        code: |+
+          package com.example.api;
+
+          import static io.restassured.RestAssured.given;
+          import static io.restassured.RestAssured.when;
+          import static org.hamcrest.Matchers.*;
+
+          import io.restassured.filter.session.SessionFilter;
+          import io.restassured.config.RestAssuredConfig;
+          import io.restassured.config.SessionConfig;
+          import org.junit.jupiter.api.Test;
+
+          class CachingHeadersTest extends LabTest {
+
+              @Test // Example 1: reference data may be cached for a minute
+              void productIsCacheableForOneMinute() {
+                  when().get("/products/1").then().header("Cache-Control", "max-age=60");
+              }
+
+              @Test // Example 2: lists must be revalidated
+              void listMustBeRevalidated() {
+                  when().get("/products").then().header("Cache-Control", containsString("no-cache"));
+              }
+
+              @Test // Example 3: personal data must never be stored by shared caches
+              void personalDataIsPrivateAndNotStored() {
+                  SessionFilter session = new SessionFilter();
+                  RestAssuredConfig sid = RestAssuredConfig.config().sessionConfig(new SessionConfig().sessionIdName("SID"));
+                  given().config(sid).filter(session).formParam("username", "alice").formParam("password", "alice-pass")
+                      .post("/session");
+                  given().config(sid).filter(session).when().get("/me")
+                      .then().statusCode(200)
+                      .header("Cache-Control", allOf(containsString("private"), containsString("no-store")));
+              }
+          }
+
+    common_mistakes:
+      blocks:
+      - type: list
+        items:
+        - '**Never looking at caching headers.** They are set per route and new routes often have none.'
+        - '**Testing only through REST Assured.** It does not cache; check headers, and reproduce stale-data bugs through the real CDN or browser.'
+        - '**`no-cache` thought to mean ''do not cache''.** It means ''revalidate''; `no-store` means do not store.'
+        - '**Caching error responses** (a cached 500 or 404 keeps failing after the fix).'
+    exercises_beginner:
+      blocks:
+      - type: exercise
+        prompt: List three endpoints in an online shop and the Cache-Control you would expect for each.
+        solution: |
+          - `GET /products/{id}` (public catalogue): `public, max-age=300`.
+          - `GET /basket` (per user): `private, no-store`.
+          - `POST /auth/login` response with a token: `no-store`.
+    interview_questions:
+      blocks:
+      - type: qa
+        items:
+        - q: no-cache versus no-store?
+          a: no-cache allows storing but requires revalidation before reuse; no-store forbids storing at all.
+        - q: Why must authenticated responses be private or no-store?
+          a: Shared caches could otherwise serve one user's data to another user.
+        - q: How would you test caching in a CDN?
+          a: Check headers on every route, then request the same URL as two users through the CDN and verify each gets their own data, and that updates appear within max-age.
+    topic_assessment:
+      blocks:
+      - type: qa
+        items:
+        - q: Directive for 'never store'?
+          a: '`no-store`.'
+        - q: Directive for 'only the user's own client may store'?
+          a: '`private`.'
+        - q: What does max-age=60 mean?
+          a: The response is fresh for 60 seconds.

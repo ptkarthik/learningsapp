@@ -1,0 +1,319 @@
+slug: sql-transactions-and-isolation
+title: 'SQL: Transactions, Savepoints and Isolation Levels'
+summary: BEGIN, COMMIT and ROLLBACK; how an error aborts a transaction; SAVEPOINT for partial undo; READ COMMITTED vs REPEATABLE
+  READ shown with two concurrent sessions; and a lost-update race caught by the database.
+baseDifficulty: intermediate
+estMinutes: 35
+technologies:
+- sql
+techVersionNote: PostgreSQL 18.7 (Docker image postgres:18) with psql. Every query and output shown was run on 2026-12-07
+  against the shop schema.
+provenance:
+  authorKind: ai
+  model: claude-opus-5-5
+  promptVersion: deep-devops-1
+prerequisites:
+- slug: sql-select-and-filtering
+  strength: recommended
+objectives:
+  beginner:
+  - Group statements into a transaction and roll back.
+  - Use savepoints.
+  intermediate:
+  - Explain isolation levels with a real two-session example.
+  - Test concurrency bugs like lost updates.
+references:
+- url: https://www.postgresql.org/docs/18/tutorial-transactions.html
+  title: Transactions tutorial
+  publisher: PostgreSQL
+  isOfficial: true
+- url: https://www.postgresql.org/docs/18/transaction-iso.html
+  title: Transaction isolation
+  publisher: PostgreSQL
+  isOfficial: true
+- url: https://www.postgresql.org/docs/18/sql-savepoint.html
+  title: SAVEPOINT
+  publisher: PostgreSQL
+  isOfficial: true
+levels:
+  beginner:
+    what_is:
+      blocks:
+      - type: paragraph
+        text: A transaction groups statements so they all succeed or none do (atomicity). Isolation decides what a transaction
+          sees of other transactions' changes while it runs.
+    why_exists:
+      blocks:
+      - type: paragraph
+        text: Money, stock and order state must never be half-updated, and two users buying the last item must not both succeed.
+      - type: callout
+        tone: tip
+        text: Rolling back test data changes, testing concurrent purchases, understanding flaky tests that read data another
+          test is changing.
+        title: When a tester uses this
+    analogy:
+      blocks:
+      - type: paragraph
+        text: 'A bank transfer: the debit and the credit happen together or not at all; and two cashiers must not both hand
+          out the last €100.'
+    simple_explanation:
+      blocks:
+      - type: table
+        headers:
+        - Command / level
+        - Effect
+        rows:
+        - - '`BEGIN` … `COMMIT`'
+          - Make changes permanent together
+        - - '`ROLLBACK`'
+          - Undo everything since BEGIN
+        - - '`SAVEPOINT s` / `ROLLBACK TO s`'
+          - Undo part
+        - - READ COMMITTED (default)
+          - Each statement sees data committed before it started
+        - - REPEATABLE READ
+          - The whole transaction sees one snapshot
+        - - SERIALIZABLE
+          - As if transactions ran one after another; may abort to guarantee it
+    practical_implementation:
+      blocks:
+      - type: callout
+        tone: note
+        text: Each worked example starts from a freshly loaded `shop-schema.sql` (from the SELECT and filtering lesson). Run
+          it again before an example if earlier statements changed data.
+      - type: heading
+        text: Worked example 1 — ROLLBACK undoes everything
+      - type: code
+        language: sql
+        caption: Query
+        code: |
+          BEGIN;
+          UPDATE products SET stock_qty = stock_qty - 1 WHERE id = 3;
+          INSERT INTO orders VALUES (107, 2, 'NEW', '2026-12-07', NULL);
+          INSERT INTO order_items VALUES (107, 3, 1, 220.00);
+          SELECT stock_qty FROM products WHERE id = 3;
+          ROLLBACK;
+          SELECT stock_qty, (SELECT count(*) FROM orders WHERE id = 107) AS order_107 FROM products WHERE id = 3;
+      - type: code
+        language: text
+        caption: Output
+        code: |
+          BEGIN
+          UPDATE 1
+          INSERT 0 1
+          INSERT 0 1
+           stock_qty
+          -----------
+                   3
+          (1 row)
+
+          ROLLBACK
+           stock_qty | order_107
+          -----------+-----------
+                   4 |         0
+          (1 row)
+      - type: heading
+        text: Worked example 2 — one error aborts the transaction
+      - type: code
+        language: sql
+        caption: Query
+        code: |
+          BEGIN;
+          INSERT INTO orders VALUES (108, 2, 'NEW', '2026-12-07', NULL);
+          INSERT INTO order_items VALUES (108, 1, 0, 40.00);       -- qty 0 breaks CHECK
+          SELECT 1;                                                 -- refused: transaction is aborted
+          COMMIT;                                                   -- becomes ROLLBACK
+          SELECT count(*) AS order_108 FROM orders WHERE id = 108;
+      - type: code
+        language: text
+        caption: Output
+        code: |
+          BEGIN
+          INSERT 0 1
+          ERROR:  new row for relation "order_items" violates check constraint "order_items_qty_check"
+          DETAIL:  Failing row contains (108, 1, 0, 40.00).
+          ERROR:  current transaction is aborted, commands ignored until end of transaction block
+          ROLLBACK
+           order_108
+          -----------
+                   0
+          (1 row)
+      - type: heading
+        text: Worked example 3 — savepoint
+      - type: code
+        language: sql
+        caption: Query
+        code: |
+          BEGIN;
+          INSERT INTO orders VALUES (109, 2, 'NEW', '2026-12-07', NULL);
+          SAVEPOINT before_items;
+          INSERT INTO order_items VALUES (109, 1, 0, 40.00);
+          ROLLBACK TO SAVEPOINT before_items;
+          INSERT INTO order_items VALUES (109, 1, 1, 40.00);
+          COMMIT;
+          SELECT o.id, oi.qty FROM orders o JOIN order_items oi ON oi.order_id = o.id WHERE o.id = 109;
+          SHOW transaction_isolation;
+      - type: code
+        language: text
+        caption: Output
+        code: |
+          BEGIN
+          INSERT 0 1
+          SAVEPOINT
+          ERROR:  new row for relation "order_items" violates check constraint "order_items_qty_check"
+          DETAIL:  Failing row contains (109, 1, 0, 40.00).
+          ROLLBACK
+          INSERT 0 1
+          COMMIT
+           id  | qty
+          -----+-----
+           109 |   1
+          (1 row)
+
+           transaction_isolation
+          -----------------------
+           read committed
+          (1 row)
+      - type: heading
+        text: Worked example 4 — two sessions, two isolation levels
+      - type: code
+        language: bash
+        caption: isolation.sh
+        code: |
+          # isolation.sh — session A reads twice; session B inserts an order in between
+          psql_a() { docker exec -i ddo-pg psql -X -q -U qa -d shop "$@"; }
+          for level in "READ COMMITTED" "REPEATABLE READ"; do
+            (sleep 1; psql_a -c "INSERT INTO orders VALUES (300, 4, 'NEW', '2026-12-07', NULL)") &
+            psql_a -tA <<SQL
+          BEGIN ISOLATION LEVEL $level;
+          SELECT '$level first read:  ' || count(*) FROM orders;
+          SELECT pg_sleep(2);
+          SELECT '$level second read: ' || count(*) FROM orders;
+          COMMIT;
+          SQL
+            wait
+            psql_a -c "DELETE FROM orders WHERE id = 300"
+          done
+      - type: code
+        language: text
+        caption: Output
+        code: |
+          READ COMMITTED first read:  6
+          READ COMMITTED second read: 7
+          REPEATABLE READ first read:  6
+          REPEATABLE READ second read: 6
+      - type: paragraph
+        text: Session B inserted order 300 after A's first read. Under READ COMMITTED A's second read sees it (a non-repeatable/phantom
+          read); under REPEATABLE READ A keeps its snapshot.
+      - type: heading
+        text: Worked example 5 — the lost-update race
+      - type: code
+        language: bash
+        caption: lost-update.sh
+        code: |
+          # lost-update.sh — two sessions both sell the last monitors (stock 4)
+          psql_a() { docker exec -i ddo-pg psql -X -q -U qa -d shop "$@"; }
+          psql_a -c "UPDATE products SET stock_qty = 4 WHERE id = 3"
+          run() {  # $1 = session name, $2 = how many to sell
+            psql_a -tA <<SQL
+          BEGIN ISOLATION LEVEL REPEATABLE READ;
+          SELECT pg_sleep(0.5);
+          UPDATE products SET stock_qty = stock_qty - $2 WHERE id = 3 AND stock_qty >= $2;
+          SELECT pg_sleep(1);
+          COMMIT;
+          SQL
+          }
+          run A 3 > a.txt 2>&1 & run B 3 > b.txt 2>&1 & wait
+          grep -h -m1 ERROR a.txt b.txt
+          psql_a -tAc "SELECT 'stock now: ' || stock_qty FROM products WHERE id = 3"
+      - type: code
+        language: text
+        caption: Output
+        code: |
+          ERROR:  could not serialize access due to concurrent update
+          stock now: 1
+      - type: paragraph
+        text: Both sessions tried to sell 3 of the 4 monitors. One succeeded (stock 1); the other got a serialization error
+          and must retry — whereupon `stock_qty >= 3` is false. The guard in the WHERE plus a proper isolation level prevents
+          overselling.
+    common_mistakes:
+      blocks:
+      - type: list
+        items:
+        - Forgetting COMMIT in a psql session and wondering why the app does not see your test data.
+        - Long open transactions in test tools holding locks and blocking the app.
+        - Assuming the default isolation prevents all anomalies.
+        - Not retrying serialization failures (SQLSTATE 40001) in application code — test for it.
+    exercises_beginner:
+      blocks:
+      - type: exercise
+        prompt: Insert an order and its items so that either both exist or neither.
+        solution: '`BEGIN; INSERT INTO orders …; INSERT INTO order_items …; COMMIT;`'
+      - type: exercise
+        prompt: After an error inside BEGIN, what does COMMIT do?
+        solution: It performs a ROLLBACK.
+    interview_questions:
+      blocks:
+      - type: qa
+        items:
+        - q: What are the ACID properties?
+          a: Atomicity, Consistency, Isolation, Durability.
+        - q: How would you test a race condition like double booking?
+          a: Fire concurrent requests (threads or parallel sessions) for the last unit and assert exactly one succeeds and
+            stock never goes negative.
+    topic_assessment:
+      blocks:
+      - type: qa
+        items:
+        - q: Default isolation level in PostgreSQL?
+          a: READ COMMITTED.
+        - q: Which error did the losing session get?
+          a: could not serialize access due to concurrent update (SQLSTATE 40001).
+  intermediate:
+    internals:
+      blocks:
+      - type: paragraph
+        text: 'PostgreSQL implements isolation with MVCC snapshots: readers never block writers. READ UNCOMMITTED behaves
+          like READ COMMITTED (no dirty reads in Postgres). Under READ COMMITTED a concurrent UPDATE waits for the other transaction
+          and then re-checks its WHERE on the new row version; under REPEATABLE READ it fails with a serialization error instead.
+          Deadlocks are detected after `deadlock_timeout` and one transaction is aborted (SQLSTATE 40P01).'
+    practical_implementation:
+      blocks:
+      - type: code
+        language: sql
+        caption: Lock a row explicitly (pessimistic)
+        code: |
+          BEGIN;
+          SELECT stock_qty FROM products WHERE id = 3 FOR UPDATE;   -- others wait here
+          UPDATE products SET stock_qty = stock_qty - 1 WHERE id = 3;
+          COMMIT;
+      - type: code
+        language: sql
+        caption: Who is blocking whom
+        code: |
+          SELECT pid, pg_blocking_pids(pid) AS blocked_by, state, left(query, 60) FROM pg_stat_activity WHERE datname = 'shop';
+    scenarios:
+      blocks:
+      - type: qa
+        items:
+        - q: Under load, some checkouts fail with 500 and logs show SQLSTATE 40001.
+          a: Serialization failures are expected under REPEATABLE READ/SERIALIZABLE; the app must retry. File a bug if it
+            does not, and add a concurrent test.
+    common_mistakes:
+      blocks:
+      - type: list
+        items:
+        - Testing concurrency with sequential requests — use real parallelism.
+    exercises_intermediate:
+      blocks:
+      - type: exercise
+        prompt: Produce a deadlock with two sessions updating products 1 and 2 in opposite orders.
+        solution: 'Session A: BEGIN; UPDATE id 1; (pause) UPDATE id 2. Session B: BEGIN; UPDATE id 2; UPDATE id 1. One gets
+          `deadlock detected`.'
+    interview_questions:
+      blocks:
+      - type: qa
+        items:
+        - q: Optimistic vs pessimistic locking?
+          a: 'Optimistic: detect conflicts at write (version column or serialization error) and retry; pessimistic: lock rows
+            up front with SELECT … FOR UPDATE.'

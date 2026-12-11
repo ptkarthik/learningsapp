@@ -1,0 +1,330 @@
+slug: playwright-fill-vs-press-sequentially
+title: 'Typing in Playwright: fill versus pressSequentially'
+summary: 'How to put text into fields: fill, clear, pressSequentially with delay, text areas, read-only fields, autosuggest
+  boxes that need real keystrokes, and date, number and range inputs.'
+baseDifficulty: intermediate
+estMinutes: 30
+technologies:
+- playwright
+- typescript
+techVersionNote: '@playwright/test 1.65.2 with bundled Chromium, Node.js 24, Windows 11; practice web (port 3450) and practice
+  widgets (port 3453) started by webServer. Examples run.'
+provenance:
+  authorKind: ai
+  model: claude-opus-5-5
+  promptVersion: deep-playwright-2
+prerequisites:
+- slug: playwright-role-locators
+  strength: recommended
+objectives:
+  beginner:
+  - Fill and clear text fields.
+  - Choose fill or pressSequentially.
+  intermediate:
+  - Handle autosuggest and masked inputs.
+  - Fill date and range inputs in their required format.
+references:
+- url: https://playwright.dev/docs/input
+  title: Actions
+  publisher: Playwright
+  isOfficial: true
+- url: https://playwright.dev/docs/actionability
+  title: Auto-waiting and actionability
+  publisher: Playwright
+  isOfficial: true
+- url: https://playwright.dev/docs/api/class-locator#locator-fill
+  title: locator.fill
+  publisher: Playwright
+  isOfficial: true
+- url: https://playwright.dev/docs/api/class-locator#locator-press-sequentially
+  title: locator.pressSequentially
+  publisher: Playwright
+  isOfficial: true
+levels:
+  beginner:
+    what_is:
+      blocks:
+      - type: paragraph
+        text: '`fill(value)` focuses a field and sets its whole value at once, firing one `input` event. `pressSequentially(text,
+          { delay })` types character by character, firing key events for each. `clear()` empties a field.'
+    why_exists:
+      blocks:
+      - type: paragraph
+        text: Most forms only care about the final value, so `fill` is fast and exact. Some widgets react to each key — autosuggest,
+          masked phone fields, character counters, rich editors — and only real keystrokes exercise them the way users do.
+    analogy:
+      blocks:
+      - type: paragraph
+        text: '`fill` is pasting a whole address into a box; `pressSequentially` is typing it on the keyboard while the page
+          watches every key.'
+    simple_explanation:
+      blocks:
+      - type: table
+        headers:
+        - Use
+        - For
+        rows:
+        - - '`fill`'
+          - Text, email, password, textarea, date (`yyyy-mm-dd`), number, range
+        - - '`pressSequentially`'
+          - Autosuggest, input masks, key counters, editors that ignore programmatic values
+        - - '`clear`'
+          - Empty a field (same as `fill('')`)
+    practical_implementation:
+      blocks:
+      - type: paragraph
+        text: 'Setup for every example in this lesson: one npm project with `@playwright/test`, the practice web shop (`practice-web.mjs`,
+          from the Selenium introduction lesson) and the practice widgets site (`practice-widgets.mjs`, published with the
+          Selenium deep-dive lessons) next to this config. `webServer` starts both. Install with `npm install` and `npx playwright
+          install chromium`, run with `npx playwright test`.'
+      - type: code
+        language: json
+        caption: package.json
+        code: |
+          {
+            "name": "playwright-deep-practice",
+            "private": true,
+            "scripts": {
+              "test": "playwright test"
+            },
+            "devDependencies": {
+              "@playwright/test": "1.65.2",
+              "@types/node": "26.6.11"
+            }
+          }
+      - type: code
+        language: typescript
+        caption: playwright.config.ts
+        code: |
+          import { defineConfig, devices } from '@playwright/test';
+
+          export default defineConfig({
+            testDir: './tests',
+            fullyParallel: true,
+            reporter: 'list',
+            use: { baseURL: 'http://localhost:3450', trace: 'retain-on-failure' },
+            webServer: [
+              { command: 'node practice-web.mjs', url: 'http://localhost:3450', env: { PORT: '3450' }, reuseExistingServer: !process.env.CI },
+              { command: 'node practice-widgets.mjs', url: 'http://localhost:3453', env: { PORT: '3453' }, reuseExistingServer: !process.env.CI },
+            ],
+            projects: [{ name: 'chromium', use: { ...devices['Desktop Chrome'] } }],
+          });
+      - type: paragraph
+        text: fill replaces "initial" with "asha"; the page's character counter updated to 4 from the single input event.
+          Text areas accept new lines.
+      - type: code
+        language: typescript
+        caption: Worked example 1 — fill replaces the whole value in one input event
+        code: |
+          test('fill replaces the whole value in one input event', async ({ page }) => {
+            await page.goto(`${W}/forms`);
+            const user = page.getByLabel('Username');
+            await expect(user).toHaveValue('initial');
+            await user.fill('asha');
+            await expect(user).toHaveValue('asha');
+            await expect(page.locator('#typed-count')).toHaveText('4');
+            await page.getByLabel('Bio').fill('Line one\nLine two'); // textareas keep new lines
+            await expect(page.getByLabel('Bio')).toHaveValue('Line one\nLine two');
+          });
+      - type: paragraph
+        text: clear empties a field; `toBeEmpty` checks it.
+      - type: code
+        language: typescript
+        caption: Worked example 2 — clear empties a field
+        code: |
+          test('clear empties a field', async ({ page }) => {
+            await page.goto(`${W}/forms`);
+            await page.getByLabel('Username').clear();
+            await expect(page.getByLabel('Username')).toBeEmpty();
+          });
+      - type: paragraph
+        text: 'fill refuses read-only (and disabled) fields: the error says "element is not editable". This is useful — a
+          test proves the field really is read-only.'
+      - type: code
+        language: typescript
+        caption: Worked example 3 — fill fails on read-only and disabled fields
+        code: |
+          test('fill fails on read-only and disabled fields', async ({ page }) => {
+            await page.goto(`${W}/forms`);
+            const error = await page.getByLabel('Read-only code').fill('X', { timeout: 1000 }).catch((e) => e);
+            expect(error.message).toContain('element is not editable');
+          });
+      - type: paragraph
+        text: 'pressSequentially sends one key per character. Note the key log: "Q A !" — the characters are typed as they
+          are, without separate Shift key presses.'
+      - type: code
+        language: typescript
+        caption: Worked example 4 — pressSequentially types key by key, with a delay if needed
+        code: |
+          test('pressSequentially types key by key, with a delay if needed', async ({ page }) => {
+            await page.goto(`${W}/keys`);
+            await page.getByLabel('Type here').pressSequentially('QA!', { delay: 30 });
+            // each character is sent as its own key; no separate Shift key presses are generated
+            await expect(page.locator('#key-log')).toHaveText('Q A !');
+          });
+      - type: paragraph
+        text: 'Autosuggest needs keystrokes: typing "Ber" triggers the debounced search, then the suggestion is clicked.'
+      - type: code
+        language: typescript
+        caption: Worked example 5 — autosuggest needs real keystrokes
+        code: |
+          test('autosuggest needs real keystrokes', async ({ page }) => {
+            await page.goto(`${W}/autosuggest`);
+            const city = page.getByRole('combobox', { name: 'City' });
+            await city.pressSequentially('Ber');
+            await page.getByRole('option', { name: 'Berlin' }).click();
+            await expect(page.locator('#chosen-city')).toHaveText('Berlin');
+          });
+      - type: paragraph
+        text: 'Special inputs: a date input is always filled as `yyyy-mm-dd` regardless of how the browser displays it; a
+          range input accepts its numeric value as text.'
+      - type: code
+        language: typescript
+        caption: Worked example 6 — date, number and range inputs take fill with their own formats
+        code: |
+          test('date, number and range inputs take fill with their own formats', async ({ page }) => {
+            await page.goto(`${W}/datepicker`);
+            await page.getByLabel('Native date').fill('2026-12-24'); // always yyyy-mm-dd, whatever the display format
+            await expect(page.locator('#native-value')).toHaveText('2026-12-24');
+            await page.goto(`${W}/slider`);
+            await page.getByLabel('Native range').fill('7');
+            await expect(page.locator('#range-value')).toHaveText('7');
+          });
+      - type: paragraph
+        text: 'The complete file, ready to run:'
+      - type: code
+        language: typescript
+        caption: tests/fill-and-press-sequentially.spec.ts
+        code: |
+          import { test, expect } from '@playwright/test';
+
+          const W = 'http://localhost:3453';
+
+          test('fill replaces the whole value in one input event', async ({ page }) => {
+            await page.goto(`${W}/forms`);
+            const user = page.getByLabel('Username');
+            await expect(user).toHaveValue('initial');
+            await user.fill('asha');
+            await expect(user).toHaveValue('asha');
+            await expect(page.locator('#typed-count')).toHaveText('4');
+            await page.getByLabel('Bio').fill('Line one\nLine two'); // textareas keep new lines
+            await expect(page.getByLabel('Bio')).toHaveValue('Line one\nLine two');
+          });
+
+          test('clear empties a field', async ({ page }) => {
+            await page.goto(`${W}/forms`);
+            await page.getByLabel('Username').clear();
+            await expect(page.getByLabel('Username')).toBeEmpty();
+          });
+
+          test('fill fails on read-only and disabled fields', async ({ page }) => {
+            await page.goto(`${W}/forms`);
+            const error = await page.getByLabel('Read-only code').fill('X', { timeout: 1000 }).catch((e) => e);
+            expect(error.message).toContain('element is not editable');
+          });
+
+          test('pressSequentially types key by key, with a delay if needed', async ({ page }) => {
+            await page.goto(`${W}/keys`);
+            await page.getByLabel('Type here').pressSequentially('QA!', { delay: 30 });
+            // each character is sent as its own key; no separate Shift key presses are generated
+            await expect(page.locator('#key-log')).toHaveText('Q A !');
+          });
+
+          test('autosuggest needs real keystrokes', async ({ page }) => {
+            await page.goto(`${W}/autosuggest`);
+            const city = page.getByRole('combobox', { name: 'City' });
+            await city.pressSequentially('Ber');
+            await page.getByRole('option', { name: 'Berlin' }).click();
+            await expect(page.locator('#chosen-city')).toHaveText('Berlin');
+          });
+
+          test('date, number and range inputs take fill with their own formats', async ({ page }) => {
+            await page.goto(`${W}/datepicker`);
+            await page.getByLabel('Native date').fill('2026-12-24'); // always yyyy-mm-dd, whatever the display format
+            await expect(page.locator('#native-value')).toHaveText('2026-12-24');
+            await page.goto(`${W}/slider`);
+            await page.getByLabel('Native range').fill('7');
+            await expect(page.locator('#range-value')).toHaveText('7');
+          });
+      - type: table
+        caption: When a tester uses these
+        headers:
+        - Method
+        - When a tester uses it
+        - Typical failure
+        rows:
+        - - fill
+          - Almost every field
+          - Field read-only or disabled → "element is not editable" after the timeout
+        - - pressSequentially
+          - Autosuggest, masks, counters
+          - Slow suites when used everywhere; flaky if the page drops keys while busy (add a small delay)
+        - - clear
+          - Edit forms, validation of empty fields
+          - Framework re-fills the default on blur — assert after blur
+        - - fill on date
+          - Booking and form dates
+          - Typing the display format (`24/12/2026`) instead of `2026-12-24`
+    common_mistakes:
+      blocks:
+      - type: list
+        items:
+        - Using `pressSequentially` for every field "to be realistic" — slower with no extra coverage.
+        - Using `fill` on an autosuggest and waiting for suggestions that never appear.
+        - Clicking into a field before `fill` — not needed, fill focuses it.
+        - Using the old `type()` method — it is deprecated in favour of `pressSequentially`.
+    exercises_beginner:
+      blocks:
+      - type: exercise
+        prompt: On `/forms`, replace the bio with two lines and assert the value.
+        solution: '`await page.getByLabel(''Bio'').fill(''a\nb''); await expect(page.getByLabel(''Bio'')).toHaveValue(''a\nb'');`'
+      - type: exercise
+        prompt: On `/autosuggest`, choose "Bangkok" by typing.
+        solution: '`await city.pressSequentially(''Bang''); await page.getByRole(''option'', { name: ''Bangkok'' }).click();`'
+    topic_assessment:
+      blocks:
+      - type: qa
+        items:
+        - q: How many input events does fill fire?
+          a: One.
+        - q: What format does fill need for `<input type="date">`?
+          a: '`yyyy-mm-dd`.'
+        - q: Which method replaced the deprecated type()?
+          a: '`pressSequentially`.'
+  intermediate:
+    internals:
+      blocks:
+      - type: paragraph
+        text: '`fill` waits for the element to be visible, enabled and editable, focuses it, selects existing content and
+          inserts the new value through the browser''s editing path, so frameworks (React, Angular, Vue) see a normal `input`
+          event. `pressSequentially` dispatches keydown/keypress/input/keyup per character through the input pipeline, exactly
+          like a keyboard.'
+    practical_implementation:
+      blocks:
+      - type: steps
+        items:
+        - title: Default to fill
+          text: Use it in page objects for all ordinary fields.
+        - title: Mark the exceptions
+          text: A `typeSlowly` page-object method for the few widgets that need keys, with a comment why.
+        - title: Wait for the effect, not the time
+          text: After typing into an autosuggest, wait for the options or the network response.
+    scenarios:
+      blocks:
+      - type: qa
+        items:
+        - q: A phone field with a mask "(___) ___-____" ends up empty after fill.
+          a: The mask listens to key events and rejects programmatic values; use `pressSequentially`.
+        - q: A React form shows the old value after fill in an old app.
+          a: Very old custom inputs may not react to input events; type with pressSequentially and report the component as
+            fragile.
+    common_mistakes:
+      blocks:
+      - type: list
+        items:
+        - Using `delay` everywhere to "stabilise" tests — find the real wait instead.
+    exercises_intermediate:
+      blocks:
+      - type: exercise
+        prompt: Prove that the read-only code field cannot be edited, in one assertion.
+        solution: '`await expect(page.getByLabel(''Read-only code'')).not.toBeEditable();`'

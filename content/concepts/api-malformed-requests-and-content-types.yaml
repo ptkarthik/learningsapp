@@ -1,0 +1,191 @@
+slug: api-malformed-requests-and-content-types
+title: 'API Negative Testing: Malformed Requests, Content Types and Encodings'
+summary: How to test what happens when requests are broken at the HTTP level — malformed JSON, wrong or missing Content-Type, wrong charset, duplicate keys, huge or deeply nested bodies, bad methods and paths — and what responses are acceptable.
+baseDifficulty: intermediate
+estMinutes: 30
+technologies:
+- api-testing
+- java
+techVersionNote: REST Assured 7.0.0 (json-path-gpath, xml-path-gpath), Jackson 2.23.0, JUnit 6.1.3, Java 17+. Written for the API labs; not yet run (audit pending).
+provenance:
+  authorKind: ai
+  model: claude-opus-5-5
+  promptVersion: deep-api-2
+prerequisites:
+- slug: api-practice-labs-setup
+  strength: required
+- slug: http-4xx-client-error-status-codes
+  strength: recommended
+objectives:
+  beginner:
+  - Send malformed bodies and wrong content types.
+  - Test encoding and size problems.
+  - Make sure no malformed input causes a 5xx.
+references:
+- url: https://www.rfc-editor.org/rfc/rfc9110
+  title: RFC 9110 — HTTP Semantics
+  publisher: IETF
+  isOfficial: true
+- url: https://www.rfc-editor.org/rfc/rfc8259
+  title: RFC 8259 — The JSON Data Interchange Format
+  publisher: IETF
+  isOfficial: true
+- url: https://owasp.org/API-Security/editions/2023/en/0x11-t10/
+  title: OWASP API Security Top 10 (2023)
+  publisher: OWASP
+  isOfficial: true
+levels:
+  beginner:
+    what_is:
+      blocks:
+      - type: paragraph
+        text: 'Validation tests send well-formed JSON with bad values. **Malformed-request tests** go one level lower: JSON with a missing brace, a body labelled as XML, a form instead of JSON, an empty body, a 5 MB body, an object nested 10,000 levels deep. Real clients, proxies and attackers send all of these. The API must answer with a 4xx (400, 413, 415) and stay healthy — never a 500, a hang or a crash.'
+    why_exists:
+      blocks:
+      - type: heading
+        text: When a tester uses this
+      - type: list
+        items:
+        - Every endpoint that accepts a body.
+        - Hardening before public release.
+        - After changing frameworks, parsers or gateways.
+        - Fuzzing campaigns (automated generation of broken input).
+    simple_explanation:
+      blocks:
+      - type: table
+        caption: Malformed cases
+        headers:
+        - Case
+        - Example
+        - Expected
+        rows:
+        - - Broken JSON
+          - '`{"name": "x",`'
+          - '400'
+        - - Wrong JSON type
+          - '`[]`, `"text"`, `null`, `42`'
+          - '400'
+        - - Empty body
+          - 'Content-Length: 0'
+          - '400'
+        - - No Content-Type
+          - '-'
+          - 415 (or 400)
+        - - Wrong Content-Type
+          - text/plain, application/xml
+          - '415'
+        - - Form instead of JSON
+          - name=x&price=1
+          - '415'
+        - - Wrong charset
+          - Latin-1 bytes labelled UTF-8
+          - 400 or replacement characters, never 500
+        - - Too large
+          - '> limit'
+          - '413'
+        - - Deep nesting
+          - 10,000 nested arrays
+          - 400/413, no crash
+        - - Duplicate keys
+          - '`{"price":1,"price":-5}`'
+          - Consistent, documented behaviour
+    practical_implementation:
+      blocks:
+      - type: paragraph
+        text: 'Start the API lab first (`node api-lab.mjs`, port 3461) — see *API Practice Labs: Setup*.'
+      - type: code
+        language: java
+        caption: src/test/java/com/example/api/MalformedRequestTest.java
+        code: |
+          package com.example.api;
+
+          import static io.restassured.RestAssured.*;
+          import static org.hamcrest.Matchers.*;
+          import static org.junit.jupiter.api.Assertions.*;
+
+          import io.restassured.http.ContentType;
+          import org.junit.jupiter.api.Test;
+          import org.junit.jupiter.params.ParameterizedTest;
+          import org.junit.jupiter.params.provider.ValueSource;
+
+          class MalformedRequestTest extends LabTest {
+
+              @ParameterizedTest(name = "body: {0}") // Example 1: broken and wrongly-typed JSON
+              @ValueSource(strings = {"{", "{\"name\": \"x\",", "[]", "\"text\"", "null", "42", "{\"name\": }", "", " "})
+              void malformedJson(String body) {
+                  given().contentType(ContentType.JSON).body(body)
+                      .when().post("/products").then().statusCode(both(greaterThanOrEqualTo(400)).and(lessThan(500)));
+              }
+
+              @ParameterizedTest(name = "content type {0}") // Example 2: wrong content types
+              @ValueSource(strings = {"text/plain", "application/xml", "application/x-www-form-urlencoded", "multipart/form-data; boundary=x"})
+              void wrongContentType(String type) {
+                  given().contentType(type).body("name=Mug&price=1")
+                      .when().post("/products").then().statusCode(415);
+              }
+
+              @Test // Example 3: too large
+              void tooLarge() {
+                  given().contentType(ContentType.JSON).body("{\"name\":\"" + "x".repeat(50_000) + "\"}")
+                      .when().post("/products").then().statusCode(413).body("limitBytes", equalTo(10240));
+              }
+
+              @Test // Example 4: deep nesting (below the size limit)
+              void deepNesting() {
+                  String deep = "[".repeat(3000) + "]".repeat(3000);
+                  given().contentType(ContentType.JSON).body(deep)
+                      .when().post("/products").then().statusCode(lessThan(500));
+                  get("/health").then().statusCode(200);     // still alive
+              }
+
+              @Test // Example 5: duplicate keys — document what the API does
+              void duplicateKeys() {
+                  given().contentType(ContentType.JSON)
+                      .body("{\"name\":\"Mug\",\"category\":\"home\",\"price\":1,\"price\":-5,\"stock\":1}")
+                      .when().post("/products").then().statusCode(400);   // JSON.parse keeps the last value: -5 is invalid
+              }
+
+              @Test // Example 6: unknown paths and methods
+              void unknownRoutes() {
+                  get("/productz").then().statusCode(404).contentType("application/problem+json");
+                  given().contentType(ContentType.JSON).body("{}").patch("/products").then().statusCode(405);
+              }
+          }
+    common_mistakes:
+      blocks:
+      - type: list
+        items:
+        - '**Assuming the framework handles it.** Default error handlers often return 500 or HTML error pages for parse errors.'
+        - '**Only testing through tools that always send valid JSON.** Use raw strings.'
+        - '**Not checking the service is still healthy** after nasty input.'
+        - '**Duplicate keys ignored.** Different parsers keep the first or last value — a classic source of security bypasses between gateway and service.'
+    exercises_beginner:
+      blocks:
+      - type: exercise
+        prompt: Send JSON with a byte-order mark (BOM) at the start. What would you expect, and how would you send it?
+        solution: |
+          ```java
+          given().contentType("application/json").body("\uFEFF{\"name\":\"Mug\",\"category\":\"home\",\"price\":1,\"stock\":1}")
+              .post("/products").then().statusCode(anyOf(is(201), is(400)));
+          ```
+          RFC 8259 says implementations must not add a BOM but may ignore one. Either 201 (ignored) or 400 is acceptable if documented; 500 is a bug.
+    interview_questions:
+      blocks:
+      - type: qa
+        items:
+        - q: What status codes fit malformed requests?
+          a: 400 for unparsable or wrongly-shaped bodies, 413 for too large, 415 for unsupported media types, 405/404 for wrong methods and paths.
+        - q: Why test deeply nested JSON?
+          a: Recursive parsers can run out of stack or CPU, crashing the service — a denial-of-service risk.
+        - q: Why do duplicate JSON keys matter for security?
+          a: A gateway and a service may read different values for the same key, so a check in one can be bypassed in the other.
+    topic_assessment:
+      blocks:
+      - type: qa
+        items:
+        - q: Status for an unsupported Content-Type?
+          a: '415.'
+        - q: Status for an oversized body?
+          a: '413.'
+        - q: Acceptable status range for any malformed input?
+          a: 4xx — never 5xx.

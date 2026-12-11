@@ -1,0 +1,226 @@
+slug: sql-inner-join
+title: 'SQL: INNER JOIN'
+summary: 'Combine rows from related tables with INNER JOIN: join conditions on keys, three-table joins, extra conditions,
+  the fan-out effect on counts, and using joins to check data consistency.'
+baseDifficulty: beginner
+estMinutes: 25
+technologies:
+- sql
+techVersionNote: PostgreSQL 18.7 (Docker image postgres:18) with psql. Every query and output shown was run on 2026-12-07
+  against the shop schema.
+provenance:
+  authorKind: ai
+  model: claude-opus-5-5
+  promptVersion: deep-devops-1
+prerequisites:
+- slug: sql-select-and-filtering
+  strength: recommended
+objectives:
+  beginner:
+  - Join two and three tables on keys.
+  - Explain which rows an inner join drops.
+  intermediate:
+  - Recognise join fan-out.
+  - Use joins to verify stored values.
+references:
+- url: https://www.postgresql.org/docs/18/queries-table-expressions.html#QUERIES-JOIN
+  title: Joined tables
+  publisher: PostgreSQL
+  isOfficial: true
+- url: https://www.postgresql.org/docs/18/tutorial-join.html
+  title: Joins between tables (tutorial)
+  publisher: PostgreSQL
+  isOfficial: true
+levels:
+  beginner:
+    what_is:
+      blocks:
+      - type: paragraph
+        text: '`INNER JOIN` (or just `JOIN`) returns a row for every pair of rows from both tables that satisfy the ON condition.
+          Rows without a partner are dropped.'
+    why_exists:
+      blocks:
+      - type: paragraph
+        text: 'Data is spread over tables (orders, items, products). Checks need it together: what was ordered, at what price,
+          by whom.'
+      - type: callout
+        tone: tip
+        text: Verifying the items and prices of an order created by a UI test; checking that a charged price matches the catalogue.
+        title: When a tester uses this
+    analogy:
+      blocks:
+      - type: paragraph
+        text: 'Matching guests to their seat cards: only guests with a card and cards with a guest end up seated.'
+    simple_explanation:
+      blocks:
+      - type: code
+        language: sql
+        caption: Shape
+        code: |
+          SELECT ...
+          FROM orders o
+          JOIN order_items oi ON oi.order_id = o.id
+          JOIN products p     ON p.id = oi.product_id;
+    practical_implementation:
+      blocks:
+      - type: callout
+        tone: note
+        text: Each worked example starts from a freshly loaded `shop-schema.sql` (from the SELECT and filtering lesson). Run
+          it again before an example if earlier statements changed data.
+      - type: heading
+        text: Worked example 1 — three tables
+      - type: code
+        language: sql
+        caption: Query
+        code: |
+          SELECT o.id AS order_id, p.name AS product, oi.qty, oi.qty * oi.unit_price AS line_total
+          FROM orders o
+          JOIN order_items oi ON oi.order_id = o.id
+          JOIN products p     ON p.id = oi.product_id
+          WHERE o.status = 'PAID'
+          ORDER BY o.id, p.name;
+      - type: code
+        language: text
+        caption: Output
+        code: |2
+           order_id | product  | qty | line_total
+          ----------+----------+-----+------------
+                101 | Keyboard |   1 |      40.00
+                101 | Mouse    |   2 |      30.00
+                105 | Keyboard |   1 |      40.00
+                105 | Monitor  |   2 |     440.00
+          (4 rows)
+      - type: heading
+        text: Worked example 2 — a consistency check (0 rows = pass)
+      - type: code
+        language: sql
+        caption: Query
+        code: |
+          SELECT oi.order_id, p.sku, oi.unit_price AS charged, p.price AS catalogue
+          FROM order_items oi JOIN products p ON p.id = oi.product_id
+          WHERE oi.unit_price <> p.price;
+      - type: code
+        language: text
+        caption: Output
+        code: |2
+           order_id | sku | charged | catalogue
+          ----------+-----+---------+-----------
+          (0 rows)
+      - type: heading
+        text: Worked example 3 — what INNER drops
+      - type: code
+        language: sql
+        caption: Query
+        code: |
+          SELECT count(*) AS inner_rows FROM orders o JOIN customers c ON c.id = o.customer_id;
+          SELECT o.id, COALESCE(c.name, '(guest)') AS customer FROM orders o LEFT JOIN customers c ON c.id = o.customer_id WHERE o.id >= 105;
+      - type: code
+        language: text
+        caption: Output
+        code: |2
+           inner_rows
+          ------------
+                    5
+          (1 row)
+
+           id  | customer
+          -----+----------
+           105 | Chen
+           106 | (guest)
+          (2 rows)
+      - type: heading
+        text: Worked example 4 — fan-out inflates counts
+      - type: code
+        language: sql
+        caption: Query
+        code: |
+          SELECT o.customer_id,
+                 count(*)                                            AS item_rows,   -- inflated by the join
+                 count(DISTINCT o.id)                                AS orders,
+                 count(DISTINCT o.id) FILTER (WHERE o.status = 'PAID') AS paid_orders,
+                 sum(oi.qty * oi.unit_price)                AS item_value
+          FROM orders o JOIN order_items oi ON oi.order_id = o.id
+          GROUP BY o.customer_id
+          HAVING sum(oi.qty * oi.unit_price) > 100
+          ORDER BY item_value DESC;
+      - type: code
+        language: text
+        caption: Output
+        code: |2
+           customer_id | item_rows | orders | paid_orders | item_value
+          -------------+-----------+--------+-------------+------------
+                     3 |         3 |      2 |           1 |     495.00
+                     1 |         3 |      2 |           1 |     290.00
+          (2 rows)
+      - type: paragraph
+        text: Each order has several item rows, so after the join `count(*)` counts items (3) not orders (2). Use `count(DISTINCT
+          o.id)` or aggregate items in a subquery before joining.
+    common_mistakes:
+      blocks:
+      - type: list
+        items:
+        - Forgetting a join condition — every row pairs with every row (a cross join).
+        - Counting after a one-to-many join without DISTINCT.
+        - Joining on names instead of keys.
+        - Using INNER when the question includes "…or none" (needs LEFT).
+    exercises_beginner:
+      blocks:
+      - type: exercise
+        prompt: List customer name and order id for every order with a customer.
+        solution: '`SELECT c.name, o.id FROM orders o JOIN customers c ON c.id = o.customer_id;`'
+      - type: exercise
+        prompt: Total value of order 105 from its items.
+        solution: '`SELECT sum(qty * unit_price) FROM order_items WHERE order_id = 105;` → 480.00'
+    interview_questions:
+      blocks:
+      - type: qa
+        items:
+        - q: INNER vs LEFT JOIN?
+          a: INNER keeps only matching pairs; LEFT keeps all rows of the left table, filling NULLs where there is no match.
+    topic_assessment:
+      blocks:
+      - type: qa
+        items:
+        - q: Is `JOIN` the same as `INNER JOIN`?
+          a: Yes.
+        - q: Why did 101 and 102 give item_rows 3 for customer 1?
+          a: Two orders with 2 + 1 items — the join produced one row per item.
+  intermediate:
+    internals:
+      blocks:
+      - type: paragraph
+        text: The planner chooses nested loop, hash join or merge join depending on sizes and indexes; the result is the same.
+          Join order in the query does not fix execution order for inner joins. `USING (order_id)` is shorthand for equality
+          on same-named columns and outputs the column once.
+    practical_implementation:
+      blocks:
+      - type: code
+        language: sql
+        caption: Aggregate before joining to avoid fan-out
+        code: |
+          SELECT o.id, o.status, t.total
+          FROM orders o
+          JOIN (SELECT order_id, sum(qty * unit_price) AS total FROM order_items GROUP BY order_id) t
+            ON t.order_id = o.id;
+    scenarios:
+      blocks:
+      - type: qa
+        items:
+        - q: A report shows revenue twice as high as finance's numbers.
+          a: A join to a one-to-many table (payments or items) duplicated order rows before summing; aggregate per table first.
+    common_mistakes:
+      blocks:
+      - type: list
+        items:
+        - Joining on columns of different types (text vs int) — implicit casts or errors and no index use.
+    exercises_intermediate:
+      blocks:
+      - type: exercise
+        prompt: Find orders whose paid total differs from item total (use joins and aggregates).
+        solution: 'See the chained-CTE reconciliation in the CTE lesson; result: 103, 104, 105, 106.'
+    interview_questions:
+      blocks:
+      - type: qa
+        items:
+        - q: What is join fan-out?
+          a: A one-to-many join multiplies rows of the 'one' side, inflating counts and sums.

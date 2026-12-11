@@ -1,0 +1,262 @@
+slug: selenium-remote-webdriver
+title: Selenium RemoteWebDriver — Running Tests on Another Machine, a Grid or a Cloud Provider
+summary: Create a RemoteWebDriver with options and the builder, add custom capabilities, upload local files with LocalFileDetector,
+  read session details, and build one factory that switches between local and remote runs.
+baseDifficulty: intermediate
+estMinutes: 30
+technologies:
+- selenium
+- java
+- python
+techVersionNote: Examples not yet run. Written for Selenium 4.54.0, Java 17+, Chrome 158.
+provenance:
+  authorKind: ai
+  model: claude-opus-5-5
+  promptVersion: deep-selenium-1
+prerequisites:
+- slug: selenium-browser-options
+  strength: recommended
+- slug: selenium-grid-and-ci
+  strength: recommended
+- slug: selenium-practice-widgets-site
+  strength: recommended
+objectives:
+  beginner:
+  - Create a RemoteWebDriver and run an existing test remotely.
+  intermediate:
+  - Build a driver factory that switches local/remote and handles uploads.
+references:
+- url: https://www.selenium.dev/documentation/webdriver/drivers/remote_webdriver/
+  title: Remote WebDriver
+  publisher: Selenium
+  isOfficial: true
+levels:
+  beginner:
+    what_is:
+      blocks:
+      - type: paragraph
+        text: '`RemoteWebDriver` is the WebDriver implementation that sends every command over HTTP to a remote endpoint —
+          a Selenium Grid, a standalone server, a Docker container or a cloud provider — instead of starting a browser on
+          the test machine. ChromeDriver, FirefoxDriver and the others are in fact subclasses of RemoteWebDriver that talk
+          to a local driver process.'
+    why_exists:
+      blocks:
+      - type: paragraph
+        text: Test machines (CI agents) often have no browsers, or the team needs browsers and operating systems it does not
+          have locally. RemoteWebDriver keeps the test code the same and moves the browser elsewhere.
+    simple_explanation:
+      blocks:
+      - type: table
+        headers:
+        - Part
+        - What you provide
+        - Example
+        rows:
+        - - Address
+          - URL of the Grid or service
+          - http://localhost:4444 (Grid 4 needs no /wd/hub)
+        - - Options
+          - Browser options = capabilities
+          - new ChromeOptions(), FirefoxOptions, EdgeOptions
+        - - Custom capabilities
+          - Vendor prefix with a colon
+          - se:name, myteam:build, a cloud vendor's options
+        - - File detector
+          - Sends local files for upload
+          - setFileDetector(new LocalFileDetector())
+        - - Client config
+          - HTTP timeouts
+          - ClientConfig.defaultConfig().readTimeout(...)
+    practical_implementation:
+      blocks:
+      - type: callout
+        tone: note
+        text: These examples use the practice widgets site (selenium-practice-widgets-site) at `WIDGETS_URL`, default http://localhost:3335,
+          and the same pom.xml as the other Selenium lessons plus the extra dependencies shown.
+      - type: paragraph
+        text: 'Start a Grid first (see selenium-grid-4) — the quickest is `java -jar selenium-server-4.54.0.jar standalone`.
+          The browser runs on the Grid machine, so the site URL must be reachable from there: inside Docker use `host.docker.internal`
+          instead of localhost.'
+      - type: code
+        language: java
+        caption: src/test/java/com/example/remote/RemoteWebDriverTest.java
+        code: |
+          package com.example.remote;
+
+          import static org.junit.jupiter.api.Assertions.assertEquals;
+
+          import java.net.URI;
+          import java.time.Duration;
+          import java.util.Map;
+          import org.junit.jupiter.api.AfterEach;
+          import org.junit.jupiter.api.BeforeEach;
+          import org.junit.jupiter.api.Test;
+          import org.openqa.selenium.By;
+          import org.openqa.selenium.Capabilities;
+          import org.openqa.selenium.WebDriver;
+          import org.openqa.selenium.chrome.ChromeOptions;
+          import org.openqa.selenium.remote.LocalFileDetector;
+          import org.openqa.selenium.remote.RemoteWebDriver;
+          import org.openqa.selenium.remote.SessionId;
+
+          class RemoteWebDriverTest {
+              static final String GRID = System.getenv().getOrDefault("GRID_URL", "http://localhost:4444");
+              static final String SITE = System.getenv().getOrDefault("WIDGETS_URL", "http://host.docker.internal:3335");
+              WebDriver driver;
+
+              @BeforeEach
+              void start() throws Exception {
+                  ChromeOptions options = new ChromeOptions();
+                  options.addArguments("--headless=new", "--window-size=1280,900");
+                  options.setCapability("se:name", "RemoteWebDriverTest");          // shown in the Grid UI
+                  options.setCapability("myteam:build", Map.of("id", "local-42"));  // vendor-prefixed custom capability
+
+                  driver = RemoteWebDriver.builder()
+                      .address(URI.create(GRID))
+                      .oneOf(options)
+                      .config(org.openqa.selenium.remote.http.ClientConfig.defaultConfig()
+                          .readTimeout(Duration.ofMinutes(3)))
+                      .build();
+                  ((RemoteWebDriver) driver).setFileDetector(new LocalFileDetector()); // send local files for uploads
+              }
+
+              @Test
+              void sameApiAsALocalDriver() {
+                  driver.get(SITE + "/forms");
+                  driver.findElement(By.id("username")).sendKeys("remote user");
+                  assertEquals("remote user", driver.findElement(By.id("username")).getDomProperty("value"));
+              }
+
+              @Test
+              void readTheSessionIdAndCapabilities() {
+                  SessionId id = ((RemoteWebDriver) driver).getSessionId();
+                  Capabilities caps = ((RemoteWebDriver) driver).getCapabilities();
+                  System.out.println("session " + id + " on " + caps.getBrowserName() + " " + caps.getBrowserVersion()
+                      + " platform " + caps.getPlatformName());
+                  assertEquals("chrome", caps.getBrowserName());
+              }
+
+              @AfterEach
+              void stop() {
+                  if (driver != null) driver.quit();                                // frees the Grid slot
+              }
+          }
+      - type: code
+        language: java
+        caption: Classic constructor
+        code: |
+          // The classic constructor does the same as the builder above.
+          WebDriver driver = new RemoteWebDriver(URI.create("http://localhost:4444").toURL(), new ChromeOptions());
+
+          // Firefox or Edge: only the options class changes.
+          WebDriver firefox = new RemoteWebDriver(URI.create("http://localhost:4444").toURL(), new FirefoxOptions());
+          WebDriver edge = new RemoteWebDriver(URI.create("http://localhost:4444").toURL(), new EdgeOptions());
+      - type: code
+        language: java
+        caption: src/main/java/com/example/remote/DriverFactory.java
+        code: |
+          package com.example.remote;
+
+          import java.net.URI;
+          import org.openqa.selenium.WebDriver;
+          import org.openqa.selenium.chrome.ChromeDriver;
+          import org.openqa.selenium.chrome.ChromeOptions;
+          import org.openqa.selenium.edge.EdgeOptions;
+          import org.openqa.selenium.firefox.FirefoxOptions;
+          import org.openqa.selenium.MutableCapabilities;
+          import org.openqa.selenium.remote.LocalFileDetector;
+          import org.openqa.selenium.remote.RemoteWebDriver;
+
+          /** One switch for local or remote runs: -Dbrowser=firefox -Dgrid=http://grid:4444 */
+          public final class DriverFactory {
+              private DriverFactory() {}
+
+              public static WebDriver create() {
+                  String browser = System.getProperty("browser", "chrome");
+                  String grid = System.getProperty("grid", "");
+                  MutableCapabilities options = switch (browser) {
+                      case "firefox" -> new FirefoxOptions().addArguments("-headless");
+                      case "edge" -> new EdgeOptions().addArguments("--headless=new");
+                      default -> new ChromeOptions().addArguments("--headless=new");
+                  };
+                  if (grid.isBlank()) {
+                      return browser.equals("chrome") ? new ChromeDriver((ChromeOptions) options)
+                          : org.openqa.selenium.remote.RemoteWebDriver.builder().oneOf(options).build(); // local via Selenium Manager
+                  }
+                  try {
+                      RemoteWebDriver remote = new RemoteWebDriver(URI.create(grid).toURL(), options);
+                      remote.setFileDetector(new LocalFileDetector());
+                      return remote;
+                  } catch (java.net.MalformedURLException e) {
+                      throw new IllegalArgumentException("bad grid URL " + grid, e);
+                  }
+              }
+          }
+      - type: code
+        language: python
+        caption: tests/test_remote.py
+        code: |
+          import os
+
+          from selenium import webdriver
+          from selenium.webdriver.common.by import By
+
+
+          def test_remote_chrome():
+              options = webdriver.ChromeOptions()
+              options.add_argument("--headless=new")
+              options.set_capability("se:name", "test_remote_chrome")
+              driver = webdriver.Remote(command_executor=os.environ.get("GRID_URL", "http://localhost:4444"), options=options)
+              try:
+                  driver.get(os.environ.get("WIDGETS_URL", "http://host.docker.internal:3335") + "/forms")
+                  driver.find_element(By.ID, "username").send_keys("remote user")
+                  assert driver.capabilities["browserName"] == "chrome"
+              finally:
+                  driver.quit()
+      - type: callout
+        tone: tip
+        text: 'When a tester uses this: Use RemoteWebDriver for every CI run that uses a Grid, Docker browsers or a cloud
+          provider. Keep driver creation in one factory so a system property or environment variable decides local or remote;
+          tests never construct drivers themselves.'
+    common_mistakes:
+      blocks:
+      - type: list
+        items:
+        - '**Pointing a remote browser at localhost** — localhost is the Grid node, not your machine.'
+        - '**Forgetting LocalFileDetector** — uploads fail with InvalidArgumentException (file not found on the node).'
+        - '**Not calling quit()** — the session holds a Grid slot until the session timeout (300 s by default).'
+        - '**Using `/wd/hub` with Grid 4** — still accepted, but not needed; with some proxies it causes 404s.'
+        - '**Unprefixed custom capabilities** (`build: 42`) — W3C rejects them with SessionNotCreatedException; use `vendor:name`.'
+    exercises_beginner:
+      blocks:
+      - type: exercise
+        prompt: Change the factory so `-Dgrid=http://localhost:4444 -Dbrowser=firefox` runs Firefox on the Grid. What changes
+          in the tests?
+        solution: Nothing in the tests — only the system properties. That is the point of the factory.
+    topic_assessment:
+      blocks:
+      - type: qa
+        items:
+        - q: Why can a RemoteWebDriver test not open http://localhost:3335 when the Grid runs in Docker?
+          a: The browser runs in the container, where localhost is the container itself. Use host.docker.internal or the host's
+            IP.
+  intermediate:
+    internals:
+      blocks:
+      - type: paragraph
+        text: 'RemoteWebDriver turns each method into a W3C command: `POST /session` with `{capabilities: {alwaysMatch: …}}`
+          to start, then `POST /session/{id}/element`, `/click`, and so on. The Grid''s router forwards each request to the
+          node that owns the session. LocalFileDetector makes sendKeys on a file input zip the file and upload it to the node
+          first; the node then types its own path.'
+    scenarios:
+      blocks:
+      - type: paragraph
+        text: A team's uploads passed locally and failed in CI with "File not found". The CI used RemoteWebDriver without
+          a file detector, so the node looked for /home/runner/... on itself. One line in the factory fixed it.
+    exercises_intermediate:
+      blocks:
+      - type: exercise
+        prompt: How would you add a cloud provider's options (for example its build name and OS version)?
+        solution: Put them in a map under the provider's documented prefixed capability, e.g. `options.setCapability("vendor:options",
+          Map.of("build", "…", "os", "…"))`, and point the address at the provider's hub URL with your access key from an
+          environment variable.

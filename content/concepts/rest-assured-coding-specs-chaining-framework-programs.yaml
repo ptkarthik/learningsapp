@@ -1,0 +1,1012 @@
+slug: rest-assured-coding-specs-chaining-framework-programs
+title: 'REST Assured Coding Programs: Specifications, Request Chaining, Filters and Framework Design'
+summary: Complete REST Assured 5 programs for building an API test framework — request and response specs, an auth spec, request chaining, custom filters for logging, timing and auth, SessionFilter, API client classes, a TestNG base class, DataProvider tests, unique test data, hiding secrets in logs, retry on 429, polling, parallel calls, fetching every page, a custom Hamcrest matcher and cleanup — full code, one-line explanation and real output.
+baseDifficulty: intermediate
+estMinutes: 31
+technologies:
+- api-testing
+- testng
+- java
+techVersionNote: REST Assured 5.5, TestNG 7.10, Java 17+. Outputs are real runs against the DemoApi practice server.
+provenance:
+  authorKind: ai
+  model: claude-opus-5-5
+  promptVersion: iq-1
+prerequisites:
+- slug: rest-assured-request-response-specifications
+  strength: recommended
+objectives:
+  beginner:
+  - Answer the fresher-level questions on this topic clearly, with a small example.
+  intermediate:
+  - Answer 2–5-year-experience questions, including output and coding questions.
+  advanced:
+  - 'Handle senior and scenario questions: trade-offs, internals and design.'
+references:
+- url: https://github.com/rest-assured/rest-assured/wiki/Usage
+  title: REST Assured usage guide
+  publisher: REST Assured project
+  isOfficial: true
+- url: https://testng.org/
+  title: TestNG documentation
+  publisher: TestNG
+  isOfficial: true
+- url: https://hamcrest.org/JavaHamcrest/tutorial
+  title: Java Hamcrest tutorial
+  publisher: Hamcrest
+  isOfficial: true
+levels:
+  beginner:
+    simple_explanation:
+      blocks:
+      - type: heading
+        text: How to use this bank
+      - type: list
+        items:
+        - ★ marks the most-asked programs.
+        - Run the DemoApi stub from the HTTP-methods bank first (port 3460).
+        - 'Specs remove repetition: base URI, headers, auth and common expectations live in one place.'
+        - Chaining = extract a value from one response and feed it into the next request — be ready to code it live.
+    interview_questions:
+      blocks:
+      - type: heading
+        text: Request and response specifications
+      - type: qa
+        items:
+        - q: '★ Program: RequestSpecBuilder for shared request settings'
+          a: |
+            Build the base URI, content type and headers once.
+            ```java
+            import static io.restassured.RestAssured.*;
+            import static org.hamcrest.Matchers.*;
+
+            import io.restassured.builder.RequestSpecBuilder;
+            import io.restassured.http.ContentType;
+            import io.restassured.specification.RequestSpecification;
+
+            public class RequestSpecDemo {
+                public static void main(String[] args) {
+                    RequestSpecification spec = new RequestSpecBuilder()
+                            .setBaseUri("http://localhost:3460")
+                            .setBasePath("/api")
+                            .setContentType(ContentType.JSON)
+                            .addHeader("X-Client", "api-tests")
+                            .build();
+                    given().spec(spec).when().get("/users/1").then().statusCode(200).body("name", equalTo("Asha Rao"));
+                    String client = given().spec(spec).when().get("/echo").path("headers.x-client");
+                    System.out.println("spec applied, X-Client sent = " + client);
+                }
+            }
+            ```
+            Output:
+            ```text
+            spec applied, X-Client sent = api-tests
+            ```
+            Why: every test using the spec changes together when the environment or a header changes.
+        - q: '★ Program: ResponseSpecBuilder for shared expectations'
+          a: |
+            Common checks — status, content type, response time — in one object.
+            ```java
+            import static io.restassured.RestAssured.*;
+            import static org.hamcrest.Matchers.*;
+
+            import io.restassured.builder.ResponseSpecBuilder;
+            import io.restassured.http.ContentType;
+            import io.restassured.specification.ResponseSpecification;
+            import java.util.concurrent.TimeUnit;
+
+            public class ResponseSpecDemo {
+                public static void main(String[] args) {
+                    baseURI = "http://localhost:3460";
+                    ResponseSpecification ok = new ResponseSpecBuilder()
+                            .expectStatusCode(200)
+                            .expectContentType(ContentType.JSON)
+                            .expectResponseTime(lessThan(2L), TimeUnit.SECONDS)
+                            .build();
+                    get("/api/users/2").then().spec(ok).body("role", equalTo("tester"));
+                    get("/api/products/105").then().spec(ok).body("name", equalTo("Desk Lamp"));
+                    System.out.println("two responses passed the shared ResponseSpecification");
+                }
+            }
+            ```
+            Output:
+            ```text
+            two responses passed the shared ResponseSpecification
+            ```
+            Why: add endpoint-specific checks after spec(ok) — the shared spec and the extra body() checks both apply.
+        - q: '★ Program: Global default specs with RestAssured.requestSpecification'
+          a: |
+            Set specs once for every request in the JVM.
+            ```java
+            import static io.restassured.RestAssured.*;
+            import static org.hamcrest.Matchers.*;
+
+            import io.restassured.RestAssured;
+            import io.restassured.builder.RequestSpecBuilder;
+            import io.restassured.builder.ResponseSpecBuilder;
+
+            public class GlobalSpecs {
+                public static void main(String[] args) {
+                    RestAssured.requestSpecification = new RequestSpecBuilder().setBaseUri("http://localhost:3460").setBasePath("/api").build();
+                    RestAssured.responseSpecification = new ResponseSpecBuilder().expectStatusCode(200).build();
+                    get("/products/101").then().body("price", equalTo(29.99f));
+                    get("/users/2").then().body("name", equalTo("Ben Lee"));
+                    System.out.println("global specs used for both calls");
+                    RestAssured.reset();
+                }
+            }
+            ```
+            Output:
+            ```text
+            global specs used for both calls
+            ```
+            Why: global specs are static — fine for a sequential suite, risky with parallel tests that need different settings.
+        - q: 'Program: Merge specs — base spec plus test-specific additions'
+          a: |
+            given().spec(base) then add more settings in the chain.
+            ```java
+            import static io.restassured.RestAssured.*;
+
+            import io.restassured.builder.RequestSpecBuilder;
+            import io.restassured.specification.RequestSpecification;
+
+            public class MergeSpecs {
+                public static void main(String[] args) {
+                    RequestSpecification base = new RequestSpecBuilder().setBaseUri("http://localhost:3460")
+                            .addHeader("X-Client", "api-tests").build();
+                    RequestSpecification admin = new RequestSpecBuilder().addRequestSpecification(base)
+                            .addHeader("X-Role", "admin").build();
+                    var headers = given().spec(admin).header("X-Request-Id", "r-9").get("/api/echo").jsonPath().getMap("headers");
+                    System.out.println(headers);
+                }
+            }
+            ```
+            Output:
+            ```text
+            {accept=*/*, x-client=api-tests, x-request-id=r-9, x-role=admin}
+            ```
+            Why: addRequestSpecification layers specs — base → admin → per-test — like inheritance for request settings.
+        - q: '★ Program: Auth spec — fetch the token once and reuse it'
+          a: |
+            Log in once, put the bearer header into a spec.
+            ```java
+            import static io.restassured.RestAssured.*;
+            import static org.hamcrest.Matchers.*;
+
+            import io.restassured.builder.RequestSpecBuilder;
+            import io.restassured.http.ContentType;
+            import io.restassured.specification.RequestSpecification;
+
+            public class AuthSpec {
+                static RequestSpecification authSpec(String base) {
+                    String token = given().baseUri(base).contentType(ContentType.JSON)
+                            .body("{\"username\":\"admin\",\"password\":\"secret\"}")
+                            .post("/api/auth/login").then().statusCode(200).extract().path("token");
+                    return new RequestSpecBuilder().setBaseUri(base).addHeader("Authorization", "Bearer " + token).build();
+                }
+                public static void main(String[] args) {
+                    RequestSpecification auth = authSpec("http://localhost:3460");
+                    given().spec(auth).get("/api/me").then().statusCode(200).body("username", equalTo("admin"));
+                    given().spec(auth).get("/api/me").then().statusCode(200);
+                    System.out.println("two authorised calls with one login");
+                }
+            }
+            ```
+            Output:
+            ```text
+            two authorised calls with one login
+            ```
+            Why: logging in per test multiplies run time and can trigger the auth server's rate limits.
+      - type: heading
+        text: Request chaining
+      - type: qa
+        items:
+        - q: '★ Program: Chain create → read → update → delete with the extracted id'
+          a: |
+            Each step uses the id returned by the first.
+            ```java
+            import static io.restassured.RestAssured.*;
+            import static org.hamcrest.Matchers.*;
+
+            import io.restassured.http.ContentType;
+
+            public class CrudChain {
+                public static void main(String[] args) {
+                    baseURI = "http://localhost:3460";
+                    int id = given().contentType(ContentType.JSON).body("{\"name\":\"Kiran\",\"email\":\"kiran@demo.test\"}")
+                            .post("/api/users").then().statusCode(201).extract().path("id");
+                    System.out.println("1. created id " + id);
+                    get("/api/users/{id}", id).then().statusCode(200).body("name", equalTo("Kiran"));
+                    System.out.println("2. read back");
+                    given().contentType(ContentType.JSON).body("{\"role\":\"admin\"}").patch("/api/users/{id}", id)
+                            .then().statusCode(200).body("role", equalTo("admin"));
+                    System.out.println("3. role updated");
+                    delete("/api/users/{id}", id).then().statusCode(204);
+                    get("/api/users/{id}", id).then().statusCode(404);
+                    System.out.println("4. deleted and gone");
+                }
+            }
+            ```
+            Output:
+            ```text
+            1. created id 4
+            2. read back
+            3. role updated
+            4. deleted and gone
+            ```
+            Why: this is the single most common live-coding task in REST Assured interviews.
+        - q: '★ Program: Chain login → place order → check order → cancel'
+          a: |
+            Token and order id both flow between calls.
+            ```java
+            import static io.restassured.RestAssured.*;
+            import static org.hamcrest.Matchers.*;
+
+            import io.restassured.http.ContentType;
+
+            public class OrderFlowChain {
+                public static void main(String[] args) {
+                    baseURI = "http://localhost:3460";
+                    String token = given().contentType(ContentType.JSON).body("{\"username\":\"admin\",\"password\":\"secret\"}")
+                            .post("/api/auth/login").path("token");
+                    String orderId = given().auth().oauth2(token).contentType(ContentType.JSON)
+                            .body("{\"productId\":101,\"qty\":3}")
+                            .post("/api/orders").then().statusCode(201).body("total", equalTo(89.97f)).extract().path("orderId");
+                    System.out.println("placed " + orderId);
+                    given().auth().oauth2(token).get("/api/orders/" + orderId).then().body("status", equalTo("CREATED"));
+                    String status = given().auth().oauth2(token).post("/api/orders/" + orderId + "/cancel").path("status");
+                    System.out.println("after cancel: " + status);
+                }
+            }
+            ```
+            Output:
+            ```text
+            placed ORD-1001
+            after cancel: CANCELLED
+            ```
+            Why: also assert the money: 3 × 29.99 = 89.97 — totals are where business bugs hide.
+        - q: 'Program: Chain using the Location header'
+          a: |
+            Follow the URL the server returned instead of building it.
+            ```java
+            import static io.restassured.RestAssured.*;
+
+            import io.restassured.http.ContentType;
+
+            public class LocationChain {
+                public static void main(String[] args) {
+                    baseURI = "http://localhost:3460";
+                    String location = given().contentType(ContentType.JSON).body("{\"name\":\"Lata\",\"email\":\"lata@demo.test\"}")
+                            .post("/api/users").then().statusCode(201).extract().header("Location");
+                    String email = get(location).then().statusCode(200).extract().path("email");
+                    System.out.println(location + " -> " + email);
+                }
+            }
+            ```
+            Output:
+            ```text
+            /api/users/4 -> lata@demo.test
+            ```
+            Why: hypermedia-style chaining keeps tests working even if the URL pattern changes.
+        - q: '★ Program: Extract status, header, cookie and body fields in one go'
+          a: |
+            ExtractableResponse gives every part after one call.
+            ```java
+            import static io.restassured.RestAssured.*;
+
+            import io.restassured.response.ExtractableResponse;
+            import io.restassured.response.Response;
+
+            public class ExtractEverything {
+                public static void main(String[] args) {
+                    baseURI = "http://localhost:3460";
+                    ExtractableResponse<Response> r = given().post("/api/session/login").then().extract();
+                    System.out.println("status=" + r.statusCode());
+                    System.out.println("content-type=" + r.contentType());
+                    System.out.println("cookie SESSION=" + r.cookie("SESSION"));
+                    System.out.println("loggedIn=" + r.path("loggedIn"));
+                }
+            }
+            ```
+            Output:
+            ```text
+            status=200
+            content-type=application/json; charset=utf-8
+            cookie SESSION=sess-abc123
+            loggedIn=true
+            ```
+            Why: one request, many reads — no need to call the endpoint again for each value.
+  intermediate:
+    interview_questions:
+      blocks:
+      - type: heading
+        text: Filters and logging
+      - type: qa
+        items:
+        - q: '★ Program: Custom Filter that logs a one-line summary per call'
+          a: |
+            A Filter sees every request and response.
+            ```java
+            import static io.restassured.RestAssured.*;
+
+            import io.restassured.filter.Filter;
+            import io.restassured.filter.FilterContext;
+            import io.restassured.response.Response;
+            import io.restassured.specification.FilterableRequestSpecification;
+            import io.restassured.specification.FilterableResponseSpecification;
+
+            public class SummaryFilterDemo {
+                static class SummaryFilter implements Filter {
+                    @Override
+                    public Response filter(FilterableRequestSpecification req, FilterableResponseSpecification res, FilterContext ctx) {
+                        Response r = ctx.next(req, res);
+                        System.out.println(req.getMethod() + " " + req.getURI().replace("http://localhost:3460", "") + " -> " + r.statusCode());
+                        return r;
+                    }
+                }
+                public static void main(String[] args) {
+                    baseURI = "http://localhost:3460";
+                    filters(new SummaryFilter());
+                    get("/api/users/1");
+                    get("/api/users/99");
+                    given().contentType("application/json").body("{}").post("/api/users");
+                }
+            }
+            ```
+            Output:
+            ```text
+            GET /api/users/1 -> 200
+            GET /api/users/99 -> 404
+            POST /api/users -> 400
+            ```
+            Why: filters are REST Assured's middleware — logging, auth, retries and report attachments all fit here.
+        - q: '★ Program: Filter that adds the auth header to every request'
+          a: |
+            Tests stay free of token code.
+            ```java
+            import static io.restassured.RestAssured.*;
+
+            import io.restassured.filter.Filter;
+
+            public class AuthFilterDemo {
+                public static void main(String[] args) {
+                    baseURI = "http://localhost:3460";
+                    Filter bearer = (req, res, ctx) -> {
+                        if (!req.getHeaders().hasHeaderWithName("Authorization")) req.header("Authorization", "Bearer demo-token-123");
+                        return ctx.next(req, res);
+                    };
+                    System.out.println("with filter: " + given().filter(bearer).get("/api/me").statusCode());
+                    System.out.println("without filter: " + get("/api/me").statusCode());
+                }
+            }
+            ```
+            Output:
+            ```text
+            with filter: 200
+            without filter: 401
+            ```
+            Why: Filter is a functional interface, so a lambda is enough for small filters.
+        - q: 'Program: Capture REST Assured logs into a String'
+          a: "RequestLoggingFilter and ResponseLoggingFilter accept any PrintStream.\n```java\nimport static io.restassured.RestAssured.*;\n\nimport io.restassured.filter.log.LogDetail;\nimport io.restassured.filter.log.RequestLoggingFilter;\nimport io.restassured.filter.log.ResponseLoggingFilter;\nimport java.io.ByteArrayOutputStream;\nimport java.io.PrintStream;\n\npublic class CaptureLogs {\n    public static void main(String[] args) {\n        baseURI = \"http://localhost:3460\";\n        ByteArrayOutputStream buf = new ByteArrayOutputStream();\n        PrintStream ps = new PrintStream(buf, true);\n        given().filter(new RequestLoggingFilter(LogDetail.URI, ps))\n               .filter(new ResponseLoggingFilter(LogDetail.STATUS, ps))\n               .get(\"/api/products/104\");\n        System.out.println(\"captured log:\\n\" + buf.toString().trim());\n    }\n}\n```\nOutput:\n```text\ncaptured log:\nRequest URI:\thttp://localhost:3460/api/products/104\nHTTP/1.1 200 OK\n```\nWhy: attach the captured text to Extent or Allure reports so each test carries its own HTTP log.\n"
+        - q: 'Program: Filter that measures time per endpoint'
+          a: |
+            Record durations and print a small report.
+            ```java
+            import static io.restassured.RestAssured.*;
+
+            import io.restassured.filter.Filter;
+            import java.util.Map;
+            import java.util.TreeMap;
+
+            public class TimingFilter {
+                public static void main(String[] args) {
+                    baseURI = "http://localhost:3460";
+                    Map<String, Long> times = new TreeMap<>();
+                    Filter timer = (req, res, ctx) -> {
+                        var r = ctx.next(req, res);
+                        times.put(req.getMethod() + " " + req.getURI().replace("http://localhost:3460", ""), r.time());
+                        return r;
+                    };
+                    get("/api/products");
+                    filters(timer);
+                    get("/api/products");
+                    given().queryParam("ms", 400).get("/api/slow");
+                    times.forEach((k, v) -> System.out.println(k + (v >= 400 ? " slow (>=400 ms)" : " fast (<400 ms)")));
+                }
+            }
+            ```
+            Output:
+            ```text
+            GET /api/products fast (<400 ms)
+            GET /api/slow?ms=400 slow (>=400 ms)
+            ```
+            Why: the first call in a JVM pays for class loading and connection setup, so warm up before timing; then the filter spots endpoints that get slower release by release.
+        - q: '★ Program: SessionFilter keeps the session cookie automatically'
+          a: |
+            The filter stores the session id and sends it on later calls.
+            ```java
+            import static io.restassured.RestAssured.*;
+
+            import io.restassured.filter.session.SessionFilter;
+
+            public class SessionFilterDemo {
+                public static void main(String[] args) {
+                    baseURI = "http://localhost:3460";
+                    io.restassured.RestAssured.config = io.restassured.config.RestAssuredConfig.config()
+                            .sessionConfig(io.restassured.config.SessionConfig.sessionConfig().sessionIdName("SESSION"));
+                    SessionFilter session = new SessionFilter();
+                    given().filter(session).post("/api/session/login");
+                    System.out.println("session id stored: " + session.getSessionId());
+                    System.out.println("cart status: " + given().filter(session).get("/api/session/cart").statusCode());
+                }
+            }
+            ```
+            Output:
+            ```text
+            session id stored: sess-abc123
+            cart status: 200
+            ```
+            Why: SessionFilter looks for JSESSIONID by default; sessionIdName changes it to the app's cookie name.
+        - q: '★ Program: Hide secrets in logs with blacklisted headers'
+          a: "LogConfig.blacklistHeader masks values such as Authorization.\n```java\nimport static io.restassured.RestAssured.*;\n\nimport io.restassured.config.LogConfig;\nimport io.restassured.config.RestAssuredConfig;\nimport java.io.ByteArrayOutputStream;\nimport java.io.PrintStream;\n\npublic class BlacklistHeaders {\n    public static void main(String[] args) {\n        baseURI = \"http://localhost:3460\";\n        ByteArrayOutputStream buf = new ByteArrayOutputStream();\n        LogConfig logConfig = LogConfig.logConfig().defaultStream(new PrintStream(buf, true)).blacklistHeader(\"Authorization\");\n        given().config(RestAssuredConfig.config().logConfig(logConfig))\n               .header(\"Authorization\", \"Bearer demo-token-123\")\n               .log().headers()\n               .get(\"/api/me\").then().statusCode(200);\n        buf.toString().lines().filter(l -> l.contains(\"Authorization\")).forEach(l -> System.out.println(l.trim()));\n    }\n}\n```\nOutput:\n```text\nHeaders:\t\tAuthorization=[ BLACKLISTED ]\n```\nWhy: CI logs are often visible to many people — never print real tokens or passwords. The blacklist applies to log() output configured through LogConfig; a hand-built RequestLoggingFilter needs the blacklist passed to its constructor.\n"
+      - type: heading
+        text: Framework building blocks
+      - type: qa
+        items:
+        - q: '★ Program: API client class that wraps endpoints'
+          a: |
+            Tests call userApi.create(...) instead of raw REST Assured chains.
+            ```java
+            import static io.restassured.RestAssured.*;
+
+            import io.restassured.builder.RequestSpecBuilder;
+            import io.restassured.http.ContentType;
+            import io.restassured.response.Response;
+            import io.restassured.specification.RequestSpecification;
+            import java.util.Map;
+
+            public class UserApiClientDemo {
+                static class UserApi {
+                    private final RequestSpecification spec;
+                    UserApi(String baseUri) { spec = new RequestSpecBuilder().setBaseUri(baseUri).setBasePath("/api/users").setContentType(ContentType.JSON).build(); }
+                    Response create(Map<String, Object> body) { return given(spec).body(body).post(); }
+                    Response get(int id) { return given(spec).get("/{id}", id); }
+                    Response update(int id, Map<String, Object> patch) { return given(spec).body(patch).patch("/{id}", id); }
+                    Response delete(int id) { return given(spec).delete("/{id}", id); }
+                }
+                public static void main(String[] args) {
+                    UserApi users = new UserApi("http://localhost:3460");
+                    int id = users.create(Map.of("name", "Manu", "email", "manu@demo.test")).path("id");
+                    System.out.println("create -> " + id);
+                    System.out.println("update -> " + users.update(id, Map.of("role", "lead")).path("role"));
+                    System.out.println("delete -> " + users.delete(id).statusCode());
+                    System.out.println("get    -> " + users.get(id).statusCode());
+                }
+            }
+            ```
+            Output:
+            ```text
+            create -> 4
+            update -> lead
+            delete -> 204
+            get    -> 404
+            ```
+            Why: clients return Response, and tests do the assertions — the same split as page objects in UI tests.
+        - q: '★ Program: TestNG base class with specs and a test that extends it'
+          a: |
+            @BeforeClass builds specs once for all tests in the class.
+            ```java
+            import static io.restassured.RestAssured.*;
+            import static org.hamcrest.Matchers.*;
+
+            import io.restassured.builder.RequestSpecBuilder;
+            import io.restassured.builder.ResponseSpecBuilder;
+            import io.restassured.http.ContentType;
+            import io.restassured.specification.RequestSpecification;
+            import io.restassured.specification.ResponseSpecification;
+            import org.testng.annotations.BeforeClass;
+            import org.testng.annotations.Test;
+
+            public class ProductApiTest {
+                protected RequestSpecification req;
+                protected ResponseSpecification ok;
+
+                @BeforeClass
+                public void specs() {
+                    req = new RequestSpecBuilder().setBaseUri(System.getProperty("baseUri", "http://localhost:3460"))
+                            .setBasePath("/api").setAccept(ContentType.JSON).build();
+                    ok = new ResponseSpecBuilder().expectStatusCode(200).expectContentType(ContentType.JSON).build();
+                }
+
+                @Test public void listHasFiveProducts() {
+                    given(req).get("/products").then().spec(ok).body("count", equalTo(5));
+                    System.out.println("listHasFiveProducts ok");
+                }
+
+                @Test public void sortByPriceDesc() {
+                    given(req).queryParam("sort", "-price").get("/products").then().spec(ok).body("products[0].name", equalTo("Desk Lamp"));
+                    System.out.println("sortByPriceDesc ok");
+                }
+            }
+            ```
+            Output:
+            ```text
+            listHasFiveProducts ok
+            sortByPriceDesc ok
+
+            ===============================================
+            Command line suite
+            Total tests run: 2, Passes: 2, Failures: 0, Skips: 0
+            ===============================================
+            ```
+            Why: in a project the @BeforeClass lives in an abstract BaseApiTest that every API test class extends.
+        - q: '★ Program: Data-driven API test with a TestNG DataProvider'
+          a: |
+            One test, many inputs, expected status per row.
+            ```java
+            import static io.restassured.RestAssured.*;
+
+            import org.testng.annotations.BeforeClass;
+            import org.testng.annotations.DataProvider;
+            import org.testng.annotations.Test;
+
+            public class UserLookupDataTest {
+                @BeforeClass public void base() { baseURI = "http://localhost:3460"; }
+
+                @DataProvider
+                public Object[][] ids() {
+                    return new Object[][]{{"1", 200}, {"3", 200}, {"99", 404}, {"abc", 400}, {"-1", 404}};
+                }
+
+                @Test(dataProvider = "ids")
+                public void lookup(String id, int expected) {
+                    int status = get("/api/users/" + id).then().statusCode(expected).extract().statusCode();
+                    System.out.println("GET /api/users/" + id + " -> " + status);
+                }
+            }
+            ```
+            Output:
+            ```text
+            GET /api/users/1 -> 200
+            GET /api/users/3 -> 200
+            GET /api/users/99 -> 404
+            GET /api/users/abc -> 400
+            GET /api/users/-1 -> 404
+
+            ===============================================
+            Command line suite
+            Total tests run: 5, Passes: 5, Failures: 0, Skips: 0
+            ===============================================
+            ```
+            Why: positive and negative rows in one table make coverage gaps easy to spot.
+        - q: 'Program: Unique test data builder'
+          a: |
+            Avoid 409 conflicts on re-runs by generating unique emails.
+            ```java
+            import static io.restassured.RestAssured.*;
+
+            import io.restassured.http.ContentType;
+            import java.util.Map;
+            import java.util.concurrent.atomic.AtomicInteger;
+
+            public class UniqueData {
+                static final AtomicInteger SEQ = new AtomicInteger();
+                static Map<String, Object> newUser(String prefix) {
+                    String tag = Long.toString(System.nanoTime(), 36) + SEQ.incrementAndGet();
+                    return Map.of("name", prefix + " " + tag, "email", prefix.toLowerCase() + "." + tag + "@demo.test");
+                }
+                public static void main(String[] args) {
+                    baseURI = "http://localhost:3460";
+                    for (int i = 0; i < 3; i++) {
+                        int status = given().contentType(ContentType.JSON).body(newUser("Load")).post("/api/users").statusCode();
+                        System.out.println("create #" + (i + 1) + " -> " + status);
+                    }
+                    var same = Map.of("name", "Dup", "email", "dup@demo.test");
+                    System.out.println("fixed email twice -> " + given().contentType(ContentType.JSON).body(same).post("/api/users").statusCode()
+                            + ", " + given().contentType(ContentType.JSON).body(same).post("/api/users").statusCode());
+                }
+            }
+            ```
+            Output:
+            ```text
+            create #1 -> 201
+            create #2 -> 201
+            create #3 -> 201
+            fixed email twice -> 201, 409
+            ```
+            Why: hard-coded emails pass once and then fail forever with 409 on a shared environment.
+        - q: 'Program: Return JSON numbers as BigDecimal and double'
+          a: |
+            JsonConfig changes how decimals are parsed.
+            ```java
+            import static io.restassured.RestAssured.*;
+            import static org.hamcrest.Matchers.*;
+
+            import io.restassured.config.JsonConfig;
+            import io.restassured.config.RestAssuredConfig;
+            import io.restassured.path.json.config.JsonPathConfig;
+            import java.math.BigDecimal;
+
+            public class BigDecimalConfig {
+                public static void main(String[] args) {
+                    baseURI = "http://localhost:3460";
+                    Object def = get("/api/products/101").path("price");
+                    System.out.println("default type: " + def.getClass().getSimpleName());
+                    RestAssuredConfig cfg = RestAssuredConfig.config().jsonConfig(JsonConfig.jsonConfig().numberReturnType(JsonPathConfig.NumberReturnType.BIG_DECIMAL));
+                    given().config(cfg).get("/api/products/101").then().body("price", equalTo(new BigDecimal("29.99")));
+                    Object big = given().config(cfg).get("/api/products/101").path("price");
+                    System.out.println("configured type: " + big.getClass().getSimpleName() + " = " + big);
+                }
+            }
+            ```
+            Output:
+            ```text
+            default type: Float
+            configured type: BigDecimal = 29.99
+            ```
+            Why: Float 29.99 is really 29.9899997…; BigDecimal keeps money values exact.
+        - q: 'Program: Configure Jackson globally (ignore unknown properties)'
+          a: |
+            ObjectMapperConfig sets the mapper REST Assured uses for as() and body().
+            ```java
+            import static io.restassured.RestAssured.*;
+
+            import com.fasterxml.jackson.databind.DeserializationFeature;
+            import io.restassured.RestAssured;
+            import io.restassured.config.ObjectMapperConfig;
+            import io.restassured.config.RestAssuredConfig;
+
+            public class JacksonGlobalConfig {
+                public static class UserName { public int id; public String name; }
+                public static void main(String[] args) {
+                    baseURI = "http://localhost:3460";
+                    RestAssured.config = RestAssuredConfig.config().objectMapperConfig(ObjectMapperConfig.objectMapperConfig()
+                            .jackson2ObjectMapperFactory((type, charset) -> new com.fasterxml.jackson.databind.ObjectMapper()
+                                    .configure(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES, false)));
+                    UserName u = get("/api/users/2").as(UserName.class);
+                    System.out.println("mapped without annotations: " + u.id + " " + u.name);
+                }
+            }
+            ```
+            Output:
+            ```text
+            mapped without annotations: 2 Ben Lee
+            ```
+            Why: one global setting replaces @JsonIgnoreProperties on every model class.
+  advanced:
+    interview_questions:
+      blocks:
+      - type: heading
+        text: Robustness, scale and cleanup
+      - type: qa
+        items:
+        - q: '★ Program: Retry on 429 using the Retry-After header'
+          a: |
+            Wait as told, then try again, up to a limit.
+            ```java
+            import static io.restassured.RestAssured.*;
+
+            import io.restassured.response.Response;
+
+            public class RetryOn429 {
+                static Response getWithRetry(String path, int maxAttempts) throws InterruptedException {
+                    Response r = null;
+                    for (int attempt = 1; attempt <= maxAttempts; attempt++) {
+                        r = get(path);
+                        if (r.statusCode() != 429) return r;
+                        int wait = Integer.parseInt(r.header("Retry-After"));
+                        System.out.println("attempt " + attempt + ": 429, waiting " + wait + "s");
+                        Thread.sleep(wait * 100L);
+                    }
+                    return r;
+                }
+                public static void main(String[] args) throws Exception {
+                    baseURI = "http://localhost:3460";
+                    for (int i = 1; i <= 3; i++) System.out.println("call " + i + ": " + get("/api/limited").statusCode());
+                    Response last = getWithRetry("/api/limited", 2);
+                    System.out.println("final status after retries: " + last.statusCode());
+                }
+            }
+            ```
+            Output:
+            ```text
+            call 1: 200
+            call 2: 200
+            call 3: 200
+            attempt 1: 429, waiting 1s
+            attempt 2: 429, waiting 1s
+            final status after retries: 429
+            ```
+            Why: the demo waits a tenth of Retry-After to stay fast; the stub never resets its limit, so the retries end in 429 — real code should give up the same way, with a clear message.
+        - q: '★ Program: Poll until an order reaches a status'
+          a: |
+            Repeat a GET until the field matches or time runs out.
+            ```java
+            import static io.restassured.RestAssured.*;
+
+            import io.restassured.http.ContentType;
+            import java.time.Duration;
+            import java.time.Instant;
+
+            public class PollForStatus {
+                static String waitForStatus(String orderId, String wanted, Duration timeout) throws InterruptedException {
+                    Instant end = Instant.now().plus(timeout);
+                    String status = null;
+                    while (Instant.now().isBefore(end)) {
+                        status = get("/api/orders/" + orderId).path("status");
+                        if (wanted.equals(status)) return status;
+                        Thread.sleep(200);
+                    }
+                    throw new AssertionError("status stayed " + status + ", expected " + wanted);
+                }
+                public static void main(String[] args) throws Exception {
+                    baseURI = "http://localhost:3460";
+                    String id = given().contentType(ContentType.JSON).body("{\"productId\":104,\"qty\":1}").post("/api/orders").path("orderId");
+                    new Thread(() -> { try { Thread.sleep(500); post("/api/orders/" + id + "/cancel"); } catch (Exception ignored) { } }).start();
+                    System.out.println(id + " reached " + waitForStatus(id, "CANCELLED", Duration.ofSeconds(5)));
+                }
+            }
+            ```
+            Output:
+            ```text
+            ORD-1001 reached CANCELLED
+            ```
+            Why: async systems (queues, payments) need polling; Awaitility is the library version of this loop.
+        - q: 'Program: Parallel API calls with CompletableFuture'
+          a: |
+            Fire several independent requests at once and collect results.
+            ```java
+            import static io.restassured.RestAssured.*;
+
+            import java.util.List;
+            import java.util.concurrent.CompletableFuture;
+
+            public class ParallelCalls {
+                public static void main(String[] args) {
+                    String base = "http://localhost:3460";
+                    List<Integer> ids = List.of(101, 102, 103, 104, 105);
+                    List<CompletableFuture<String>> futures = ids.stream()
+                            .map(id -> CompletableFuture.supplyAsync(() -> given().baseUri(base).get("/api/products/" + id).<String>path("name")))
+                            .toList();
+                    List<String> names = futures.stream().map(CompletableFuture::join).toList();
+                    System.out.println(names);
+                }
+            }
+            ```
+            Output:
+            ```text
+            [Backpack, Bike Light, Laptop Sleeve, Water Bottle, Desk Lamp]
+            ```
+            Why: pass baseUri per request instead of the static baseURI so threads do not share mutable global state.
+        - q: '★ Program: Fetch every page of a paginated endpoint'
+          a: |
+            Loop pages until all items are collected.
+            ```java
+            import static io.restassured.RestAssured.*;
+
+            import io.restassured.path.json.JsonPath;
+            import java.util.ArrayList;
+            import java.util.List;
+
+            public class FetchAllPages {
+                public static void main(String[] args) {
+                    baseURI = "http://localhost:3460";
+                    List<String> all = new ArrayList<>();
+                    int page = 1, total;
+                    do {
+                        JsonPath jp = given().queryParam("page", page).queryParam("size", 2).get("/api/users").jsonPath();
+                        total = jp.getInt("total");
+                        List<String> names = jp.getList("data.name");
+                        System.out.println("page " + page + ": " + names);
+                        all.addAll(names);
+                        page++;
+                    } while (all.size() < total);
+                    System.out.println("collected " + all.size() + " of " + total);
+                }
+            }
+            ```
+            Output:
+            ```text
+            page 1: [Asha Rao, Ben Lee]
+            page 2: [Chen Wu]
+            collected 3 of 3
+            ```
+            Why: stop on the total, not on an empty page — an empty page bug would otherwise loop forever or stop early.
+        - q: 'Program: List and detail endpoints agree (consistency check)'
+          a: |
+            Every user in the list must match its detail record.
+            ```java
+            import static io.restassured.RestAssured.*;
+
+            import java.util.List;
+            import java.util.Map;
+
+            public class ListDetailConsistency {
+                public static void main(String[] args) {
+                    baseURI = "http://localhost:3460";
+                    List<Map<String, Object>> list = get("/api/users").path("data");
+                    int mismatches = 0;
+                    for (Map<String, Object> summary : list) {
+                        Map<String, Object> detail = get("/api/users/" + summary.get("id")).as(Map.class);
+                        if (!detail.equals(summary)) { mismatches++; System.out.println("mismatch for " + summary.get("id")); }
+                    }
+                    System.out.println("checked " + list.size() + " users, mismatches: " + mismatches);
+                }
+            }
+            ```
+            Output:
+            ```text
+            checked 3 users, mismatches: 0
+            ```
+            Why: list endpoints are often served from a cache or a different query, so they drift from the detail data.
+        - q: 'Program: Custom Hamcrest matcher for ISO-8601 timestamps'
+          a: |
+            TypeSafeMatcher gives readable, reusable checks.
+            ```java
+            import static io.restassured.RestAssured.*;
+
+            import io.restassured.http.ContentType;
+            import java.time.Instant;
+            import org.hamcrest.Description;
+            import org.hamcrest.Matcher;
+            import org.hamcrest.TypeSafeMatcher;
+
+            public class IsoTimestampMatcher {
+                static Matcher<String> isIsoInstant() {
+                    return new TypeSafeMatcher<>() {
+                        @Override protected boolean matchesSafely(String s) {
+                            try { Instant.parse(s); return true; } catch (Exception e) { return false; }
+                        }
+                        @Override public void describeTo(Description d) { d.appendText("an ISO-8601 UTC timestamp"); }
+                    };
+                }
+                public static void main(String[] args) {
+                    baseURI = "http://localhost:3460";
+                    given().contentType(ContentType.JSON).body("{\"name\":\"Nia\",\"email\":\"nia@demo.test\"}")
+                            .post("/api/users").then().statusCode(201).body("createdAt", isIsoInstant());
+                    System.out.println("createdAt is an ISO-8601 instant");
+                    System.out.println("matches 'yesterday'? " + isIsoInstant().matches("yesterday"));
+                }
+            }
+            ```
+            Output:
+            ```text
+            createdAt is an ISO-8601 instant
+            matches 'yesterday'? false
+            ```
+            Why: describeTo text appears in failure messages, so "Expected: an ISO-8601 UTC timestamp" explains itself.
+        - q: '★ Program: Track created data and clean it up in @AfterClass'
+          a: |
+            Remember ids as you create them, delete them at the end.
+            ```java
+            import static io.restassured.RestAssured.*;
+
+            import io.restassured.http.ContentType;
+            import java.util.ArrayList;
+            import java.util.List;
+            import org.testng.annotations.AfterClass;
+            import org.testng.annotations.BeforeClass;
+            import org.testng.annotations.Test;
+
+            public class CleanupCreatedData {
+                private final List<Integer> created = new ArrayList<>();
+
+                @BeforeClass public void base() { baseURI = "http://localhost:3460"; }
+
+                int createUser(String name) {
+                    int id = given().contentType(ContentType.JSON).body("{\"name\":\"" + name + "\",\"email\":\"" + name.toLowerCase() + "@demo.test\"}")
+                            .post("/api/users").then().statusCode(201).extract().path("id");
+                    created.add(id);
+                    return id;
+                }
+
+                @Test public void createTwo() {
+                    createUser("Om");
+                    createUser("Pia");
+                    System.out.println("created " + created);
+                }
+
+                @AfterClass(alwaysRun = true)
+                public void cleanup() {
+                    for (int id : created) System.out.println("delete " + id + " -> " + delete("/api/users/" + id).statusCode());
+                }
+            }
+            ```
+            Output:
+            ```text
+            created [4, 5]
+            delete 4 -> 204
+            delete 5 -> 204
+
+            ===============================================
+            Command line suite
+            Total tests run: 1, Passes: 1, Failures: 0, Skips: 0
+            ===============================================
+            ```
+            Why: tests that clean up after themselves keep shared environments usable and re-runs predictable.
+        - q: 'Program: Choose the environment from a system property'
+          a: |
+            -Denv=qa|staging picks the base URI without code changes.
+            ```java
+            import static io.restassured.RestAssured.*;
+
+            import java.util.Map;
+
+            public class EnvironmentSwitch {
+                static final Map<String, String> ENVS = Map.of(
+                        "local", "http://localhost:3460",
+                        "qa", "https://qa-api.demo.example.test",
+                        "staging", "https://staging-api.demo.example.test");
+                public static void main(String[] args) {
+                    String env = System.getProperty("env", "local");
+                    baseURI = ENVS.get(env);
+                    System.out.println("env=" + env + " baseURI=" + baseURI);
+                    System.out.println("health: " + get("/api/products").statusCode());
+                }
+            }
+            ```
+            Output:
+            ```text
+            env=local baseURI=http://localhost:3460
+            health: 200
+            ```
+            Why: secrets per environment belong in CI variables, not in this map.
+        - q: 'Program: Generic CRUD client with type parameters'
+          a: |
+            One class serves users, orders or any resource with a POJO.
+            ```java
+            import static io.restassured.RestAssured.*;
+
+            import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
+            import io.restassured.http.ContentType;
+
+            public class GenericClientDemo {
+                static class Crud<T> {
+                    private final String path; private final Class<T> type;
+                    Crud(String path, Class<T> type) { this.path = path; this.type = type; }
+                    T get(Object id) { return given().get(path + "/" + id).then().statusCode(200).extract().as(type); }
+                    T create(Object body) { return given().contentType(ContentType.JSON).body(body).post(path).then().statusCode(201).extract().as(type); }
+                }
+                @JsonIgnoreProperties(ignoreUnknown = true) public record User(int id, String name, String role) { }
+                @JsonIgnoreProperties(ignoreUnknown = true) public record Product(int id, String name, double price) { }
+
+                public static void main(String[] args) {
+                    baseURI = "http://localhost:3460";
+                    Crud<User> users = new Crud<>("/api/users", User.class);
+                    Crud<Product> products = new Crud<>("/api/products", Product.class);
+                    System.out.println(users.get(2));
+                    System.out.println(products.get(103));
+                    System.out.println(users.create(java.util.Map.of("name", "Raj", "email", "raj@demo.test")));
+                }
+            }
+            ```
+            Output:
+            ```text
+            User[id=2, name=Ben Lee, role=tester]
+            Product[id=103, name=Laptop Sleeve, price=19.5]
+            User[id=4, name=Raj, role=tester]
+            ```
+            Why: generics remove copy-paste between resource clients while keeping typed results.
+        - q: 'Program: Send a pre-encoded URL with urlEncodingEnabled(false)'
+          a: |
+            Stop REST Assured from encoding an already-encoded value twice.
+            ```java
+            import static io.restassured.RestAssured.*;
+
+            public class UrlEncodingOff {
+                public static void main(String[] args) {
+                    baseURI = "http://localhost:3460";
+                    String encoded = "laptop%20bag";
+                    String twice = given().queryParam("q", encoded).get("/api/echo").path("query.q");
+                    String once = given().urlEncodingEnabled(false).queryParam("q", encoded).get("/api/echo").path("query.q");
+                    System.out.println("default (double-encoded): " + twice);
+                    System.out.println("encoding disabled: " + once);
+                }
+            }
+            ```
+            Output:
+            ```text
+            default (double-encoded): laptop%20bag
+            encoding disabled: laptop bag
+            ```
+            Why: signed URLs (S3, CDN tokens) break if a single character is re-encoded.

@@ -1,0 +1,232 @@
+slug: jmeter-distributed-testing
+title: 'JMeter: Distributed Testing — Controller and Remote Load Generators'
+summary: 'Generate more load than one machine can by running JMeter servers on several hosts and driving them from one controller:
+  RMI setup, `-R` and `-G`, test data and results, and the alternatives teams use in containers and CI.'
+baseDifficulty: advanced
+estMinutes: 30
+technologies:
+- performance-testing
+- java
+techVersionNote: JMeter 5.6.3 (Java 21, eclipse-temurin:21-jre) in Docker 29.10.1, non-GUI mode against the practice API;
+  plans run on 2026-12-07.
+provenance:
+  authorKind: ai
+  model: claude-opus-5-5
+  promptVersion: deep-devops-1
+prerequisites:
+- slug: load-testing-with-jmeter
+  strength: recommended
+- slug: jmeter-thread-groups
+  strength: recommended
+- slug: docker-networks
+  strength: recommended
+objectives:
+  beginner:
+  - Explain controller and worker roles.
+  - Run a test on remote servers with -R.
+  intermediate:
+  - Set RMI properties for containers.
+  - Split data and merge results.
+references:
+- url: https://jmeter.apache.org/usermanual/remote-test.html
+  title: Remote (distributed) testing
+  publisher: Apache JMeter
+  isOfficial: true
+- url: https://jmeter.apache.org/usermanual/get-started.html#override
+  title: Overriding properties via the command line
+  publisher: Apache JMeter
+  isOfficial: true
+levels:
+  beginner:
+    what_is:
+      blocks:
+      - type: paragraph
+        text: In **distributed testing** one **controller** (client) sends the test plan to several **JMeter servers** (load
+          generators, `jmeter-server`). Each server runs the **whole plan** with the full thread count and streams results
+          back to the controller.
+    why_exists:
+      blocks:
+      - type: paragraph
+        text: One load generator is limited by CPU, memory and network; beyond a few thousand threads (fewer with heavy scripts)
+          you need more machines.
+      - type: callout
+        tone: tip
+        text: Large load tests, or generating load from several regions. For most API tests a single well-sized machine is
+          enough — check that first.
+        title: When a tester uses this
+    analogy:
+      blocks:
+      - type: paragraph
+        text: A conductor (controller) hands the same score to several orchestras (servers); each plays the full piece, so
+          two orchestras make twice the sound.
+    simple_explanation:
+      blocks:
+      - type: table
+        headers:
+        - Flag
+        - Meaning
+        rows:
+        - - '`-R host1,host2`'
+          - Run on these remote servers
+        - - '`-r`'
+          - Run on all servers in `remote_hosts` property
+        - - '`-Gname=value`'
+          - Send a property to all servers
+        - - '`-Jname=value`'
+          - Property for the local (controller) JMeter
+        - - '`-X`'
+          - Stop remote servers at the end
+        - - '`server.rmi.ssl.disable=true`'
+          - Disable RMI SSL (lab only; otherwise create a keystore)
+    practical_implementation:
+      blocks:
+      - type: paragraph
+        text: The lab ran the open-model plan (1/s then 20/s; 205 samples on one machine) on two containerised servers plus
+          a controller, all on the `ddo-perf` network.
+      - type: code
+        language: bash
+        caption: distributed.sh
+        code: |
+          # distributed.sh — one controller, two load generators (jmeter-server), all on the ddo-perf network
+          for s in ddo-jm1 ddo-jm2; do
+            docker run -d --name $s --network ddo-perf --entrypoint jmeter-server ddo-jmeter:5.6.3 \
+              -Dserver.rmi.ssl.disable=true -Djava.rmi.server.hostname=$s -Dserver.rmi.localport=50000 > /dev/null
+          done
+          sleep 8
+          # -R: remote servers; -G: property sent to every server; -X: stop the servers at the end
+          docker run --rm --name ddo-jmc --network ddo-perf -v "$PWD:/work" ddo-jmeter:5.6.3 \
+            -n -t open-model.jmx -R ddo-jm1,ddo-jm2 -Ghost=ddo-api -Gport=3480 \
+            -Jserver.rmi.ssl.disable=true -Djava.rmi.server.hostname=ddo-jmc -Jclient.rmi.localport=60000 \
+            -X -l distributed.jtl
+          docker rm -f ddo-jm1 ddo-jm2 > /dev/null
+      - type: code
+        language: text
+        caption: Controller output (summariser)
+        code: |
+          summary =    410 in 00:00:15 =   27.1/s Avg:     2 Min:     1 Max:    41 Err:     1 (0.24%)
+      - type: paragraph
+        text: '410 = 2 × 205: **each server ran the full schedule**. If you want 20 arrivals per second in total from two
+          servers, configure 10/s per server. This is the most common distributed-testing mistake.'
+      - type: code
+        language: text
+        caption: The one error, from distributed.jtl
+        code: |
+          GET /books,Non HTTP response code: java.io.InterruptedIOException,Non HTTP response message: Connection has been shut down,ddo-jm2-20 arrivals per second 1-205,...
+      - type: paragraph
+        text: The thread name is prefixed with the server (`ddo-jm2-…`), so you can tell which generator a sample came from.
+          The error is the last arrival being cut off when the schedule ended — not a server problem.
+      - type: heading
+        text: Why these RMI flags in containers
+      - type: list
+        items:
+        - '`java.rmi.server.hostname` must be a name the other side can reach (the container name on the network), on servers
+          and controller.'
+        - '`server.rmi.localport` and `client.rmi.localport` fix the ports so firewalls/port mappings can be set (servers
+          use 1099 plus the fixed port; the controller receives results on its port).'
+        - '`server.rmi.ssl.disable=true` only in a closed lab network; in real environments generate the RMI keystore (`create-rmi-keystore.sh`)
+          and copy it to all nodes.'
+    common_mistakes:
+      blocks:
+      - type: list
+        items:
+        - Thinking threads are divided among servers — they are multiplied.
+        - Different JMeter/Java versions or plugins on servers and controller.
+        - CSV files only on the controller — each server needs its own copy at the same path (and usually different rows,
+          so users don't collide).
+        - Controller on a different network than servers (RMI callbacks fail).
+        - Sending back every sample in a huge test, making the controller the bottleneck (see sample sender modes).
+    exercises_beginner:
+      blocks:
+      - type: exercise
+        prompt: 'Target: 600 users across 3 servers. Thread count in the plan?'
+        solution: 200 — each server runs the plan with 200 threads; 3 × 200 = 600.
+      - type: exercise
+        prompt: How do you pass `host=api.test` to all servers?
+        solution: '`-Ghost=api.test` on the controller command line.'
+    interview_questions:
+      blocks:
+      - type: qa
+        items:
+        - q: How does JMeter distributed testing work?
+          a: The controller sends the plan to each jmeter-server over RMI; each runs the full plan and streams results back;
+            the controller writes the combined JTL and report.
+        - q: How do you size the number of load generators?
+          a: Run a calibration test on one generator, watch its CPU, memory and network; stay below ~70–80% CPU; divide the
+            target load by what one generator can do reliably.
+        - q: What about test data on several servers?
+          a: Copy CSV files to each server; split them so each server uses unique users, or include a server-specific column/prefix.
+    topic_assessment:
+      blocks:
+      - type: qa
+        items:
+        - q: 'Two servers, plan has 50 threads: total threads?'
+          a: '100.'
+        - q: Which flag sends a property to all remote servers?
+          a: '`-G`.'
+        - q: Why set `java.rmi.server.hostname` in containers?
+          a: So RMI advertises a reachable name instead of an internal IP or localhost.
+  intermediate:
+    internals:
+      blocks:
+      - type: paragraph
+        text: 'RMI: the controller connects to each server''s registry (port 1099) and the server''s object port (`server.rmi.localport`);
+          servers connect back to the controller''s port to deliver results. Sample sender modes (`mode=` in jmeter.properties)
+          decide how results travel: `StrippedBatch` (default — batches, without response data), `Statistical`, `Asynch`,
+          `Standard` (each sample immediately).'
+      - type: paragraph
+        text: Each server keeps its own jmeter-server.log; check them when a server fails to start the test.
+    practical_implementation:
+      blocks:
+      - type: heading
+        text: Alternatives teams use
+      - type: table
+        headers:
+        - Approach
+        - Notes
+        rows:
+        - - Several independent JMeter runs (no RMI)
+          - Start the same plan on N machines/containers with `-n`, each writes its own JTL; concatenate JTLs (one header)
+            and build one dashboard with `-g`. Simpler networking.
+        - - Kubernetes jobs
+          - One pod per generator running non-GUI; collect JTLs from volumes.
+        - - Managed services
+          - Cloud load-testing services run JMeter plans on many agents.
+      - type: code
+        language: bash
+        caption: Merging independent JTLs (not run)
+        code: |
+          head -1 gen1.jtl > all.jtl
+          tail -q -n +2 gen*.jtl >> all.jtl
+          jmeter -g all.jtl -o report-all
+    scenarios:
+      blocks:
+      - type: steps
+        items:
+        - title: 'Controller logs "Connection refused to host: 172.18.0.3"'
+          text: Server advertised an IP the controller can't reach. Set `-Djava.rmi.server.hostname` on the server.
+        - title: Test starts on one server only
+          text: Second server failed RMI SSL — keystore missing. Disable SSL in the lab or distribute rmi_keystore.jks.
+        - title: Twice the expected load hit the API
+          text: Forgot that threads multiply per server.
+    common_mistakes:
+      blocks:
+      - type: list
+        items:
+        - Load generators in the same small VM host as the system under test.
+        - Not monitoring generator resources, then reporting generator saturation as application slowness.
+    exercises_intermediate:
+      blocks:
+      - type: exercise
+        prompt: Design a 3 000-user test with 4 generators and unique users.
+        solution: 750 threads per generator; users.csv split into 4 files of ≥750 rows, each server's file at the same path;
+          run with `-R g1,g2,g3,g4 -Gusers=750`; check generator CPU during a 10% calibration run.
+    interview_questions:
+      blocks:
+      - type: qa
+        items:
+        - q: Your load generator shows 95% CPU. Are results valid?
+          a: Probably not — response times include generator queueing. Reduce load per generator, remove heavy listeners/scripts,
+            or add generators.
+        - q: RMI vs independent runs?
+          a: RMI gives one controller and live aggregation but needs network setup; independent runs are easier in containers
+            and merge results afterwards.

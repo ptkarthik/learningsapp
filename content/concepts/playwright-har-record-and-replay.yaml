@@ -1,0 +1,256 @@
+slug: playwright-har-record-and-replay
+title: Recording and Replaying HAR Files in Playwright
+summary: Record real traffic into a HAR file and replay it with routeFromHAR (update, updateContent, url filter, notFound),
+  record a whole context with recordHar, record by hand with the CLI, and decide when HAR replay is the right tool.
+baseDifficulty: intermediate
+estMinutes: 30
+technologies:
+- playwright
+- typescript
+techVersionNote: '@playwright/test 1.65.2 with bundled Chromium, Node.js 24, Windows 11; practice web (port 3450) and practice
+  widgets (port 3453) started by webServer. Examples run.'
+provenance:
+  authorKind: ai
+  model: claude-opus-5-5
+  promptVersion: deep-playwright-2
+prerequisites:
+- slug: playwright-route-mocking
+  strength: recommended
+objectives:
+  beginner:
+  - Record a HAR file and replay it in a test.
+  - Know what a HAR file contains.
+  intermediate:
+  - Choose HAR options deliberately.
+  - Keep HAR files safe and fresh.
+references:
+- url: https://playwright.dev/docs/network
+  title: Network
+  publisher: Playwright
+  isOfficial: true
+- url: https://playwright.dev/docs/mock
+  title: Mock APIs
+  publisher: Playwright
+  isOfficial: true
+- url: https://playwright.dev/docs/api/class-page#page-route-from-har
+  title: page.routeFromHAR
+  publisher: Playwright
+  isOfficial: true
+- url: http://www.softwareishard.com/blog/har-12-spec/
+  title: HAR 1.2 specification
+  publisher: Jan Odvarko
+  isOfficial: false
+levels:
+  beginner:
+    what_is:
+      blocks:
+      - type: paragraph
+        text: 'A **HAR** (HTTP Archive) file is JSON describing requests and responses. `page.routeFromHAR(file, { update:
+          true })` records matching traffic into it; without `update` it replays from it. `browser.newContext({ recordHar
+          })` records a whole context.'
+    why_exists:
+      blocks:
+      - type: paragraph
+        text: Some backends are slow, unstable or expensive. Recording their answers once and replaying them gives fast, offline,
+          repeatable UI tests without writing mocks by hand.
+    analogy:
+      blocks:
+      - type: paragraph
+        text: Recording a radio programme to play it again later, instead of waiting for the live broadcast.
+    simple_explanation:
+      blocks:
+      - type: table
+        headers:
+        - Option
+        - Meaning
+        rows:
+        - - '`update: true`'
+          - Record (overwrite) instead of replay
+        - - '`updateContent: ''embed'' | ''attach''`'
+          - Bodies inside the HAR, or as separate files
+        - - '`updateMode: ''minimal'' | ''full''`'
+          - Only what replay needs, or everything
+        - - '`url`'
+          - Only matching requests are recorded/served
+        - - '`notFound: ''abort'' | ''fallback''`'
+          - Unknown requests fail, or go on normally
+    practical_implementation:
+      blocks:
+      - type: paragraph
+        text: 'Setup for every example in this lesson: one npm project with `@playwright/test`, the practice web shop (`practice-web.mjs`,
+          from the Selenium introduction lesson) and the practice widgets site (`practice-widgets.mjs`, published with the
+          Selenium deep-dive lessons) next to this config. `webServer` starts both. Install with `npm install` and `npx playwright
+          install chromium`, run with `npx playwright test`.'
+      - type: code
+        language: json
+        caption: package.json
+        code: |
+          {
+            "name": "playwright-deep-practice",
+            "private": true,
+            "scripts": {
+              "test": "playwright test"
+            },
+            "devDependencies": {
+              "@playwright/test": "1.65.2",
+              "@types/node": "26.6.11"
+            }
+          }
+      - type: code
+        language: typescript
+        caption: playwright.config.ts
+        code: |
+          import { defineConfig, devices } from '@playwright/test';
+
+          export default defineConfig({
+            testDir: './tests',
+            fullyParallel: true,
+            reporter: 'list',
+            use: { baseURL: 'http://localhost:3450', trace: 'retain-on-failure' },
+            webServer: [
+              { command: 'node practice-web.mjs', url: 'http://localhost:3450', env: { PORT: '3450' }, reuseExistingServer: !process.env.CI },
+              { command: 'node practice-widgets.mjs', url: 'http://localhost:3453', env: { PORT: '3453' }, reuseExistingServer: !process.env.CI },
+            ],
+            projects: [{ name: 'chromium', use: { ...devices['Desktop Chrome'] } }],
+          });
+      - type: paragraph
+        text: Run once with `RECORD_HAR=1` to record the product API into `hars/catalog.har`; normal runs replay it. Both
+          modes passed.
+      - type: code
+        language: typescript
+        caption: Worked example 1 — catalog from a recorded HAR file
+        code: |
+          test('catalog from a recorded HAR file', async ({ page }) => {
+            await page.routeFromHAR(HAR, {
+              url: '**/api/products*',
+              update: !!process.env.RECORD_HAR,
+              updateContent: 'embed',
+              notFound: 'abort',
+            });
+            await page.goto('/catalog');
+            await expect(page.getByRole('status')).toHaveText('3 products');
+          });
+      - type: paragraph
+        text: recordHar on a new context writes the file when the context closes; the test reads it and checks only the API
+          call was recorded (`urlFilter`).
+      - type: code
+        language: typescript
+        caption: Worked example 2 — record a whole context to HAR
+        code: |
+          test.describe('record a whole context to HAR', () => {
+            test('recordHar on a new context', async ({ browser }, testInfo) => {
+              const harPath = testInfo.outputPath('session.har');
+              const context = await browser.newContext({ recordHar: { path: harPath, urlFilter: '**/api/**', mode: 'minimal' } });
+              const page = await context.newPage();
+              await page.goto('/catalog');
+              await expect(page.getByRole('status')).toHaveText('3 products');
+              await context.close(); // the HAR is written on close
+              const har = JSON.parse(fs.readFileSync(harPath, 'utf8'));
+              expect(har.log.entries.map((e: any) => new URL(e.request.url).pathname)).toEqual(['/api/products']);
+            });
+          });
+      - type: paragraph
+        text: 'The complete file, ready to run:'
+      - type: code
+        language: typescript
+        caption: tests/har-record-and-replay.spec.ts
+        code: |
+          import { test, expect } from '@playwright/test';
+          import fs from 'node:fs';
+
+          const HAR = 'hars/catalog.har';
+
+          // Run once with RECORD_HAR=1 to (re)record from the real server, then replay offline.
+          test('catalog from a recorded HAR file', async ({ page }) => {
+            await page.routeFromHAR(HAR, {
+              url: '**/api/products*',
+              update: !!process.env.RECORD_HAR,
+              updateContent: 'embed',
+              notFound: 'abort',
+            });
+            await page.goto('/catalog');
+            await expect(page.getByRole('status')).toHaveText('3 products');
+          });
+
+          test.describe('record a whole context to HAR', () => {
+            test('recordHar on a new context', async ({ browser }, testInfo) => {
+              const harPath = testInfo.outputPath('session.har');
+              const context = await browser.newContext({ recordHar: { path: harPath, urlFilter: '**/api/**', mode: 'minimal' } });
+              const page = await context.newPage();
+              await page.goto('/catalog');
+              await expect(page.getByRole('status')).toHaveText('3 products');
+              await context.close(); // the HAR is written on close
+              const har = JSON.parse(fs.readFileSync(harPath, 'utf8'));
+              expect(har.log.entries.map((e: any) => new URL(e.request.url).pathname)).toEqual(['/api/products']);
+            });
+          });
+      - type: paragraph
+        text: 'Recording by hand with the CLI, while you click through the app: `npx playwright open --save-har=catalog.har
+          --save-har-glob="**/api/**" http://localhost:3450/catalog`.'
+      - type: table
+        caption: When a tester uses these
+        headers:
+        - Option
+        - When a tester uses it
+        - Typical failure
+        rows:
+        - - routeFromHAR replay
+          - Stable read-only data, offline runs
+          - API changed; the HAR hides it
+        - - 'notFound: ''abort'''
+          - Strict replay
+          - New calls fail unexpectedly — re-record
+        - - recordHar
+          - Capturing a session for analysis
+          - Committing files with tokens or personal data
+    common_mistakes:
+      blocks:
+      - type: list
+        items:
+        - Replaying POSTs whose bodies change every run (timestamps) — replay matches bodies strictly.
+        - Never re-recording HAR files.
+        - Recording against production with real user data.
+    exercises_beginner:
+      blocks:
+      - type: exercise
+        prompt: Change the replay test so unknown requests reach the real server.
+        solution: '`notFound: ''fallback''`.'
+    topic_assessment:
+      blocks:
+      - type: qa
+        items:
+        - q: Which option switches routeFromHAR to recording?
+          a: '`update: true`.'
+        - q: When is a recordHar file written?
+          a: When the context closes.
+  intermediate:
+    internals:
+      blocks:
+      - type: paragraph
+        text: Replay matches requests by URL and method; for POST it also matches the body. Among several matches the best
+          header match wins. Replay is implemented as a route, so it disables the HTTP cache and works alongside other routes.
+    practical_implementation:
+      blocks:
+      - type: steps
+        items:
+        - title: Record in a dedicated job
+          text: A scheduled job re-records HAR files and opens a review.
+        - title: Scrub
+          text: Strip cookies and tokens before committing.
+    scenarios:
+      blocks:
+      - type: qa
+        items:
+        - q: UI tests should run while the backend team migrates the database.
+          a: Replay recorded HARs for read-only screens during the migration; keep API tests against the real service.
+    common_mistakes:
+      blocks:
+      - type: list
+        items:
+        - Using HAR replay for flows that create data — mock those with handlers.
+    exercises_intermediate:
+      blocks:
+      - type: exercise
+        prompt: Record the widgets `/network` page's price and stock calls into one HAR and replay them.
+        solution: '`routeFromHAR(''hars/network.har'', { url: ''**/api/**'', update: !!process.env.RECORD_HAR })`, then assert
+          the price text.'

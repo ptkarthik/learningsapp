@@ -1,0 +1,245 @@
+slug: github-actions-matrix
+title: 'GitHub Actions: Matrix Builds for Cross-browser and Cross-version Tests'
+summary: 'Run the same job across browsers, operating systems and language versions with strategy.matrix: include, exclude,
+  fail-fast, max-parallel, dynamic matrices from JSON and sharding a slow suite.'
+baseDifficulty: intermediate
+estMinutes: 30
+technologies:
+- ci-cd
+techVersionNote: Examples not yet run end to end on GitHub; checked with actionlint. checkout v7, setup-python v7, setup-java
+  v6, cache v6, upload-artifact v7.
+provenance:
+  authorKind: ai
+  model: claude-opus-5-5
+  promptVersion: deep-devops-1
+prerequisites:
+- slug: github-actions-for-test-automation
+  strength: recommended
+objectives:
+  beginner:
+  - Write a matrix over browsers and versions.
+  - Use include and exclude.
+  intermediate:
+  - Shard a suite with a matrix.
+  - Build a dynamic matrix from a previous job.
+references:
+- url: https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax
+  title: Workflow syntax for GitHub Actions
+  publisher: GitHub Docs
+  isOfficial: true
+- url: https://docs.github.com/en/actions/how-tos/write-workflows/choose-what-workflows-do/run-job-variations
+  title: Running variations of jobs in a workflow
+  publisher: GitHub Docs
+  isOfficial: true
+levels:
+  beginner:
+    what_is:
+      blocks:
+      - type: paragraph
+        text: '`strategy.matrix` turns one job definition into many: one job per combination of the listed values. Each job
+          reads its values from `matrix.<name>`.'
+    why_exists:
+      blocks:
+      - type: paragraph
+        text: Cross-browser and cross-version testing without copy-pasting jobs, and parallel sharding to cut a 40-minute
+          suite to 10.
+      - type: callout
+        tone: tip
+        text: Playwright on chromium/firefox/webkit, Java 17 and 21, Windows and Linux, or 4 shards of a long regression suite.
+        title: When a tester uses this
+    analogy:
+      blocks:
+      - type: paragraph
+        text: 'A multiplication table: rows are browsers, columns are operating systems, and every cell is one job.'
+    simple_explanation:
+      blocks:
+      - type: table
+        headers:
+        - Key
+        - Effect
+        rows:
+        - - '`matrix: {browser: [a, b], os: [x, y]}`'
+          - 4 jobs (all combinations)
+        - - '`include:`'
+          - Add combinations or add variables to existing ones
+        - - '`exclude:`'
+          - Remove combinations
+        - - '`fail-fast: false`'
+          - Do not cancel the other jobs when one fails
+        - - '`max-parallel: 2`'
+          - Limit concurrent jobs
+        - - '`continue-on-error: ${{ matrix.experimental }}`'
+          - Allow some cells to fail
+    practical_implementation:
+      blocks:
+      - type: heading
+        text: Worked example 1 — browsers × OS
+      - type: code
+        language: yaml
+        caption: .github/workflows/ui-matrix.yml
+        code: |
+          name: ui-matrix
+          on: [pull_request]
+          jobs:
+            ui:
+              runs-on: ${{ matrix.os }}
+              strategy:
+                fail-fast: false
+                matrix:
+                  os: [ubuntu-latest, windows-latest]
+                  browser: [chromium, firefox, webkit]
+                  exclude:
+                    - os: windows-latest
+                      browser: webkit           # covered on Linux only
+                  include:
+                    - os: ubuntu-latest
+                      browser: chromium
+                      tag: '@smoke'             # extra variable for one cell
+              steps:
+                - uses: actions/checkout@v7
+                - uses: actions/setup-node@v7
+                  with:
+                    node-version: 24
+                - run: npm ci
+                - run: npx playwright install --with-deps ${{ matrix.browser }}
+                - run: npx playwright test --project=${{ matrix.browser }} ${{ matrix.tag && format('--grep {0}', matrix.tag) || '' }}
+      - type: paragraph
+        text: That is 2 × 3 − 1 = 5 jobs; the include only adds `tag` to the existing ubuntu/chromium cell because all its
+          original keys match.
+      - type: heading
+        text: Worked example 2 — Java versions
+      - type: code
+        language: yaml
+        caption: .github/workflows/java-matrix.yml
+        code: |
+          name: java-matrix
+          on: [push]
+          jobs:
+            test:
+              runs-on: ubuntu-latest
+              strategy:
+                matrix:
+                  java: ['17', '21']
+              steps:
+                - uses: actions/checkout@v7
+                - uses: actions/setup-java@v6
+                  with:
+                    distribution: temurin
+                    java-version: ${{ matrix.java }}
+                    cache: maven
+                - run: mvn -B verify
+      - type: heading
+        text: Worked example 3 — sharding
+      - type: code
+        language: yaml
+        caption: .github/workflows/shards.yml
+        code: |
+          name: regression-shards
+          on: [workflow_dispatch]
+          jobs:
+            e2e:
+              runs-on: ubuntu-latest
+              strategy:
+                fail-fast: false
+                matrix:
+                  shard: [1, 2, 3, 4]
+              steps:
+                - uses: actions/checkout@v7
+                - uses: actions/setup-node@v7
+                  with:
+                    node-version: 24
+                - run: npm ci && npx playwright install --with-deps chromium
+                - run: npx playwright test --shard=${{ matrix.shard }}/4
+    common_mistakes:
+      blocks:
+      - type: list
+        items:
+        - Leaving `fail-fast` at its default (true) so one failing browser cancels the others and hides their results.
+        - Uploading artifacts with the same name from every cell — include the matrix values in the name.
+        - Huge matrices on every PR; keep the full matrix for nightly.
+    exercises_beginner:
+      blocks:
+      - type: exercise
+        prompt: 'How many jobs: os [ubuntu, windows, macos] × node [20, 22, 24], excluding macos+20?'
+        solution: 3 × 3 − 1 = 8.
+      - type: exercise
+        prompt: Let one experimental browser fail without failing the workflow.
+        solution: 'Add `experimental: true` via include for that cell and `continue-on-error: ${{ matrix.experimental == true
+          }}` on the job.'
+    interview_questions:
+      blocks:
+      - type: qa
+        items:
+        - q: How do you run cross-browser tests in CI?
+          a: A matrix over browsers (and OS where it matters), fail-fast off, per-cell artifact names, and a summary job for
+            the required check.
+    topic_assessment:
+      blocks:
+      - type: qa
+        items:
+        - q: 'What does `fail-fast: false` change?'
+          a: Other matrix jobs keep running after one fails.
+        - q: Where do matrix values appear in the job name?
+          a: Automatically in brackets, e.g. `ui (ubuntu-latest, firefox)`.
+  intermediate:
+    internals:
+      blocks:
+      - type: paragraph
+        text: The matrix is expanded before jobs start (maximum 256 jobs per workflow run). `include` entries are processed
+          after `exclude`; an include that matches no existing combination adds a new job. A matrix can also come from JSON
+          produced by an earlier job with `fromJSON(needs.plan.outputs.matrix)`.
+    practical_implementation:
+      blocks:
+      - type: code
+        language: yaml
+        caption: .github/workflows/dynamic.yml
+        code: |
+          name: dynamic-matrix
+          on: [pull_request]
+          jobs:
+            plan:
+              runs-on: ubuntu-latest
+              outputs:
+                suites: ${{ steps.pick.outputs.suites }}
+              steps:
+                - uses: actions/checkout@v7
+                  with:
+                    fetch-depth: 0
+                - id: pick                       # run only suites whose folders changed
+                  run: |
+                    changed=$(git diff --name-only origin/${{ github.base_ref }}...HEAD | grep '^tests/' | cut -d/ -f2 | sort -u | jq -R . | jq -sc .)
+                    echo "suites=${changed:-[]}" >> "$GITHUB_OUTPUT"
+            test:
+              needs: plan
+              if: needs.plan.outputs.suites != '[]'
+              runs-on: ubuntu-latest
+              strategy:
+                matrix:
+                  suite: ${{ fromJSON(needs.plan.outputs.suites) }}
+              steps:
+                - uses: actions/checkout@v7
+                - run: ./run-suite.sh ${{ matrix.suite }}
+    scenarios:
+      blocks:
+      - type: qa
+        items:
+        - q: Firefox jobs fail intermittently only on Windows.
+          a: 'Keep `fail-fast: false`, upload traces with the matrix values in the artifact name, compare the Windows/Firefox
+            cell with Linux/Firefox.'
+    common_mistakes:
+      blocks:
+      - type: list
+        items:
+        - A dynamic matrix that can be empty — guard the job with an `if`.
+    exercises_intermediate:
+      blocks:
+      - type: exercise
+        prompt: Shard into 3 and merge Playwright blob reports in a final job.
+        solution: 'Each shard uses `--reporter=blob` and uploads `blob-report-${{ matrix.shard }}`; a job with `needs` downloads
+          with `pattern: blob-report-*`, `merge-multiple: true`, then `npx playwright merge-reports --reporter html ./all-blob-reports`.'
+    interview_questions:
+      blocks:
+      - type: qa
+        items:
+        - q: How would you cut CI time for a slow UI suite?
+          a: Shard it with a matrix, cache dependencies, run the full matrix nightly and a smoke subset on PRs.

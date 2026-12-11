@@ -1,0 +1,1147 @@
+slug: junit-extensions-and-parameter-sources-reference
+title: JUnit 6 Extensions and Parameterized Tests — The Complete Reference
+summary: Every JUnit 6 extension point and every parameterized-test feature beyond the basic sources — implicit and explicit argument conversion, ArgumentsAccessor and aggregators, CSV options, named argument sets, custom annotation-based sources, conditions, instance post-processing, exception handlers, invocation interceptors, test templates, @RegisterExtension, @AutoClose and global extensions.
+baseDifficulty: advanced
+estMinutes: 60
+technologies: [junit, java]
+techVersionNote: JUnit 6.1.3 (junit-bom) on Maven Surefire 3.6.1, Maven Compiler Plugin 3.16.0 with parameters=true, Apache Maven 3.9.9, JDK 21.0.3 compiling for Java 17.
+provenance:
+  authorKind: ai
+  model: claude-opus-5-5
+  promptVersion: deep-java-stack-1
+prerequisites:
+  - { slug: junit-advanced, strength: required }
+  - { slug: java-generics, strength: recommended }
+objectives:
+  beginner:
+    - Rely on JUnit's implicit argument conversion and add explicit converters for formats it cannot guess.
+    - Turn CSV columns into domain objects with ArgumentsAccessor and ArgumentsAggregator.
+    - Use the CSV options (text blocks, headers, delimiters, null values, quotes) and readable test names.
+  intermediate:
+    - Name every extension point of JUnit 6 and pick the right one for a framework need.
+    - Write conditions, instance post-processors, exception handlers, interceptors and test-template providers.
+    - Register extensions declaratively, programmatically and globally, and share state through the ExtensionContext Store.
+references:
+  - url: https://docs.junit.org/current/user-guide/#writing-tests-parameterized-tests
+    title: JUnit User Guide — Parameterized Tests
+    publisher: JUnit team
+    isOfficial: true
+  - url: https://docs.junit.org/current/user-guide/#extensions
+    title: JUnit User Guide — Extension Model
+    publisher: JUnit team
+    isOfficial: true
+  - url: https://docs.junit.org/current/api/
+    title: JUnit 6 API documentation
+    publisher: JUnit team
+    isOfficial: true
+  - url: https://maven.apache.org/surefire/maven-surefire-plugin/examples/junit-platform.html
+    title: Maven Surefire — Using the JUnit Platform
+    publisher: Apache Maven
+    isOfficial: true
+
+levels:
+  beginner:
+    what_is:
+      blocks:
+        - type: paragraph
+          text: >-
+            The JUnit lessons so far showed *where* parameters come from (`@ValueSource`, `@CsvSource`, `@MethodSource`
+            …) and that extensions exist. This reference covers the next layer: how a string from a CSV becomes a
+            `LocalDate`, a `Money` or a whole `Customer`, how rows get readable names, how to build your own source
+            annotation — and every hook an extension can attach to, each one used in a runnable project.
+        - type: table
+          caption: Parameterized-test building blocks covered here
+          headers: [Feature, What it does]
+          rows:
+            - ['Implicit conversion', 'Strings become numbers, enums, `java.time` types, `File`, `Path`, `URI`, `URL`, `UUID`, `Locale`, `Currency`, `BigDecimal`… automatically.']
+            - ['Fallback (factory) conversion', 'A type with a static method or constructor taking one `String` is converted through it.']
+            - ['`@JavaTimeConversionPattern`', 'Date/time in a non-ISO format, e.g. `dd.MM.yyyy`.']
+            - ['`@ConvertWith` + `ArgumentConverter`', 'Your own conversion — `TypedArgumentConverter<S, T>` is the convenient base class.']
+            - ['`ArgumentsAccessor`', 'Read all columns of a row yourself, with type conversion.']
+            - ['`@AggregateWith` + `ArgumentsAggregator`', 'Build one object from several columns; wrap it in your own annotation.']
+            - ['`Arguments.argumentSet(name, …)`', 'Give a row a name shown by `{argumentSetName}`.']
+            - ['`AnnotationBasedArgumentsProvider`', 'Base class for your own source annotation, like `@PriceRange`.']
+    why_exists:
+      blocks:
+        - type: paragraph
+          text: >-
+            Data-driven tests are only maintainable when the data reads like the business talks: "12.50 EUR",
+            "07.12.2026", "Ben, 70, SILVER". Conversion and aggregation keep that readable data in the table and the
+            parsing code in one place. Extensions exist so that cross-cutting framework code — stub servers, config
+            injection, environment rules, known-issue handling, browser matrices — is written once and attached with an
+            annotation instead of copied into every base class.
+    analogy:
+      blocks:
+        - type: paragraph
+          text: >-
+            Think of an airport. The **parameter sources** are the arriving passengers, the **converters** are passport
+            control turning a paper document into a verified traveller, and an **aggregator** groups a family into one
+            booking. **Extensions** are the airport staff at fixed points: the gate agent who decides if you may board
+            (condition), the person who hands you a boarding pass (parameter resolver), security who wraps the whole
+            walk-through (interceptor) and the incident desk that decides whether a problem cancels the flight or just
+            delays it (exception handlers).
+    simple_explanation:
+      blocks:
+        - type: heading
+          text: Display-name placeholders
+        - type: table
+          caption: Placeholders for @ParameterizedTest(name = "…")
+          headers: [Placeholder, Becomes]
+          rows:
+            - ['`{displayName}`', 'The method''s display name']
+            - ['`{index}`', 'The invocation number, starting at 1']
+            - ['`{0}`, `{1}` …', 'A single argument']
+            - ['`{arguments}`', 'All arguments, comma-separated']
+            - ['`{argumentsWithNames}`', 'Arguments with parameter names (needs `-parameters` at compile time) — the default name pattern uses it']
+            - ['`{argumentSetName}`', 'The name given with `Arguments.argumentSet`']
+            - ['`{argumentSetNameOrArgumentsWithNames}`', 'Either, depending on the row']
+        - type: heading
+          text: Other @ParameterizedTest attributes
+        - type: list
+          items:
+            - '`allowZeroInvocations = true` — do not fail when the source returns no rows (for example a filtered data file).'
+            - '`argumentCountValidation = ArgumentCountValidationMode.STRICT` — fail when a row has more columns than the method has parameters (normally extra columns are ignored).'
+            - '`autoCloseArguments` (default true) — arguments that are `AutoCloseable` are closed after the invocation.'
+            - '`quoteTextArguments` (default true) — strings appear in quotes in the display name, as in the output below.'
+    practical_implementation:
+      blocks:
+        - type: paragraph
+          text: >-
+            The project has two domain classes, four parameterized test classes and one class that uses every extension
+            point. A global `TestWatcher` prints each result with its display name, so you can see the names JUnit
+            generated. `<parameters>true</parameters>` in the compiler plugin keeps parameter names for
+            `{argumentsWithNames}`.
+        - type: code
+          language: xml
+          caption: pom.xml
+          code: |
+            <?xml version="1.0" encoding="UTF-8"?>
+            <project xmlns="http://maven.apache.org/POM/4.0.0"
+                     xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+                     xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
+              <modelVersion>4.0.0</modelVersion>
+              <groupId>com.example</groupId>
+              <artifactId>junit-extensions-reference</artifactId>
+              <version>1.0-SNAPSHOT</version>
+
+              <properties>
+                <maven.compiler.release>17</maven.compiler.release>
+                <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
+              </properties>
+
+              <dependencyManagement>
+                <dependencies>
+                  <dependency>
+                    <groupId>org.junit</groupId>
+                    <artifactId>junit-bom</artifactId>
+                    <version>6.1.3</version>
+                    <type>pom</type>
+                    <scope>import</scope>
+                  </dependency>
+                </dependencies>
+              </dependencyManagement>
+
+              <dependencies>
+                <dependency>
+                  <groupId>org.junit.jupiter</groupId>
+                  <artifactId>junit-jupiter</artifactId>
+                  <scope>test</scope>
+                </dependency>
+              </dependencies>
+
+              <build>
+                <plugins>
+                  <plugin>
+                    <groupId>org.apache.maven.plugins</groupId>
+                    <artifactId>maven-compiler-plugin</artifactId>
+                    <version>3.16.0</version>
+                    <configuration>
+                      <!-- keeps parameter names, so {argumentsWithNames} can print them -->
+                      <parameters>true</parameters>
+                    </configuration>
+                  </plugin>
+                  <plugin>
+                    <groupId>org.apache.maven.plugins</groupId>
+                    <artifactId>maven-surefire-plugin</artifactId>
+                    <version>3.6.1</version>
+                  </plugin>
+                </plugins>
+              </build>
+            </project>
+        - type: code
+          language: java
+          caption: src/main/java/com/example/ext/Money.java
+          code: |
+            package com.example.ext;
+
+            import java.math.BigDecimal;
+
+            /** An amount in a currency, written as text like "12.50 EUR". */
+            public record Money(BigDecimal amount, String currency) {
+
+                /** A static factory taking one String - JUnit can use it for implicit conversion. */
+                public static Money parse(String text) {
+                    String[] parts = text.trim().split("\\s+");
+                    return new Money(new BigDecimal(parts[0]), parts[1]);
+                }
+
+                public Money plus(Money other) {
+                    if (!currency.equals(other.currency)) {
+                        throw new IllegalArgumentException("Currency mismatch: " + currency + " vs " + other.currency);
+                    }
+                    return new Money(amount.add(other.amount), currency);
+                }
+            }
+        - type: code
+          language: java
+          caption: src/main/java/com/example/ext/Customer.java
+          code: |
+            package com.example.ext;
+
+            /** A customer with a loyalty tier. */
+            public record Customer(String name, int age, Tier tier) {
+
+                public enum Tier { BRONZE, SILVER, GOLD }
+
+                public int discountPercent() {
+                    int base = switch (tier) {
+                        case BRONZE -> 0;
+                        case SILVER -> 5;
+                        case GOLD -> 10;
+                    };
+                    return age >= 65 ? base + 5 : base;
+                }
+            }
+        - type: heading
+          text: Conversion
+        - type: code
+          language: java
+          caption: src/test/java/com/example/ext/params/ConversionTest.java
+          code: |
+            package com.example.ext.params;
+
+            import com.example.ext.Money;
+            import org.junit.jupiter.params.ParameterizedTest;
+            import org.junit.jupiter.params.converter.ConvertWith;
+            import org.junit.jupiter.params.converter.JavaTimeConversionPattern;
+            import org.junit.jupiter.params.converter.TypedArgumentConverter;
+            import org.junit.jupiter.params.provider.CsvSource;
+            import org.junit.jupiter.params.provider.ValueSource;
+
+            import java.math.BigDecimal;
+            import java.time.Duration;
+            import java.time.LocalDate;
+            import java.time.temporal.ChronoUnit;
+
+            import static org.junit.jupiter.api.Assertions.assertEquals;
+            import static org.junit.jupiter.api.Assertions.assertTrue;
+
+            class ConversionTest {
+
+                // Built-in implicit conversion: String -> int, LocalDate (ISO), Duration (ISO-8601), enum by name.
+                @ParameterizedTest
+                @CsvSource({
+                        "2026-01-01, 2026-01-31, 30, PT720H, DAYS",
+                        "2026-02-01, 2026-03-01, 28, PT672H, DAYS"
+                })
+                void builtInConversions(LocalDate from, LocalDate to, int days, Duration duration, ChronoUnit unit) {
+                    assertEquals(days, unit.between(from, to));
+                    assertEquals(duration, Duration.ofDays(days));
+                }
+
+                // A non-ISO date format needs a pattern.
+                @ParameterizedTest
+                @ValueSource(strings = {"07.12.2026", "31.12.2026"})
+                void germanDates(@JavaTimeConversionPattern("dd.MM.yyyy") LocalDate date) {
+                    assertEquals(2026, date.getYear());
+                }
+
+                // Fallback conversion: Money has a static factory parse(String), so JUnit calls it.
+                @ParameterizedTest
+                @CsvSource({"10.00 EUR, 2.50 EUR, 12.50 EUR", "0.99 USD, 0.01 USD, 1.00 USD"})
+                void factoryMethodConversion(Money a, Money b, Money sum) {
+                    assertEquals(sum, a.plus(b));
+                }
+
+                // An explicit converter for a format JUnit cannot guess: cents as an integer.
+                @ParameterizedTest
+                @ValueSource(strings = {"1250", "99"})
+                void explicitConverter(@ConvertWith(CentsToEuro.class) Money money) {
+                    assertEquals("EUR", money.currency());
+                    assertTrue(money.amount().scale() == 2);
+                }
+
+                static class CentsToEuro extends TypedArgumentConverter<String, Money> {
+                    CentsToEuro() {
+                        super(String.class, Money.class);
+                    }
+
+                    @Override
+                    protected Money convert(String cents) {
+                        return new Money(new BigDecimal(cents).movePointLeft(2), "EUR");
+                    }
+                }
+            }
+        - type: heading
+          text: CSV options and named rows
+        - type: code
+          language: java
+          caption: src/test/java/com/example/ext/params/CsvOptionsTest.java
+          code: |
+            package com.example.ext.params;
+
+            import org.junit.jupiter.params.ParameterizedTest;
+            import org.junit.jupiter.params.provider.Arguments;
+            import org.junit.jupiter.params.provider.CsvSource;
+            import org.junit.jupiter.params.provider.MethodSource;
+
+            import java.util.stream.Stream;
+
+            import static org.junit.jupiter.api.Assertions.assertEquals;
+            import static org.junit.jupiter.api.Assertions.assertNull;
+            import static org.junit.jupiter.params.provider.Arguments.argumentSet;
+
+            class CsvOptionsTest {
+
+                // Text block, header row shown in the display name, a custom delimiter,
+                // a null marker and quotes for values that contain the delimiter.
+                @ParameterizedTest(name = "[{index}] {arguments}")
+                @CsvSource(useHeadersInDisplayName = true, delimiter = '|', nullValues = "N/A", textBlock = """
+                        # comment lines start with #
+                        search term       | expected hits | note
+                        java              | 2             | N/A
+                        'clean | refactor'| 0             | pipe inside quotes
+                        ''                | 5             | empty string means all
+                        """)
+                void csvOptions(String term, int expectedHits, String note) {
+                    int hits = term.isEmpty() ? 5 : term.equals("java") ? 2 : 0;
+                    assertEquals(expectedHits, hits);
+                    if (term.equals("java")) {
+                        assertNull(note);   // "N/A" became null
+                    }
+                }
+
+                // argumentSet gives each row a readable name in reports.
+                @ParameterizedTest(name = "{argumentSetName}")
+                @MethodSource("logins")
+                void namedArgumentSets(String user, String password, boolean valid) {
+                    assertEquals(valid, "admin".equals(user) && "admin-pass".equals(password));
+                }
+
+                static Stream<Arguments> logins() {
+                    return Stream.of(
+                            argumentSet("valid admin", "admin", "admin-pass", true),
+                            argumentSet("wrong password", "admin", "nope", false),
+                            argumentSet("unknown user", "ghost", "admin-pass", false));
+                }
+            }
+        - type: heading
+          text: Aggregation
+        - type: code
+          language: java
+          caption: src/test/java/com/example/ext/params/AggregationTest.java
+          code: |
+            package com.example.ext.params;
+
+            import com.example.ext.Customer;
+            import org.junit.jupiter.api.extension.ParameterContext;
+            import org.junit.jupiter.params.ParameterizedTest;
+            import org.junit.jupiter.params.aggregator.AggregateWith;
+            import org.junit.jupiter.params.aggregator.ArgumentsAccessor;
+            import org.junit.jupiter.params.aggregator.ArgumentsAggregator;
+            import org.junit.jupiter.params.provider.CsvSource;
+
+            import java.lang.annotation.ElementType;
+            import java.lang.annotation.Retention;
+            import java.lang.annotation.RetentionPolicy;
+            import java.lang.annotation.Target;
+
+            import static org.junit.jupiter.api.Assertions.assertEquals;
+
+            class AggregationTest {
+
+                // Read the columns yourself, with type conversion.
+                @ParameterizedTest
+                @CsvSource({"Ana, 30, GOLD, 10", "Ben, 70, SILVER, 10", "Cy, 20, BRONZE, 0"})
+                void withAccessor(ArgumentsAccessor row) {
+                    Customer c = new Customer(row.getString(0), row.getInteger(1), row.get(2, Customer.Tier.class));
+                    assertEquals(row.getInteger(3), c.discountPercent());
+                }
+
+                // Or let an aggregator build the object. Indexed parameters must come FIRST,
+                // aggregated ones last - so the expected value is column 0 here.
+                @ParameterizedTest
+                @CsvSource({"10, Ana, 30, GOLD", "10, Ben, 70, SILVER", "0, Cy, 20, BRONZE"})
+                void withAggregator(int expectedDiscount, @CsvToCustomer Customer customer) {
+                    assertEquals(expectedDiscount, customer.discountPercent());
+                }
+
+                @Retention(RetentionPolicy.RUNTIME)
+                @Target(ElementType.PARAMETER)
+                @AggregateWith(CustomerAggregator.class)
+                @interface CsvToCustomer { }
+
+                static class CustomerAggregator implements ArgumentsAggregator {
+                    @Override
+                    public Customer aggregateArguments(ArgumentsAccessor row, ParameterContext context) {
+                        // the accessor still sees every column, so skip column 0
+                        return new Customer(row.getString(1), row.getInteger(2), row.get(3, Customer.Tier.class));
+                    }
+                }
+            }
+        - type: heading
+          text: A custom source annotation
+        - type: code
+          language: java
+          caption: src/test/java/com/example/ext/params/PriceRange.java
+          code: |
+            package com.example.ext.params;
+
+            import org.junit.jupiter.api.extension.ExtensionContext;
+            import org.junit.jupiter.params.provider.Arguments;
+            import org.junit.jupiter.params.provider.AnnotationBasedArgumentsProvider;
+            import org.junit.jupiter.params.provider.ArgumentsSource;
+            import org.junit.jupiter.params.support.ParameterDeclarations;
+
+            import java.lang.annotation.ElementType;
+            import java.lang.annotation.Retention;
+            import java.lang.annotation.RetentionPolicy;
+            import java.lang.annotation.Target;
+            import java.math.BigDecimal;
+            import java.util.stream.Stream;
+
+            /** A custom source: @PriceRange(from = "0.00", to = "1.00", step = "0.25") gives 0.00, 0.25 ... 1.00. */
+            @Target(ElementType.METHOD)
+            @Retention(RetentionPolicy.RUNTIME)
+            @ArgumentsSource(PriceRange.Provider.class)
+            public @interface PriceRange {
+                String from();
+                String to();
+                String step();
+
+                class Provider extends AnnotationBasedArgumentsProvider<PriceRange> {
+                    @Override
+                    protected Stream<? extends Arguments> provideArguments(ParameterDeclarations parameters,
+                                                                           ExtensionContext context, PriceRange range) {
+                        BigDecimal to = new BigDecimal(range.to());
+                        BigDecimal step = new BigDecimal(range.step());
+                        return Stream.iterate(new BigDecimal(range.from()), p -> p.compareTo(to) <= 0, p -> p.add(step))
+                                .map(Arguments::of);
+                    }
+                }
+            }
+        - type: code
+          language: java
+          caption: src/test/java/com/example/ext/params/CustomSourceTest.java
+          code: |
+            package com.example.ext.params;
+
+            import org.junit.jupiter.params.ParameterizedTest;
+
+            import java.math.BigDecimal;
+
+            import static org.junit.jupiter.api.Assertions.assertTrue;
+
+            class CustomSourceTest {
+
+                @ParameterizedTest(name = "price {0}")
+                @PriceRange(from = "0.00", to = "1.00", step = "0.25")
+                void pricesAreNotNegative(BigDecimal price) {
+                    assertTrue(price.signum() >= 0);
+                }
+            }
+        - type: code
+          language: text
+          caption: Display names printed by the global ResultPrinter (from mvn test, shortened)
+          code: |
+            PASS    factoryMethodConversion(Money, Money, Money) > [1] a = "10.00 EUR", b = "2.50 EUR", sum = "12.50 EUR"
+            PASS    germanDates(LocalDate) > [1] date = "07.12.2026"
+            PASS    builtInConversions(LocalDate, LocalDate, int, Duration, ChronoUnit) > [1] from = "2026-01-01", to = "2026-01-31", days = "30", duration = "PT720H", unit = "DAYS"
+            PASS    namedArgumentSets(String, String, boolean) > valid admin
+            PASS    namedArgumentSets(String, String, boolean) > wrong password
+            PASS    namedArgumentSets(String, String, boolean) > unknown user
+            PASS    csvOptions(String, int, String) > [1] search term = "java", expected hits = "2", note = null
+            PASS    csvOptions(String, int, String) > [2] search term = "clean | refactor", expected hits = "0", note = "pipe inside quotes"
+            PASS    csvOptions(String, int, String) > [3] search term = "", expected hits = "5", note = "empty string means all"
+            PASS    pricesAreNotNegative(BigDecimal) > price 0.00
+            ...
+            PASS    pricesAreNotNegative(BigDecimal) > price 1.00
+        - type: paragraph
+          text: >-
+            With `useHeadersInDisplayName` the CSV header replaced the parameter names in the display name, `N/A`
+            arrived as `null`, the quoted `'clean | refactor'` kept its pipe, and `''` became an empty string (an
+            unquoted empty column would have been `null`).
+    common_mistakes:
+      blocks:
+        - type: list
+          items:
+            - '**Aggregated parameter before an indexed one.** Our first version had `withAggregator(@CsvToCustomer Customer c, int expected)` and failed with "No ParameterResolver registered for parameter [int expectedDiscount]". Indexed parameters come first, aggregated ones last — and the accessor still sees every column, so the aggregator must skip the indexed ones.'
+            - '**Expecting `""` and empty to be the same.** In `@CsvSource` an empty unquoted value is `null`; `''''` is the empty string. Use `emptyValue`/`nullValues` to change this.'
+            - '**Factory conversion that is ambiguous.** If a class has two static `String`-taking factory methods, JUnit cannot choose and the conversion fails. Add an explicit `@ConvertWith`.'
+            - '**Assuming extra CSV columns cause an error.** By default they are ignored. Turn on `argumentCountValidation = STRICT` (or the `junit.jupiter.params.argumentCountValidation` property) to catch typos.'
+            - '**Non-ISO dates without a pattern.** `07.12.2026` is not a valid `LocalDate` string; add `@JavaTimeConversionPattern("dd.MM.yyyy")`.'
+    exercises_beginner:
+      blocks:
+        - type: exercise
+          prompt: Write a parameterized test for `Customer.discountPercent()` whose display names read like "Ana (GOLD, 30) gets 10%".
+          solution: |
+            ```java
+            @ParameterizedTest(name = "{1} ({3}, {2}) gets {0}%")
+            @CsvSource({"10, Ana, 30, GOLD", "0, Cy, 20, BRONZE"})
+            void discount(int expected, @CsvToCustomer Customer customer) {
+                assertEquals(expected, customer.discountPercent());
+            }
+            ```
+            Placeholders refer to the CSV columns (`{0}` … `{3}`), not to the method parameters. Set `quoteTextArguments = false` if you do not want the names in quotes.
+        - type: exercise
+          prompt: Write a `TypedArgumentConverter` that turns "yes"/"no" into a boolean and use it.
+          solution: |
+            ```java
+            static class YesNo extends TypedArgumentConverter<String, Boolean> {
+                YesNo() { super(String.class, Boolean.class); }
+                @Override protected Boolean convert(String s) {
+                    return switch (s.toLowerCase()) {
+                        case "yes" -> true;
+                        case "no" -> false;
+                        default -> throw new ArgumentConversionException("not yes/no: " + s);
+                    };
+                }
+            }
+
+            @ParameterizedTest
+            @CsvSource({"admin, yes", "guest, no"})
+            void canDelete(String role, @ConvertWith(YesNo.class) boolean allowed) { ... }
+            ```
+        - type: exercise
+          prompt: Give each row of a login test a name ("locked account", "expired password") without changing the method's parameters.
+          solution: 'Return `Stream<Arguments>` from a `@MethodSource` and build each row with `Arguments.argumentSet("locked account", "lisa", "pw", false)`. Use `name = "{argumentSetName}"` (or rely on the default, which shows the set name when there is one).'
+    interview_questions:
+      blocks:
+        - type: qa
+          items:
+            - q: How does JUnit turn the string "2026-01-31" into a LocalDate parameter?
+              a: Through implicit conversion — JUnit has built-in converters for primitives, enums, `java.time` types (ISO formats), `File`, `Path`, `URI`, `UUID`, `BigDecimal` and more. For other types it falls back to a static factory method or constructor that takes one `String`.
+            - q: What is the difference between ArgumentsAccessor and an ArgumentsAggregator?
+              a: An `ArgumentsAccessor` parameter gives the test raw access to all columns. An `ArgumentsAggregator` (used with `@AggregateWith`, often via a custom annotation) moves that code out of the test and returns a ready object, so it can be reused.
+            - q: How do you create your own source annotation?
+              a: Annotate an annotation with `@ArgumentsSource(MyProvider.class)` and let `MyProvider` extend `AnnotationBasedArgumentsProvider<MyAnnotation>`, which hands you the annotation's values.
+    topic_assessment:
+      blocks:
+        - type: qa
+          items:
+            - q: Which placeholder prints the name given with Arguments.argumentSet?
+              a: '`{argumentSetName}`.'
+            - q: In @CsvSource, what is the value of an unquoted empty column, and of ''?
+              a: An unquoted empty column is `null`; `''` is the empty string.
+            - q: Where must aggregated parameters appear in the parameter list?
+              a: After all indexed parameters — and before any parameters supplied by other `ParameterResolver`s such as `TestInfo`.
+  intermediate:
+    internals:
+      blocks:
+        - type: heading
+          text: Every extension point
+        - type: table
+          caption: JUnit Jupiter extension interfaces (org.junit.jupiter.api.extension, JUnit 6.1.3)
+          headers: [Interface, Called, Typical tester use]
+          rows:
+            - ['`ExecutionCondition`', 'Before a container or test — enable or disable it', 'Environment rules: no destructive tests on prod.']
+            - ['`TestInstancePreConstructCallback`', 'Before the test class is instantiated', 'Prepare something the constructor needs.']
+            - ['`TestInstanceFactory`', 'Instead of the constructor', 'Create test instances through a DI container.']
+            - ['`TestInstancePostProcessor`', 'Right after the instance is created', 'Inject fields (config, page objects).']
+            - ['`TestInstancePreDestroyCallback`', 'Before the instance is discarded', 'Clean up what the post-processor created.']
+            - ['`ParameterResolver`', 'When a constructor, test or lifecycle method has a parameter', 'Inject `WebDriver`, base URI, test data.']
+            - ['`BeforeAllCallback` / `AfterAllCallback`', 'Around all tests of a class', 'Start/stop a stub server or container.']
+            - ['`BeforeEachCallback` / `AfterEachCallback`', 'Around each test, outside @BeforeEach/@AfterEach', 'Per-test logging context, cleanup.']
+            - ['`BeforeTestExecutionCallback` / `AfterTestExecutionCallback`', 'Directly around the test body, inside @BeforeEach/@AfterEach', 'Timing, screenshots while the browser is still open.']
+            - ['`TestExecutionExceptionHandler`', 'When the test body throws', 'Translate known failures, attach evidence, rethrow.']
+            - ['`LifecycleMethodExecutionExceptionHandler`', 'When a @BeforeAll/@BeforeEach/@AfterEach/@AfterAll method throws', 'Abort instead of fail when a dependency is down.']
+            - ['`InvocationInterceptor`', 'Wraps the invocation of test, template, factory and lifecycle methods', 'Run with a user/locale/transaction set, or on another thread.']
+            - ['`TestWatcher`', 'After the outcome: successful, failed, aborted, disabled', 'Result logging, reporting to a test-management tool.']
+            - ['`TestTemplateInvocationContextProvider`', 'For a `@TestTemplate` method: how many invocations and with what', 'Browser or locale matrices.']
+            - ['`ClassTemplateInvocationContextProvider` (+ Before/AfterClassTemplateInvocationCallback)', 'For a `@ClassTemplate` class: run the whole class several times', 'The machinery behind `@ParameterizedClass`.']
+            - ['`PreInterruptCallback`', 'Before JUnit interrupts a thread because of `@Timeout`', 'Dump thread stacks to see where a test hung.']
+        - type: heading
+          text: How extensions are registered
+        - type: list
+          items:
+            - '**Declaratively:** `@ExtendWith(X.class)` on a class, method, field or parameter — or inside your own annotation (composed annotations such as `@KnownIssue`).'
+            - '**Programmatically:** a field annotated `@RegisterExtension`. Static fields can implement class-level callbacks (`BeforeAllCallback`); instance fields only method-level ones. This lets you pass constructor arguments, as `StubServerExtension.onPort(3471)` does.'
+            - '**Globally:** list the class in `META-INF/services/org.junit.jupiter.api.extension.Extension` and set `junit.jupiter.extensions.autodetection.enabled=true` (optionally narrowed with `junit.jupiter.extensions.autodetection.include/exclude`).'
+            - '**Inheritance:** extensions on a superclass apply to subclasses, and extensions of an enclosing class also apply to its `@Nested` classes.'
+        - type: heading
+          text: State between callbacks — the Store
+        - type: paragraph
+          text: >-
+            An extension instance may be shared by many tests, so per-test or per-class state belongs in the
+            **ExtensionContext Store**: `context.getStore(Namespace.create(MyExtension.class)).put(key, value)`. Each
+            context (engine, class, method) has its own store, and when that context ends, every stored value that
+            implements `AutoCloseable` is closed — `StubServerExtension` uses this to stop its server without an
+            `AfterAllCallback`.
+    practical_implementation:
+      blocks:
+        - type: paragraph
+          text: >-
+            Each extension below is small and solves one real framework problem. `ExtensionPointsTest` uses all of them.
+            The stub server listens on port 3471.
+        - type: code
+          language: java
+          caption: src/test/java/com/example/ext/extensions/StubServerExtension.java
+          code: |
+            package com.example.ext.extensions;
+
+            import com.sun.net.httpserver.HttpServer;
+            import org.junit.jupiter.api.extension.BeforeAllCallback;
+            import org.junit.jupiter.api.extension.ExtensionContext;
+            import org.junit.jupiter.api.extension.ParameterContext;
+            import org.junit.jupiter.api.extension.ParameterResolver;
+
+            import java.io.IOException;
+            import java.io.OutputStream;
+            import java.net.InetSocketAddress;
+            import java.net.URI;
+            import java.nio.charset.StandardCharsets;
+            import java.util.LinkedHashMap;
+            import java.util.Map;
+
+            /**
+             * Starts a tiny HTTP stub before the class's tests and injects its base URI into test parameters.
+             * Registered programmatically with @RegisterExtension, so each test class can configure its own responses.
+             */
+            public class StubServerExtension implements BeforeAllCallback, ParameterResolver {
+                private final int port;
+                private final Map<String, String> bodies = new LinkedHashMap<>();
+                private URI baseUri;
+
+                private StubServerExtension(int port) {
+                    this.port = port;
+                }
+
+                public static StubServerExtension onPort(int port) {
+                    return new StubServerExtension(port);
+                }
+
+                public StubServerExtension respond(String path, String json) {
+                    bodies.put(path, json);
+                    return this;
+                }
+
+                @Override
+                public void beforeAll(ExtensionContext context) throws IOException {
+                    if (baseUri != null) {
+                        return;   // @Nested classes inherit the extension and call beforeAll again
+                    }
+                    HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", port), 0);
+                    bodies.forEach((path, json) -> server.createContext(path, exchange -> {
+                        byte[] bytes = json.getBytes(StandardCharsets.UTF_8);
+                        exchange.getResponseHeaders().add("Content-Type", "application/json");
+                        exchange.sendResponseHeaders(200, bytes.length);
+                        try (OutputStream out = exchange.getResponseBody()) {
+                            out.write(bytes);
+                        }
+                    }));
+                    server.start();
+                    baseUri = URI.create("http://127.0.0.1:" + port);
+                    // Values in the Store that are AutoCloseable are closed when their scope (here: the class) ends.
+                    AutoCloseable stopper = () -> server.stop(0);
+                    context.getStore(ExtensionContext.Namespace.create(StubServerExtension.class)).put("server", stopper);
+                }
+
+                @Override
+                public boolean supportsParameter(ParameterContext parameter, ExtensionContext context) {
+                    return parameter.getParameter().getType() == URI.class;
+                }
+
+                @Override
+                public URI resolveParameter(ParameterContext parameter, ExtensionContext context) {
+                    return baseUri;
+                }
+            }
+        - type: code
+          language: java
+          caption: src/test/java/com/example/ext/extensions/DisabledOnEnvironment.java
+          code: |
+            package com.example.ext.extensions;
+
+            import org.junit.jupiter.api.extension.ConditionEvaluationResult;
+            import org.junit.jupiter.api.extension.ExecutionCondition;
+            import org.junit.jupiter.api.extension.ExtendWith;
+            import org.junit.jupiter.api.extension.ExtensionContext;
+            import org.junit.platform.commons.support.AnnotationSupport;
+
+            import java.lang.annotation.ElementType;
+            import java.lang.annotation.Retention;
+            import java.lang.annotation.RetentionPolicy;
+            import java.lang.annotation.Target;
+            import java.util.Arrays;
+
+            /** @DisabledOnEnvironment("prod") - skip destructive tests when -Dtest.env=prod. */
+            @Target({ElementType.TYPE, ElementType.METHOD})
+            @Retention(RetentionPolicy.RUNTIME)
+            @ExtendWith(DisabledOnEnvironment.Condition.class)
+            public @interface DisabledOnEnvironment {
+                String[] value();
+
+                class Condition implements ExecutionCondition {
+                    @Override
+                    public ConditionEvaluationResult evaluateExecutionCondition(ExtensionContext context) {
+                        String env = System.getProperty("test.env", "local");
+                        return AnnotationSupport.findAnnotation(context.getElement(), DisabledOnEnvironment.class)
+                                .filter(a -> Arrays.asList(a.value()).contains(env))
+                                .map(a -> ConditionEvaluationResult.disabled("not allowed on " + env))
+                                .orElse(ConditionEvaluationResult.enabled("allowed on " + env));
+                    }
+                }
+            }
+        - type: code
+          language: java
+          caption: src/test/java/com/example/ext/extensions/Config.java
+          code: |
+            package com.example.ext.extensions;
+
+            import org.junit.jupiter.api.extension.ExtensionContext;
+            import org.junit.jupiter.api.extension.TestInstancePostProcessor;
+
+            import java.lang.annotation.ElementType;
+            import java.lang.annotation.Retention;
+            import java.lang.annotation.RetentionPolicy;
+            import java.lang.annotation.Target;
+            import java.lang.reflect.Field;
+
+            /** Fields marked @Config("key") get the system property "key" (or the default) after the test instance is created. */
+            @Target(ElementType.FIELD)
+            @Retention(RetentionPolicy.RUNTIME)
+            public @interface Config {
+                String value();
+                String orElse() default "";
+
+                class Injector implements TestInstancePostProcessor {
+                    @Override
+                    public void postProcessTestInstance(Object testInstance, ExtensionContext context) throws IllegalAccessException {
+                        for (Field field : testInstance.getClass().getDeclaredFields()) {
+                            Config config = field.getAnnotation(Config.class);
+                            if (config != null) {
+                                field.setAccessible(true);
+                                field.set(testInstance, System.getProperty(config.value(), config.orElse()));
+                            }
+                        }
+                    }
+                }
+            }
+        - type: code
+          language: java
+          caption: src/test/java/com/example/ext/extensions/KnownIssue.java
+          code: |
+            package com.example.ext.extensions;
+
+            import org.junit.jupiter.api.extension.ExtendWith;
+            import org.junit.jupiter.api.extension.ExtensionContext;
+            import org.junit.jupiter.api.extension.TestExecutionExceptionHandler;
+            import org.opentest4j.TestAbortedException;
+
+            import java.lang.annotation.ElementType;
+            import java.lang.annotation.Retention;
+            import java.lang.annotation.RetentionPolicy;
+            import java.lang.annotation.Target;
+
+            /** A test marked @KnownIssue("SHOP-17") that fails is reported as aborted (skipped), with the ticket in the reason. */
+            @Target(ElementType.METHOD)
+            @Retention(RetentionPolicy.RUNTIME)
+            @ExtendWith(KnownIssue.Handler.class)
+            public @interface KnownIssue {
+                String value();
+
+                class Handler implements TestExecutionExceptionHandler {
+                    @Override
+                    public void handleTestExecutionException(ExtensionContext context, Throwable throwable) throws Throwable {
+                        KnownIssue issue = context.getRequiredTestMethod().getAnnotation(KnownIssue.class);
+                        if (issue != null && throwable instanceof AssertionError) {
+                            throw new TestAbortedException("Known issue " + issue.value() + ": " + throwable.getMessage());
+                        }
+                        throw throwable;   // anything else is a real failure
+                    }
+                }
+            }
+        - type: code
+          language: java
+          caption: src/test/java/com/example/ext/extensions/AbortWhenUnreachable.java
+          code: |
+            package com.example.ext.extensions;
+
+            import org.junit.jupiter.api.extension.ExtensionContext;
+            import org.junit.jupiter.api.extension.LifecycleMethodExecutionExceptionHandler;
+            import org.opentest4j.TestAbortedException;
+
+            import java.net.ConnectException;
+
+            /** If @BeforeEach cannot reach a dependency, abort the test instead of failing it. */
+            public class AbortWhenUnreachable implements LifecycleMethodExecutionExceptionHandler {
+
+                @Override
+                public void handleBeforeEachMethodExecutionException(ExtensionContext context, Throwable throwable) throws Throwable {
+                    if (throwable instanceof ConnectException) {
+                        throw new TestAbortedException("Dependency unreachable: " + throwable.getMessage());
+                    }
+                    throw throwable;
+                }
+            }
+        - type: code
+          language: java
+          caption: src/test/java/com/example/ext/extensions/RunsAs.java
+          code: |
+            package com.example.ext.extensions;
+
+            import org.junit.jupiter.api.extension.ExtendWith;
+            import org.junit.jupiter.api.extension.ExtensionContext;
+            import org.junit.jupiter.api.extension.InvocationInterceptor;
+            import org.junit.jupiter.api.extension.ReflectiveInvocationContext;
+
+            import java.lang.annotation.ElementType;
+            import java.lang.annotation.Retention;
+            import java.lang.annotation.RetentionPolicy;
+            import java.lang.annotation.Target;
+            import java.lang.reflect.Method;
+
+            /** Wraps the test method call: sets the current user only while the test body runs. */
+            @Target(ElementType.METHOD)
+            @Retention(RetentionPolicy.RUNTIME)
+            @ExtendWith(RunsAs.Interceptor.class)
+            public @interface RunsAs {
+                String value();
+
+                ThreadLocal<String> CURRENT_USER = ThreadLocal.withInitial(() -> "anonymous");
+
+                class Interceptor implements InvocationInterceptor {
+                    @Override
+                    public void interceptTestMethod(Invocation<Void> invocation,
+                                                    ReflectiveInvocationContext<Method> invocationContext,
+                                                    ExtensionContext extensionContext) throws Throwable {
+                        CURRENT_USER.set(invocationContext.getExecutable().getAnnotation(RunsAs.class).value());
+                        try {
+                            invocation.proceed();   // must be called exactly once (or skip() to not run the test)
+                        } finally {
+                            CURRENT_USER.remove();
+                        }
+                    }
+                }
+            }
+        - type: code
+          language: java
+          caption: src/test/java/com/example/ext/extensions/BrowserMatrix.java
+          code: |
+            package com.example.ext.extensions;
+
+            import org.junit.jupiter.api.extension.Extension;
+            import org.junit.jupiter.api.extension.ExtensionContext;
+            import org.junit.jupiter.api.extension.ParameterContext;
+            import org.junit.jupiter.api.extension.ParameterResolver;
+            import org.junit.jupiter.api.extension.TestTemplateInvocationContext;
+            import org.junit.jupiter.api.extension.TestTemplateInvocationContextProvider;
+
+            import java.util.List;
+            import java.util.stream.Stream;
+
+            /** Runs a @TestTemplate once per browser and injects the browser name. */
+            public class BrowserMatrix implements TestTemplateInvocationContextProvider {
+
+                @Override
+                public boolean supportsTestTemplate(ExtensionContext context) {
+                    return true;
+                }
+
+                @Override
+                public Stream<TestTemplateInvocationContext> provideTestTemplateInvocationContexts(ExtensionContext context) {
+                    String list = System.getProperty("browsers", "chrome,firefox,edge");
+                    return Stream.of(list.split(",")).map(BrowserMatrix::contextFor);
+                }
+
+                private static TestTemplateInvocationContext contextFor(String browser) {
+                    return new TestTemplateInvocationContext() {
+                        @Override
+                        public String getDisplayName(int invocationIndex) {
+                            return "on " + browser;
+                        }
+
+                        @Override
+                        public List<Extension> getAdditionalExtensions() {
+                            return List.of(new ParameterResolver() {
+                                @Override
+                                public boolean supportsParameter(ParameterContext p, ExtensionContext c) {
+                                    return p.getParameter().getName().equals("browser");
+                                }
+
+                                @Override
+                                public Object resolveParameter(ParameterContext p, ExtensionContext c) {
+                                    return browser;
+                                }
+                            });
+                        }
+                    };
+                }
+            }
+        - type: code
+          language: java
+          caption: src/test/java/com/example/ext/extensions/ResultPrinter.java
+          code: |
+            package com.example.ext.extensions;
+
+            import org.junit.jupiter.api.extension.ExtensionContext;
+            import org.junit.jupiter.api.extension.TestWatcher;
+
+            import java.util.Optional;
+
+            /** Registered for ALL tests through ServiceLoader + autodetection; prints each result with its display name. */
+            public class ResultPrinter implements TestWatcher {
+
+                @Override
+                public void testSuccessful(ExtensionContext context) {
+                    print("PASS   ", context, "");
+                }
+
+                @Override
+                public void testAborted(ExtensionContext context, Throwable cause) {
+                    print("ABORTED", context, " - " + cause.getMessage());
+                }
+
+                @Override
+                public void testFailed(ExtensionContext context, Throwable cause) {
+                    print("FAILED ", context, " - " + cause);
+                }
+
+                @Override
+                public void testDisabled(ExtensionContext context, Optional<String> reason) {
+                    print("SKIPPED", context, " - " + reason.orElse(""));
+                }
+
+                private static void print(String status, ExtensionContext context, String detail) {
+                    String parent = context.getParent().map(ExtensionContext::getDisplayName).orElse("");
+                    System.out.println(status + " " + parent + " > " + context.getDisplayName() + detail);
+                }
+            }
+        - type: code
+          language: text
+          caption: src/test/resources/META-INF/services/org.junit.jupiter.api.extension.Extension
+          code: |
+            com.example.ext.extensions.ResultPrinter
+        - type: code
+          language: properties
+          caption: src/test/resources/junit-platform.properties
+          code: |
+            # load extensions listed in META-INF/services/org.junit.jupiter.api.extension.Extension
+            junit.jupiter.extensions.autodetection.enabled=true
+        - type: code
+          language: java
+          caption: src/test/java/com/example/ext/ExtensionPointsTest.java
+          code: |
+            package com.example.ext;
+
+            import com.example.ext.extensions.AbortWhenUnreachable;
+            import com.example.ext.extensions.BrowserMatrix;
+            import com.example.ext.extensions.Config;
+            import com.example.ext.extensions.DisabledOnEnvironment;
+            import com.example.ext.extensions.KnownIssue;
+            import com.example.ext.extensions.RunsAs;
+            import com.example.ext.extensions.StubServerExtension;
+            import org.junit.jupiter.api.AutoClose;
+            import org.junit.jupiter.api.BeforeEach;
+            import org.junit.jupiter.api.Nested;
+            import org.junit.jupiter.api.Test;
+            import org.junit.jupiter.api.TestTemplate;
+            import org.junit.jupiter.api.extension.ExtendWith;
+            import org.junit.jupiter.api.extension.RegisterExtension;
+
+            import java.io.IOException;
+            import java.net.Socket;
+            import java.net.URI;
+            import java.net.http.HttpClient;
+            import java.net.http.HttpRequest;
+            import java.net.http.HttpResponse;
+            import java.util.concurrent.ExecutorService;
+            import java.util.concurrent.Executors;
+            import java.util.concurrent.Future;
+
+            import static org.junit.jupiter.api.Assertions.assertEquals;
+            import static org.junit.jupiter.api.Assertions.assertTrue;
+
+            @ExtendWith(Config.Injector.class)
+            class ExtensionPointsTest {
+
+                @RegisterExtension
+                static StubServerExtension stub = StubServerExtension.onPort(3471)
+                        .respond("/health", "{\"status\":\"ok\"}")
+                        .respond("/books/1", "{\"id\":1,\"title\":\"Clean Code\"}");
+
+                @Config(value = "test.env", orElse = "local")
+                String environment;
+
+                @AutoClose("shutdown")          // JUnit calls pool.shutdown() after each test
+                ExecutorService pool = Executors.newFixedThreadPool(2);
+
+                private final HttpClient http = HttpClient.newHttpClient();
+
+                private String get(URI uri) throws IOException, InterruptedException {
+                    return http.send(HttpRequest.newBuilder(uri).build(), HttpResponse.BodyHandlers.ofString()).body();
+                }
+
+                @Test
+                void stubAnswersHealth(URI baseUri) throws Exception {
+                    assertEquals("{\"status\":\"ok\"}", get(baseUri.resolve("/health")));
+                }
+
+                @Test
+                void twoCallsInParallel(URI baseUri) throws Exception {
+                    Future<String> health = pool.submit(() -> get(baseUri.resolve("/health")));
+                    Future<String> book = pool.submit(() -> get(baseUri.resolve("/books/1")));
+                    assertTrue(health.get().contains("ok"));
+                    assertTrue(book.get().contains("Clean Code"));
+                }
+
+                @Test
+                void configWasInjected() {
+                    assertEquals("local", environment);
+                }
+
+                @Test
+                @DisabledOnEnvironment("prod")
+                void deletesAllBooks() {
+                    // destructive: never on prod; runs here because test.env is "local"
+                }
+
+                @Test
+                @DisabledOnEnvironment("local")
+                void onlyOnSharedEnvironments() {
+                    // skipped locally
+                }
+
+                @Test
+                @RunsAs("admin")
+                void seesAdminMenu() {
+                    assertEquals("admin", RunsAs.CURRENT_USER.get());
+                }
+
+                @Test
+                @KnownIssue("SHOP-17")
+                void vatIsRoundedPerLine() {
+                    assertEquals("19.99", "20.00", "VAT rounding");   // fails -> reported as aborted
+                }
+
+                @TestTemplate
+                @ExtendWith(BrowserMatrix.class)
+                void homePageLoads(String browser) {
+                    assertTrue(browser.matches("chrome|firefox|edge"));
+                }
+
+                @Nested
+                @ExtendWith(AbortWhenUnreachable.class)
+                class WhenPaymentServiceIsDown {
+
+                    @BeforeEach
+                    void connect() throws IOException {
+                        new Socket("127.0.0.1", 3479).close();   // nothing listens on 3479
+                    }
+
+                    @Test
+                    void refundsWork() {
+                        // never reached: the connection in @BeforeEach is refused
+                    }
+                }
+            }
+        - type: code
+          language: text
+          caption: ExtensionPointsTest in the output of mvn test
+          code: |
+            [INFO] Running com.example.ext.ExtensionPointsTest
+            ABORTED ExtensionPointsTest > vatIsRoundedPerLine() - Known issue SHOP-17: VAT rounding ==> expected: <19.99> but was: <20.00>
+            PASS    homePageLoads(String) > on chrome
+            PASS    homePageLoads(String) > on firefox
+            PASS    homePageLoads(String) > on edge
+            PASS    ExtensionPointsTest > deletesAllBooks()
+            PASS    ExtensionPointsTest > twoCallsInParallel(URI)
+            PASS    ExtensionPointsTest > seesAdminMenu()
+            PASS    ExtensionPointsTest > stubAnswersHealth(URI)
+            PASS    ExtensionPointsTest > configWasInjected()
+            SKIPPED ExtensionPointsTest > onlyOnSharedEnvironments() - not allowed on local
+            ABORTED WhenPaymentServiceIsDown > refundsWork() - Dependency unreachable: Connection refused: connect
+            [WARNING] Tests run: 11, Failures: 0, Errors: 0, Skipped: 3 -- in com.example.ext.ExtensionPointsTest
+            ...
+            [INFO] Tests run: 36, Failures: 0, Errors: 0, Skipped: 3
+        - type: paragraph
+          text: >-
+            Surefire counts aborted and disabled tests as "Skipped", so the three are the known issue, the
+            environment-disabled test and the test whose `@BeforeEach` could not connect. The browser template ran three
+            times with the display names chosen by the provider; run `mvn test -Dbrowsers=chrome` to get one.
+        - type: callout
+          tone: warning
+          text: >-
+            Our first run failed with `BindException: Address already in use`. The `@Nested` class inherited the
+            stub extension and called `beforeAll` a second time, trying to open port 3471 again. Class-level extensions
+            must expect to be called for nested classes too — `StubServerExtension` now returns early when it is
+            already running.
+    scenarios:
+      blocks:
+        - type: qa
+          items:
+            - q: Your team's BaseTest has grown to 600 lines (driver start, config, screenshots, retries, test data). How would you restructure it with extensions?
+              a: Split it by responsibility — a `ParameterResolver` (or post-processor) that supplies the driver and stores it in the Store, an `AfterTestExecutionCallback` that takes a screenshot while the browser is still open, a `TestInstancePostProcessor` for config, an `ExecutionCondition` for environment rules — and bundle them in one composed annotation such as `@UiTest`. Tests opt in per class and each piece can be tested and reused alone.
+            - q: Tests fail every Monday because the payment sandbox is down for maintenance. Management wants the nightly report to be green "when it is not our fault".
+              a: Do not swallow failures. A `LifecycleMethodExecutionExceptionHandler` that turns a *connection* failure in set-up into an aborted test is honest — the test could not run. Real assertion failures must stay failures. Make aborted counts visible in the report.
+            - q: You need every test to run under three locales.
+              a: A `TestTemplateInvocationContextProvider` (one invocation per locale, with a parameter resolver or a callback that sets `Locale.setDefault`), or `@ParameterizedClass` with `@ValueSource(strings = {"de", "fr", "en"})` if the whole class should repeat.
+    common_mistakes:
+      blocks:
+        - type: list
+          items:
+            - '**Storing per-test state in extension fields.** One extension instance can serve many tests (and parallel threads). Use the Store keyed by the current context.'
+            - '**Calling `invocation.proceed()` twice in an InvocationInterceptor to implement retries.** An invocation can be proceeded only once. Retries belong in a test template or a dedicated library.'
+            - '**Swallowing every exception in a TestExecutionExceptionHandler.** Rethrow what you do not explicitly handle; convert only well-defined cases.'
+            - '**Instance `@RegisterExtension` fields with class-level callbacks.** `BeforeAllCallback` on an instance field is never called — make the field `static`.'
+            - '**Global autodetection left on by accident.** Every jar on the test class path with a service file then adds extensions. Keep the include/exclude patterns tight.'
+    exercises_intermediate:
+      blocks:
+        - type: exercise
+          prompt: Write an `AfterTestExecutionCallback` that prints "SLOW <test>" when a test took longer than 500 ms, using the Store to keep the start time.
+          solution: |
+            ```java
+            public class SlowTestReporter implements BeforeTestExecutionCallback, AfterTestExecutionCallback {
+                private static final Namespace NS = Namespace.create(SlowTestReporter.class);
+
+                @Override public void beforeTestExecution(ExtensionContext c) {
+                    c.getStore(NS).put("start", System.nanoTime());
+                }
+
+                @Override public void afterTestExecution(ExtensionContext c) {
+                    long start = c.getStore(NS).get("start", long.class);
+                    long ms = (System.nanoTime() - start) / 1_000_000;
+                    if (ms > 500) System.out.println("SLOW " + c.getDisplayName() + " " + ms + " ms");
+                }
+            }
+            ```
+        - type: exercise
+          prompt: Change `DisabledOnEnvironment` so that it can also be placed on a class and disables all of its tests.
+          solution: 'It already can: the annotation targets `TYPE` and `METHOD`, and `ExecutionCondition` is evaluated for containers (classes) as well as tests. `context.getElement()` is the class in that case, so `findAnnotation` finds it there.'
+        - type: exercise
+          prompt: Write a `ParameterResolver` that injects a fresh `Customer` with tier GOLD into any test parameter of type Customer, unless a parameterized source already provides it.
+          solution: |
+            ```java
+            public class GoldCustomerResolver implements ParameterResolver {
+                @Override public boolean supportsParameter(ParameterContext p, ExtensionContext c) {
+                    return p.getParameter().getType() == Customer.class;
+                }
+                @Override public Object resolveParameter(ParameterContext p, ExtensionContext c) {
+                    return new Customer("Test Gold", 40, Customer.Tier.GOLD);
+                }
+            }
+            ```
+            Do not register it on parameterized tests that already supply a `Customer` — two resolvers for one parameter cause a `ParameterResolutionException` ("Discovered multiple competing ParameterResolvers").
+    interview_questions:
+      blocks:
+        - type: qa
+          items:
+            - q: What is the difference between BeforeEachCallback and BeforeTestExecutionCallback?
+              a: '`BeforeEachCallback` runs before the user''s `@BeforeEach` methods; `BeforeTestExecutionCallback` runs after them, immediately before the test body. Use the latter for precise timing or for something that needs the set-up already done.'
+            - q: How do you register an extension for all tests without annotating them?
+              a: List it in `META-INF/services/org.junit.jupiter.api.extension.Extension` and enable `junit.jupiter.extensions.autodetection.enabled=true`.
+            - q: When do you use @RegisterExtension instead of @ExtendWith?
+              a: When the extension needs configuration (constructor arguments, a builder) or the test needs a reference to it. Static fields for class-level callbacks.
+            - q: How would you implement a browser matrix in JUnit 6?
+              a: '`@TestTemplate` with a `TestTemplateInvocationContextProvider` that returns one invocation context per browser, each with a display name and a parameter resolver (or a callback that creates the right driver). `@ParameterizedTest` with `@ValueSource` is the simpler alternative when a parameter is enough.'
+

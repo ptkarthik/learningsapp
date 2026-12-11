@@ -1,0 +1,278 @@
+slug: selenium-dynamic-elements
+title: Selenium Dynamic Elements — Changing IDs, Delayed, Disappearing and Late-enabled Elements
+summary: Locate elements whose ids change on every load, and wait correctly for elements that appear late, disappear, or become
+  enabled after a delay.
+baseDifficulty: intermediate
+estMinutes: 25
+technologies:
+- selenium
+- java
+- python
+techVersionNote: Selenium 4.54.0 (Java and Python), JUnit 6.1.3, Surefire 3.6.1, Java 21 (release 17), pytest 9.2.0, Chrome
+  158 headless.
+provenance:
+  authorKind: ai
+  model: claude-opus-5-5
+  promptVersion: deep-selenium-1
+prerequisites:
+- slug: selenium-waits
+  strength: required
+- slug: selenium-practice-widgets-site
+  strength: recommended
+objectives:
+  beginner:
+  - Locate elements with changing ids.
+  intermediate:
+  - Choose the right wait for delayed, disappearing and late-enabled elements.
+references:
+- url: https://www.selenium.dev/documentation/webdriver/waits/
+  title: Waiting strategies
+  publisher: Selenium
+  isOfficial: true
+- url: https://www.selenium.dev/documentation/test_practices/encouraged/locators/
+  title: Locator strategies (encouraged practices)
+  publisher: Selenium
+  isOfficial: true
+levels:
+  beginner:
+    what_is:
+      blocks:
+      - type: paragraph
+        text: 'Dynamic elements change between page loads or while you look at them: generated ids (`btn-x7k2a9`), content
+          that arrives after a request, toasts that vanish, buttons that unlock when data is ready.'
+    why_exists:
+      blocks:
+      - type: paragraph
+        text: These are the main source of flaky tests. A recorded locator with a generated id works once; a click straight
+          after page load hits a button that is still disabled.
+    simple_explanation:
+      blocks:
+      - type: table
+        headers:
+        - Problem
+        - Solution
+        rows:
+        - - Id changes on each load
+          - 'Use a stable attribute: `[data-testid=''save-dynamic'']`, or a stable prefix: `[id^=''btn-'']` plus class'
+        - - Element appears later
+          - '`visibilityOfElementLocated`'
+        - - Message disappears
+          - '`invisibilityOfElementLocated`'
+        - - Button enabled later
+          - '`elementToBeClickable`'
+        - - Spinner while loading
+          - Wait for the spinner to become invisible, then check the result
+    practical_implementation:
+      blocks:
+      - type: callout
+        tone: note
+        text: 'Run the practice widgets site first (`node practice-widgets.mjs`, lesson selenium-practice-widgets-site). The
+          tests read its address from the `WIDGETS_URL` environment variable and default to http://localhost:3335. Java: `mvn
+          test -Dtest=ClassName`. Python: `pip install selenium pytest`, then `pytest tests/` from the project folder.'
+      - type: code
+        language: xml
+        caption: pom.xml
+        code: |
+          <?xml version="1.0" encoding="UTF-8"?>
+          <project xmlns="http://maven.apache.org/POM/4.0.0">
+            <modelVersion>4.0.0</modelVersion>
+            <groupId>com.example</groupId>
+            <artifactId>widget-tests</artifactId>
+            <version>1.0-SNAPSHOT</version>
+
+            <properties>
+              <maven.compiler.release>17</maven.compiler.release>
+              <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
+            </properties>
+
+            <dependencies>
+              <dependency>
+                <groupId>org.seleniumhq.selenium</groupId>
+                <artifactId>selenium-java</artifactId>
+                <version>4.54.0</version>
+                <scope>test</scope>
+              </dependency>
+              <dependency>
+                <groupId>org.junit.jupiter</groupId>
+                <artifactId>junit-jupiter</artifactId>
+                <version>6.1.3</version>
+                <scope>test</scope>
+              </dependency>
+            </dependencies>
+
+            <build>
+              <plugins>
+                <plugin>
+                  <groupId>org.apache.maven.plugins</groupId>
+                  <artifactId>maven-surefire-plugin</artifactId>
+                  <version>3.6.1</version>
+                </plugin>
+              </plugins>
+            </build>
+          </project>
+      - type: code
+        language: java
+        caption: src/test/java/com/example/widgets/WidgetsBase.java
+        code: |
+          package com.example.widgets;
+
+          import java.time.Duration;
+          import org.junit.jupiter.api.AfterEach;
+          import org.junit.jupiter.api.BeforeEach;
+          import org.openqa.selenium.WebDriver;
+          import org.openqa.selenium.chrome.ChromeDriver;
+          import org.openqa.selenium.chrome.ChromeOptions;
+          import org.openqa.selenium.support.ui.WebDriverWait;
+
+          /** Starts a headless Chrome for each test and points it at the practice widgets site. */
+          abstract class WidgetsBase {
+
+              static final String BASE_URL = System.getenv().getOrDefault("WIDGETS_URL", "http://localhost:3335");
+              WebDriver driver;
+              WebDriverWait wait;
+
+              ChromeOptions options() {
+                  return new ChromeOptions().addArguments("--headless=new", "--window-size=1280,900");
+              }
+
+              @BeforeEach
+              void startBrowser() {
+                  driver = new ChromeDriver(options());
+                  wait = new WebDriverWait(driver, Duration.ofSeconds(5));
+              }
+
+              @AfterEach
+              void quitBrowser() {
+                  if (driver != null) {
+                      driver.quit();
+                  }
+              }
+
+              void open(String path) {
+                  driver.get(BASE_URL + path);
+              }
+          }
+      - type: code
+        language: python
+        caption: tests/conftest.py
+        code: |
+          import os
+
+          import pytest
+          from selenium import webdriver
+          from selenium.webdriver.support.ui import WebDriverWait
+
+          BASE_URL = os.environ.get("WIDGETS_URL", "http://localhost:3335")
+
+
+          @pytest.fixture
+          def driver():
+              options = webdriver.ChromeOptions()
+              options.add_argument("--headless=new")
+              options.add_argument("--window-size=1280,900")
+              driver = webdriver.Chrome(options=options)
+              yield driver
+              driver.quit()
+
+
+          @pytest.fixture
+          def wait(driver):
+              return WebDriverWait(driver, 5)
+
+
+          @pytest.fixture
+          def open_page(driver):
+              return lambda path: driver.get(BASE_URL + path)
+      - type: code
+        language: java
+        caption: src/test/java/com/example/widgets/DynamicElementsTest.java
+        code: |
+          package com.example.widgets;
+
+          import static org.junit.jupiter.api.Assertions.assertEquals;
+          import static org.junit.jupiter.api.Assertions.assertTrue;
+
+          import org.junit.jupiter.api.Test;
+          import org.openqa.selenium.By;
+          import org.openqa.selenium.support.ui.ExpectedConditions;
+
+          class DynamicElementsTest extends WidgetsBase {
+
+              @Test
+              void locateAnElementWhoseIdChangesOnEveryLoad() {
+                  open("/dynamic");
+                  String firstId = driver.findElement(By.cssSelector("[data-testid='save-dynamic']")).getDomAttribute("id");
+                  driver.navigate().refresh();
+                  String secondId = driver.findElement(By.cssSelector("[data-testid='save-dynamic']")).getDomAttribute("id");
+                  assertTrue(!firstId.equals(secondId));
+
+                  driver.findElement(By.cssSelector("button[id^='btn-'].btn-save")).click(); // or a stable prefix + class
+                  assertEquals("dynamic save clicked", driver.findElement(By.id("result")).getText());
+              }
+
+              @Test
+              void delayedDisappearingAndLateEnabledElements() {
+                  open("/dynamic");
+                  assertEquals("I appeared after 2 s", wait.until(ExpectedConditions.visibilityOfElementLocated(By.id("delayed"))).getText());
+                  wait.until(ExpectedConditions.invisibilityOfElementLocated(By.id("toast")));
+                  wait.until(ExpectedConditions.elementToBeClickable(By.id("enable-later"))).click();
+                  assertEquals("late button clicked", driver.findElement(By.id("result")).getText());
+
+                  driver.findElement(By.id("start")).click();
+                  wait.until(ExpectedConditions.invisibilityOfElementLocated(By.id("loading")));
+                  assertTrue(driver.findElement(By.id("finished")).isDisplayed());
+              }
+          }
+      - type: code
+        language: python
+        caption: tests/test_dynamic_elements.py
+        code: |
+          from selenium.webdriver.common.by import By
+          from selenium.webdriver.support import expected_conditions as EC
+
+
+          def test_dynamic_ids_and_timing(driver, wait, open_page):
+              open_page("/dynamic")
+              driver.find_element(By.CSS_SELECTOR, "[data-testid='save-dynamic']").click()
+              assert driver.find_element(By.ID, "result").text == "dynamic save clicked"
+
+              assert wait.until(EC.visibility_of_element_located((By.ID, "delayed"))).text == "I appeared after 2 s"
+              wait.until(EC.invisibility_of_element_located((By.ID, "toast")))
+              wait.until(EC.element_to_be_clickable((By.ID, "enable-later"))).click()
+              assert driver.find_element(By.ID, "result").text == "late button clicked"
+      - type: callout
+        tone: tip
+        text: 'When a tester uses this: Ask developers for data-testid attributes on controls tests use — it is the cheapest
+          fix for generated ids. Assert short-lived messages (toasts) immediately with a wait for visibility, before they
+          disappear.'
+    common_mistakes:
+      blocks:
+      - type: list
+        items:
+        - '**Copying a generated id from DevTools** → `NoSuchElementException` on the next run.'
+        - '**Thread.sleep(3000)** — too slow when the app is fast, too short when it is slow.'
+        - '**Checking a toast after other steps** — it is already gone.'
+        - '**Waiting for presence when you need clickability** → `ElementNotInteractableException` or a click on a disabled
+          button that does nothing.'
+    exercises_beginner:
+      blocks:
+      - type: exercise
+        prompt: Write a CSS selector for the random-id button that does not use data-testid.
+        solution: '`button[id^=''btn-''].btn-save` — starts-with on the id plus the stable class.'
+    topic_assessment:
+      blocks:
+      - type: qa
+        items:
+        - q: Which wait fits a spinner that must go away before you read the result?
+          a: invisibilityOfElementLocated on the spinner.
+  intermediate:
+    scenarios:
+      blocks:
+      - type: paragraph
+        text: A UI library upgrade changed every generated id; 300 locators broke overnight. The team added data-testid attributes
+          to the 60 controls tests actually use, and the next upgrade broke nothing.
+    exercises_intermediate:
+      blocks:
+      - type: exercise
+        prompt: Click Start loading on /dynamic and assert the finished message with one wait and no sleeps.
+        solution: 'Click #start, `wait.until(invisibilityOfElementLocated(By.id("loading")))`, then assert #finished is displayed.'

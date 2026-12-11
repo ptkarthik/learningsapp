@@ -1,0 +1,193 @@
+slug: sql-self-join
+title: 'SQL: Self Joins'
+summary: 'Join a table to itself with aliases: manager hierarchies, pairs of related rows, comparing rows of the same customer,
+  and finding near-duplicates.'
+baseDifficulty: intermediate
+estMinutes: 20
+technologies:
+- sql
+techVersionNote: PostgreSQL 18.7 (Docker image postgres:18) with psql. Every query and output shown was run on 2026-12-07
+  against the shop schema.
+provenance:
+  authorKind: ai
+  model: claude-opus-5-5
+  promptVersion: deep-devops-1
+prerequisites:
+- slug: sql-select-and-filtering
+  strength: recommended
+objectives:
+  beginner:
+  - Join a table to itself with aliases.
+  - Read a manager hierarchy.
+  intermediate:
+  - Find pairs without duplicates (a.id < b.id).
+  - Compare rows of the same entity over time.
+references:
+- url: https://www.postgresql.org/docs/18/queries-table-expressions.html#QUERIES-JOIN
+  title: Joined tables
+  publisher: PostgreSQL
+  isOfficial: true
+- url: https://www.postgresql.org/docs/18/queries-table-expressions.html#QUERIES-TABLE-ALIASES
+  title: Table and column aliases
+  publisher: PostgreSQL
+  isOfficial: true
+levels:
+  beginner:
+    what_is:
+      blocks:
+      - type: paragraph
+        text: A self join uses the same table twice under different aliases, so rows can be compared with other rows of the
+          same table.
+    why_exists:
+      blocks:
+      - type: paragraph
+        text: Hierarchies (employee → manager, category → parent) and row-to-row comparisons live in one table.
+      - type: callout
+        tone: tip
+        text: Checking that no user is their own manager, finding duplicate customers by name/phone, spotting repeated orders
+          within minutes (double submits).
+        title: When a tester uses this
+    analogy:
+      blocks:
+      - type: paragraph
+        text: Holding two copies of the same class photo to point at a student in one and their buddy in the other.
+    simple_explanation:
+      blocks:
+      - type: code
+        language: sql
+        caption: Shape
+        code: |
+          SELECT e.name, m.name AS manager
+          FROM employees e
+          LEFT JOIN employees m ON m.id = e.manager_id;
+    practical_implementation:
+      blocks:
+      - type: callout
+        tone: note
+        text: Each worked example starts from a freshly loaded `shop-schema.sql` (from the SELECT and filtering lesson). Run
+          it again before an example if earlier statements changed data.
+      - type: heading
+        text: Worked example 1 — employee and manager
+      - type: code
+        language: sql
+        caption: Query
+        code: |
+          SELECT e.name AS employee, m.name AS manager FROM employees e LEFT JOIN employees m ON m.id = e.manager_id ORDER BY e.id;
+      - type: code
+        language: text
+        caption: Output
+        code: |2
+           employee | manager
+          ----------+---------
+           Priya    |
+           Omar     | Priya
+           Lena     | Priya
+           Ravi     | Omar
+           Sam      | Ravi
+          (5 rows)
+      - type: heading
+        text: Worked example 2 — pairs, each once
+      - type: code
+        language: sql
+        caption: Query
+        code: |
+          SELECT a.name AS employee, b.name AS colleague, m.name AS manager
+          FROM employees a
+          JOIN employees b ON b.manager_id = a.manager_id AND b.id > a.id
+          JOIN employees m ON m.id = a.manager_id;
+      - type: code
+        language: text
+        caption: Output
+        code: |2
+           employee | colleague | manager
+          ----------+-----------+---------
+           Omar     | Lena      | Priya
+          (1 row)
+      - type: paragraph
+        text: '`b.id > a.id` removes self-pairs and mirrored duplicates (Omar–Lena and Lena–Omar).'
+      - type: heading
+        text: Worked example 3 — related rows over time
+      - type: code
+        language: sql
+        caption: Query
+        code: |
+          SELECT a.customer_id, a.id AS first_order, b.id AS next_order, b.ordered_on - a.ordered_on AS days_apart
+          FROM orders a JOIN orders b ON b.customer_id = a.customer_id AND b.ordered_on > a.ordered_on
+          WHERE b.ordered_on - a.ordered_on <= 20;
+      - type: code
+        language: text
+        caption: Output
+        code: |2
+           customer_id | first_order | next_order | days_apart
+          -------------+-------------+------------+------------
+                     1 |         101 |        102 |         13
+                     3 |         104 |        105 |         10
+          (2 rows)
+    common_mistakes:
+      blocks:
+      - type: list
+        items:
+        - Forgetting aliases — the query is ambiguous.
+        - Using `<>` instead of `<` for pairs, producing each pair twice.
+        - INNER self join on manager_id dropping the top of the hierarchy.
+    exercises_beginner:
+      blocks:
+      - type: exercise
+        prompt: Find employees who are their own manager (data bug).
+        solution: '`SELECT * FROM employees WHERE manager_id = id;` (no join needed) — or self join `ON m.id = e.manager_id
+          WHERE m.id = e.id`.'
+      - type: exercise
+        prompt: List managers with their number of direct reports.
+        solution: '`SELECT m.name, count(e.id) FROM employees m JOIN employees e ON e.manager_id = m.id GROUP BY m.name;`'
+    interview_questions:
+      blocks:
+      - type: qa
+        items:
+        - q: Give a testing use of a self join.
+          a: 'Detect duplicate submissions: same customer, same amount, created within a minute of each other.'
+    topic_assessment:
+      blocks:
+      - type: qa
+        items:
+        - q: Why LEFT JOIN for employee → manager?
+          a: So the top manager (NULL manager_id) is still listed.
+        - q: How do you avoid listing a pair twice?
+          a: Require `a.id < b.id`.
+  intermediate:
+    internals:
+      blocks:
+      - type: paragraph
+        text: For deep hierarchies a self join only goes one level per join; for arbitrary depth use a recursive CTE (see
+          the CTE lesson).
+    practical_implementation:
+      blocks:
+      - type: code
+        language: sql
+        caption: Possible double submits (pattern)
+        code: |
+          SELECT a.id, b.id
+          FROM orders a JOIN orders b
+            ON b.customer_id = a.customer_id AND b.id > a.id
+           AND b.ordered_on = a.ordered_on;
+    scenarios:
+      blocks:
+      - type: qa
+        items:
+        - q: Customers complain about being charged twice.
+          a: Self join payments on order_id with a.id < b.id, or GROUP BY order_id HAVING count(*) > 1 (validation lesson).
+    common_mistakes:
+      blocks:
+      - type: list
+        items:
+        - Self joins on large tables without an index on the join column.
+    exercises_intermediate:
+      blocks:
+      - type: exercise
+        prompt: Find customers sharing the same name but different emails.
+        solution: '`SELECT a.email, b.email FROM customers a JOIN customers b ON b.name = a.name AND b.id > a.id;`'
+    interview_questions:
+      blocks:
+      - type: qa
+        items:
+        - q: Self join vs recursive CTE for hierarchies?
+          a: Self join for a fixed number of levels; recursive CTE for unknown depth.

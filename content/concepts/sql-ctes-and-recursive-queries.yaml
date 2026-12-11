@@ -1,0 +1,226 @@
+slug: sql-ctes-and-recursive-queries
+title: 'SQL: CTEs (WITH) and Recursive Queries'
+summary: 'Name the steps of a complex check with WITH: single and chained CTEs, a reconciliation built from CTEs, and WITH
+  RECURSIVE for hierarchies and generated sequences.'
+baseDifficulty: intermediate
+estMinutes: 30
+technologies:
+- sql
+techVersionNote: PostgreSQL 18.7 (Docker image postgres:18) with psql. Every query and output shown was run on 2026-12-07
+  against the shop schema.
+provenance:
+  authorKind: ai
+  model: claude-opus-5-5
+  promptVersion: deep-devops-1
+prerequisites:
+- slug: sql-select-and-filtering
+  strength: recommended
+objectives:
+  beginner:
+  - Write a query with one or more CTEs.
+  - Read a recursive CTE.
+  intermediate:
+  - Build reconciliation checks from chained CTEs.
+  - Generate hierarchies and sequences recursively.
+references:
+- url: https://www.postgresql.org/docs/18/queries-with.html
+  title: WITH queries (Common Table Expressions)
+  publisher: PostgreSQL
+  isOfficial: true
+- url: https://www.postgresql.org/docs/18/queries-with.html#QUERIES-WITH-RECURSIVE
+  title: Recursive queries
+  publisher: PostgreSQL
+  isOfficial: true
+levels:
+  beginner:
+    what_is:
+      blocks:
+      - type: paragraph
+        text: A common table expression (`WITH name AS (SELECT …)`) is a named query that the main query can use like a table.
+          `WITH RECURSIVE` lets a CTE refer to itself to walk hierarchies or generate rows.
+    why_exists:
+      blocks:
+      - type: paragraph
+        text: 'Validation queries have steps: compute what is due, compute what is paid, compare. CTEs make each step readable
+          and testable.'
+      - type: callout
+        tone: tip
+        text: Reconciliations, org/category trees, generating date ranges for test calendars.
+        title: When a tester uses this
+    analogy:
+      blocks:
+      - type: paragraph
+        text: 'Working out a long sum on paper: you write intermediate results on separate lines and label them.'
+    simple_explanation:
+      blocks:
+      - type: code
+        language: sql
+        caption: Shape
+        code: |
+          WITH step1 AS (...),
+               step2 AS (SELECT ... FROM step1 ...)
+          SELECT ... FROM step2;
+
+          WITH RECURSIVE t AS (
+            <anchor query>
+            UNION ALL
+            <recursive query referencing t>
+          )
+          SELECT ... FROM t;
+    practical_implementation:
+      blocks:
+      - type: callout
+        tone: note
+        text: Each worked example starts from a freshly loaded `shop-schema.sql` (from the SELECT and filtering lesson). Run
+          it again before an example if earlier statements changed data.
+      - type: heading
+        text: Worked example 1 — simple CTE and a recursive org chart
+      - type: code
+        language: sql
+        caption: Query
+        code: |
+          WITH order_totals AS (
+            SELECT order_id, sum(qty * unit_price) AS total FROM order_items GROUP BY order_id
+          )
+          SELECT max(total) AS biggest_order FROM order_totals;
+
+          WITH RECURSIVE chain AS (
+            SELECT id, name, manager_id, 1 AS level FROM employees WHERE manager_id IS NULL
+            UNION ALL
+            SELECT e.id, e.name, e.manager_id, c.level + 1 FROM employees e JOIN chain c ON e.manager_id = c.id
+          )
+          SELECT repeat('  ', level - 1) || name AS org_chart FROM chain ORDER BY level, id;
+      - type: code
+        language: text
+        caption: Output
+        code: |2
+           biggest_order
+          ---------------
+                  480.00
+          (1 row)
+
+           org_chart
+          -----------
+           Priya
+             Omar
+             Lena
+               Ravi
+                 Sam
+          (5 rows)
+      - type: heading
+        text: Worked example 2 — reconciliation from chained CTEs
+      - type: code
+        language: sql
+        caption: Query
+        code: |
+          WITH paid AS (SELECT order_id, sum(amount) AS paid FROM payments GROUP BY order_id),
+               due  AS (SELECT order_id, sum(qty * unit_price) AS due FROM order_items GROUP BY order_id),
+               cmp  AS (SELECT d.order_id, d.due, COALESCE(p.paid, 0) AS paid FROM due d LEFT JOIN paid p USING (order_id))
+          SELECT order_id, due, paid, paid - due AS diff FROM cmp WHERE paid <> due ORDER BY order_id;
+      - type: code
+        language: text
+        caption: Output
+        code: |2
+           order_id |  due   |  paid  |  diff
+          ----------+--------+--------+--------
+                103 |  80.00 |      0 | -80.00
+                104 |  15.00 |      0 | -15.00
+                105 | 480.00 | 481.00 |   1.00
+                106 |  45.00 |      0 | -45.00
+          (4 rows)
+      - type: heading
+        text: Worked example 3 — generating dates
+      - type: code
+        language: sql
+        caption: Query
+        code: |
+          WITH RECURSIVE d(day) AS (
+            SELECT DATE '2026-12-01'
+            UNION ALL
+            SELECT day + 1 FROM d WHERE day < DATE '2026-12-05'
+          )
+          SELECT day, to_char(day, 'Dy') AS weekday FROM d;
+      - type: code
+        language: text
+        caption: Output
+        code: |2
+              day     | weekday
+          ------------+---------
+           2026-12-01 | Tue
+           2026-12-02 | Wed
+           2026-12-03 | Thu
+           2026-12-04 | Fri
+           2026-12-05 | Sat
+          (5 rows)
+    common_mistakes:
+      blocks:
+      - type: list
+        items:
+        - Recursive CTE without a stop condition — runs until memory or a cycle limit.
+        - Using UNION instead of UNION ALL in recursion unintentionally (dedup costs, can hide cycles).
+        - Assuming a CTE is always materialised; since Postgres 12 simple CTEs are inlined unless `MATERIALIZED`.
+    exercises_beginner:
+      blocks:
+      - type: exercise
+        prompt: Rewrite "products priced above average" with a CTE.
+        solution: '`WITH a AS (SELECT avg(price) avg_price FROM products) SELECT name FROM products, a WHERE price > a.avg_price;`'
+      - type: exercise
+        prompt: Generate the numbers 1–10 recursively.
+        solution: '`WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 10) SELECT i FROM n;`'
+    interview_questions:
+      blocks:
+      - type: qa
+        items:
+        - q: What is a CTE and why use it?
+          a: A named subquery declared with WITH; it makes multi-step queries readable and can be referenced several times.
+    topic_assessment:
+      blocks:
+      - type: qa
+        items:
+        - q: What are the two parts of a recursive CTE?
+          a: An anchor (non-recursive) query and a recursive query joined with UNION [ALL].
+        - q: How does the org chart stop?
+          a: When no employee has a manager in the previous level.
+  intermediate:
+    internals:
+      blocks:
+      - type: paragraph
+        text: 'Recursion works iteratively: the anchor produces the working table; each iteration runs the recursive part
+          against the previous iteration''s rows only, until it returns nothing. Postgres 14+ supports `SEARCH DEPTH FIRST
+          BY …` and `CYCLE id SET is_cycle USING path` to order results and detect cycles. Data-modifying CTEs (`WITH d AS
+          (DELETE … RETURNING *)`) run exactly once.'
+    practical_implementation:
+      blocks:
+      - type: code
+        language: sql
+        caption: Cycle detection in a hierarchy (pattern, PostgreSQL 14+)
+        code: |
+          WITH RECURSIVE chain AS (
+            SELECT id, manager_id FROM employees WHERE id = 5
+            UNION ALL
+            SELECT e.id, e.manager_id FROM employees e JOIN chain c ON e.id = c.manager_id
+          ) CYCLE id SET is_cycle USING path
+          SELECT * FROM chain WHERE is_cycle;
+    scenarios:
+      blocks:
+      - type: qa
+        items:
+        - q: A category tree page hangs in the app.
+          a: Data has a cycle (A parent of B parent of A). Detect with a recursive CTE using CYCLE, and add a test for the
+            constraint.
+    common_mistakes:
+      blocks:
+      - type: list
+        items:
+        - Writing one 200-line CTE chain without checking each step's row count while developing it.
+    exercises_intermediate:
+      blocks:
+      - type: exercise
+        prompt: List everyone under Omar at any depth.
+        solution: Recursive CTE anchored at Omar (id 2) joining `e.manager_id = c.id` → Ravi, Sam.
+    interview_questions:
+      blocks:
+      - type: qa
+        items:
+        - q: How do you query a hierarchy of unknown depth?
+          a: 'WITH RECURSIVE: anchor the root(s), join children to the previous level, add a depth column and cycle protection.'

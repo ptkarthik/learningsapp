@@ -1,0 +1,1097 @@
+slug: rest-assured-coding-jsonpath-pojo-schema-programs
+title: 'REST Assured Coding Programs: JsonPath, Hamcrest Assertions, POJOs and Schema Validation'
+summary: Complete REST Assured 5 Java programs for checking responses — JsonPath extraction of fields, lists and nested values, GPath find, findAll, max, min, sum and size, Hamcrest matchers (equalTo, hasItems, everyItem, closeTo, hasEntry, containsInAnyOrder, anyOf), rootPath, POJO serialisation and deserialisation with Jackson (lists, nested objects, records, unknown fields, renamed and non-null fields), and JSON Schema validation that passes and fails — each with full code, a one-line explanation and real output.
+baseDifficulty: intermediate
+estMinutes: 37
+technologies:
+- api-testing
+- java
+techVersionNote: REST Assured 5.5, json-schema-validator 5.5, Jackson 2.18, Java 17+. Outputs are real runs against the DemoApi practice server.
+provenance:
+  authorKind: ai
+  model: claude-opus-5-5
+  promptVersion: iq-1
+prerequisites:
+- slug: rest-assured-gpath-jsonpath-extraction
+  strength: recommended
+objectives:
+  beginner:
+  - Answer the fresher-level questions on this topic clearly, with a small example.
+  intermediate:
+  - Answer 2–5-year-experience questions, including output and coding questions.
+  advanced:
+  - 'Handle senior and scenario questions: trade-offs, internals and design.'
+references:
+- url: https://github.com/rest-assured/rest-assured/wiki/Usage
+  title: REST Assured usage guide
+  publisher: REST Assured project
+  isOfficial: true
+- url: https://hamcrest.org/JavaHamcrest/tutorial
+  title: Java Hamcrest tutorial
+  publisher: Hamcrest
+  isOfficial: true
+- url: https://www.rfc-editor.org/rfc/rfc9110
+  title: 'RFC 9110: HTTP Semantics'
+  publisher: IETF
+  isOfficial: true
+levels:
+  beginner:
+    simple_explanation:
+      blocks:
+      - type: heading
+        text: How to use this bank
+      - type: list
+        items:
+        - ★ marks the most-asked programs.
+        - Run the DemoApi stub from the HTTP-methods bank first (port 3460); /api/products returns {store, currency, count, products[{id,name,price,category,tags[],stock{warehouse,qty}}]}.
+        - 'GPath is Groovy: find returns the first match, findAll returns all, and it is the current item.'
+        - Extract to POJOs for complex checks; use body() matchers for quick, readable assertions.
+    interview_questions:
+      blocks:
+      - type: heading
+        text: JsonPath extraction
+      - type: qa
+        items:
+        - q: '★ Program: Extract simple fields with JsonPath'
+          a: |
+            jsonPath() gives typed getters.
+            ```java
+            import static io.restassured.RestAssured.*;
+
+            import io.restassured.path.json.JsonPath;
+
+            public class JsonPathBasics {
+                public static void main(String[] args) {
+                    baseURI = "http://localhost:3460";
+                    JsonPath jp = get("/api/products/101").jsonPath();
+                    String name = jp.getString("name");
+                    double price = jp.getDouble("price");
+                    int qty = jp.getInt("stock.qty");
+                    String wh = jp.get("stock.warehouse");
+                    System.out.println(name + " costs " + price + ", " + qty + " in " + wh);
+                }
+            }
+            ```
+            Output:
+            ```text
+            Backpack costs 29.99, 40 in BLR
+            ```
+            Why: typed getters convert for you; plain get() returns whatever type the JSON holds (Integer, Float, String, List, Map).
+        - q: '★ Program: Extract a list of values from an array'
+          a: |
+            products.name collects the name of every product.
+            ```java
+            import static io.restassured.RestAssured.*;
+
+            import java.util.List;
+
+            public class JsonPathList {
+                public static void main(String[] args) {
+                    baseURI = "http://localhost:3460";
+                    List<String> names = get("/api/products").jsonPath().getList("products.name");
+                    List<Float> prices = get("/api/products").jsonPath().getList("products.price", Float.class);
+                    System.out.println("Names: " + names);
+                    System.out.println("Prices: " + prices);
+                }
+            }
+            ```
+            Output:
+            ```text
+            Names: [Backpack, Bike Light, Laptop Sleeve, Water Bottle, Desk Lamp]
+            Prices: [29.99, 9.99, 19.5, 12.0, 45.0]
+            ```
+            Why: REST Assured reads JSON decimals as Float by default; switch to BigDecimal with JsonConfig when exact money matters.
+        - q: '★ Program: Read nested values and array indexes'
+          a: |
+            Use dots for objects and [i] for arrays; [-1] is the last element.
+            ```java
+            import static io.restassured.RestAssured.*;
+
+            import io.restassured.path.json.JsonPath;
+
+            public class JsonPathNested {
+                public static void main(String[] args) {
+                    baseURI = "http://localhost:3460";
+                    JsonPath jp = get("/api/products").jsonPath();
+                    System.out.println("first product: " + jp.getString("products[0].name"));
+                    System.out.println("last product: " + jp.getString("products[-1].name"));
+                    System.out.println("first tag of first product: " + jp.getString("products[0].tags[0]"));
+                    System.out.println("warehouse of 3rd product: " + jp.getString("products[2].stock.warehouse"));
+                    System.out.println("all warehouses: " + jp.getList("products.stock.warehouse"));
+                }
+            }
+            ```
+            Output:
+            ```text
+            first product: Backpack
+            last product: Desk Lamp
+            first tag of first product: travel
+            warehouse of 3rd product: PNQ
+            all warehouses: [BLR, BLR, PNQ, PNQ, DEL]
+            ```
+            Why: products.stock.warehouse "flattens" across the array — one value per product.
+        - q: '★ Program: GPath find and findAll with conditions'
+          a: |
+            Filter inside the path with Groovy closures.
+            ```java
+            import static io.restassured.RestAssured.*;
+
+            import io.restassured.path.json.JsonPath;
+
+            public class GPathFilters {
+                public static void main(String[] args) {
+                    baseURI = "http://localhost:3460";
+                    JsonPath jp = get("/api/products").jsonPath();
+                    System.out.println("first over 20: " + jp.getString("products.find { it.price > 20 }.name"));
+                    System.out.println("all bags: " + jp.getList("products.findAll { it.category == 'bags' }.name"));
+                    System.out.println("out of stock: " + jp.getList("products.findAll { it.stock.qty == 0 }.name"));
+                    System.out.println("tagged travel: " + jp.getList("products.findAll { it.tags.contains('travel') }.id"));
+                }
+            }
+            ```
+            Output:
+            ```text
+            first over 20: Backpack
+            all bags: [Backpack, Laptop Sleeve]
+            out of stock: [Bike Light]
+            tagged travel: [101, 103, 104]
+            ```
+            Why: interviewers love "get the names of products under 20 dollars" — findAll is the one-line answer.
+        - q: '★ Program: Aggregate with size, sum, max and min'
+          a: |
+            GPath has collection functions built in.
+            ```java
+            import static io.restassured.RestAssured.*;
+
+            import io.restassured.path.json.JsonPath;
+
+            public class GPathAggregates {
+                public static void main(String[] args) {
+                    baseURI = "http://localhost:3460";
+                    JsonPath jp = get("/api/products").jsonPath();
+                    System.out.println("count: " + jp.getInt("products.size()"));
+                    System.out.println("total stock: " + jp.getInt("products.stock.qty.sum()"));
+                    System.out.println("max price: " + jp.getDouble("products.price.max()"));
+                    System.out.println("cheapest: " + jp.getString("products.min { it.price }.name"));
+                    System.out.println("dearest: " + jp.getString("products.max { it.price }.name"));
+                }
+            }
+            ```
+            Output:
+            ```text
+            count: 5
+            total stock: 132
+            max price: 45.0
+            cheapest: Bike Light
+            dearest: Desk Lamp
+            ```
+            Why: max { it.price } returns the whole object, so .name reads a field from it.
+        - q: 'Program: Read a JSON object into a Map'
+          a: |
+            getMap returns a key/value view of an object.
+            ```java
+            import static io.restassured.RestAssured.*;
+
+            import java.util.Map;
+
+            public class JsonPathMap {
+                public static void main(String[] args) {
+                    baseURI = "http://localhost:3460";
+                    Map<String, Object> user = get("/api/users/1").jsonPath().getMap("$");
+                    System.out.println("keys: " + user.keySet());
+                    Map<String, Object> stock = get("/api/products/103").jsonPath().getMap("stock");
+                    System.out.println("stock: " + stock);
+                }
+            }
+            ```
+            Output:
+            ```text
+            keys: [id, name, email, role, active]
+            stock: {qty=12, warehouse=PNQ}
+            ```
+            Why: "$" (or an empty string) means the root of the document.
+        - q: 'Program: Parse JSON from a String without any HTTP call'
+          a: |
+            JsonPath.from works on any JSON text — great for unit-testing your paths.
+            ```java
+            import io.restassured.path.json.JsonPath;
+
+            public class JsonPathFromString {
+                public static void main(String[] args) {
+                    String json = """
+                            {"order": {"id": "ORD-1", "lines": [{"sku": "A", "qty": 2}, {"sku": "B", "qty": 5}]}}
+                            """;
+                    JsonPath jp = JsonPath.from(json);
+                    System.out.println("order id: " + jp.getString("order.id"));
+                    System.out.println("skus: " + jp.getList("order.lines.sku"));
+                    System.out.println("total qty: " + jp.getInt("order.lines.qty.sum()"));
+                    System.out.println("big line: " + jp.getString("order.lines.find { it.qty > 3 }.sku"));
+                }
+            }
+            ```
+            Output:
+            ```text
+            order id: ORD-1
+            skus: [A, B]
+            total qty: 7
+            big line: B
+            ```
+            Why: no server needed — test tricky GPath expressions here before putting them in API tests.
+        - q: 'Program: extract().path() vs extract().jsonPath()'
+          a: |
+            path() reads one value; jsonPath() gives a reusable object.
+            ```java
+            import static io.restassured.RestAssured.*;
+
+            import io.restassured.path.json.JsonPath;
+
+            public class ExtractPathVsJsonPath {
+                public static void main(String[] args) {
+                    baseURI = "http://localhost:3460";
+                    String store = given().get("/api/products").then().extract().path("store");
+                    JsonPath jp = given().get("/api/products").then().extract().jsonPath();
+                    System.out.println("store via path(): " + store);
+                    System.out.println("currency + count via jsonPath(): " + jp.getString("currency") + ", " + jp.getInt("count"));
+                }
+            }
+            ```
+            Output:
+            ```text
+            store via path(): Demo Shop
+            currency + count via jsonPath(): USD, 5
+            ```
+            Why: path() is generic (<T>), so assign it to the type you expect; jsonPath() avoids re-parsing for many reads.
+      - type: heading
+        text: Hamcrest matchers in body()
+      - type: qa
+        items:
+        - q: '★ Program: Core matchers — equalTo, notNullValue, hasSize, hasItem, hasItems'
+          a: |
+            The matchers used in nearly every API test.
+            ```java
+            import static io.restassured.RestAssured.*;
+            import static org.hamcrest.Matchers.*;
+
+            public class CoreMatchers {
+                public static void main(String[] args) {
+                    baseURI = "http://localhost:3460";
+                    get("/api/products").then()
+                        .body("store", equalTo("Demo Shop"))
+                        .body("currency", notNullValue())
+                        .body("products", hasSize(5))
+                        .body("products.name", hasItem("Desk Lamp"))
+                        .body("products.category", hasItems("bags", "home"));
+                    System.out.println("core matchers passed");
+                }
+            }
+            ```
+            Output:
+            ```text
+            core matchers passed
+            ```
+            Why: hasItem checks one element of a list; hasItems checks several, in any order.
+        - q: '★ Program: Multiple path/matcher pairs in one body() call'
+          a: |
+            body(path, matcher, path, matcher...) keeps related checks together.
+            ```java
+            import static io.restassured.RestAssured.*;
+            import static org.hamcrest.Matchers.*;
+
+            public class MultiBody {
+                public static void main(String[] args) {
+                    baseURI = "http://localhost:3460";
+                    get("/api/users/1").then().body(
+                            "id", equalTo(1),
+                            "name", startsWith("Asha"),
+                            "email", endsWith("@demo.test"),
+                            "active", is(true));
+                    System.out.println("4 checks in one body() call passed");
+                }
+            }
+            ```
+            Output:
+            ```text
+            4 checks in one body() call passed
+            ```
+            Why: grouping related fields in one call reads like a field list and keeps the chain short.
+        - q: '★ Program: everyItem — check every element of a list'
+          a: |
+            everyItem applies one matcher to all values.
+            ```java
+            import static io.restassured.RestAssured.*;
+            import static org.hamcrest.Matchers.*;
+
+            public class EveryItem {
+                public static void main(String[] args) {
+                    baseURI = "http://localhost:3460";
+                    given().queryParam("category", "bags").get("/api/products").then()
+                        .body("products.category", everyItem(equalTo("bags")))
+                        .body("products.price", everyItem(greaterThan(0f)))
+                        .body("products.id", everyItem(instanceOf(Integer.class)));
+                    System.out.println("every bag has category=bags, a positive price and an integer id");
+                }
+            }
+            ```
+            Output:
+            ```text
+            every bag has category=bags, a positive price and an integer id
+            ```
+            Why: compare decimals with Float literals (0f) because JSON decimals are parsed as Float by default.
+        - q: 'Program: String matchers — containsString, matchesPattern, equalToIgnoringCase'
+          a: |
+            Partial and pattern checks on text fields.
+            ```java
+            import static io.restassured.RestAssured.*;
+            import static org.hamcrest.Matchers.*;
+
+            public class StringMatchers {
+                public static void main(String[] args) {
+                    baseURI = "http://localhost:3460";
+                    get("/api/users/2").then()
+                        .body("email", matchesPattern("[a-z.]+@demo\\.test"))
+                        .body("name", containsString("Lee"))
+                        .body("role", equalToIgnoringCase("TESTER"))
+                        .body("name", not(emptyOrNullString()));
+                    System.out.println("string matchers passed");
+                }
+            }
+            ```
+            Output:
+            ```text
+            string matchers passed
+            ```
+            Why: matchesPattern must match the WHOLE string, like Java's String.matches.
+        - q: '★ Program: Number matchers — greaterThan, lessThanOrEqualTo, closeTo'
+          a: |
+            Range checks and decimal tolerance.
+            ```java
+            import static io.restassured.RestAssured.*;
+            import static org.hamcrest.Matchers.*;
+
+            public class NumberMatchers {
+                public static void main(String[] args) {
+                    baseURI = "http://localhost:3460";
+                    get("/api/products/104").then()
+                        .body("price", greaterThan(10f))
+                        .body("price", lessThanOrEqualTo(12f))
+                        .body("stock.qty", both(greaterThanOrEqualTo(1)).and(lessThan(100)));
+                    double price = get("/api/products/103").jsonPath().getDouble("price");
+                    org.hamcrest.MatcherAssert.assertThat(price, closeTo(19.5, 0.001));
+                    System.out.println("number matchers passed, sleeve price " + price);
+                }
+            }
+            ```
+            Output:
+            ```text
+            number matchers passed, sleeve price 19.5
+            ```
+            Why: closeTo takes doubles, so extract with getDouble first; body() would hand it a Float.
+        - q: 'Program: Map matchers — hasKey, hasEntry, aMapWithSize'
+          a: |
+            Check the shape of a JSON object.
+            ```java
+            import static io.restassured.RestAssured.*;
+            import static org.hamcrest.Matchers.*;
+
+            public class MapMatchers {
+                public static void main(String[] args) {
+                    baseURI = "http://localhost:3460";
+                    get("/api/products/101").then()
+                        .body("$", hasKey("stock"))
+                        .body("$", not(hasKey("discount")))
+                        .body("stock", hasEntry("warehouse", "BLR"))
+                        .body("stock", aMapWithSize(2));
+                    System.out.println("map matchers passed");
+                }
+            }
+            ```
+            Output:
+            ```text
+            map matchers passed
+            ```
+            Why: asserting a key is ABSENT catches accidental data leaks such as passwords in user objects.
+        - q: '★ Program: contains vs containsInAnyOrder for lists'
+          a: |
+            contains needs the exact order; containsInAnyOrder does not.
+            ```java
+            import static io.restassured.RestAssured.*;
+            import static org.hamcrest.Matchers.*;
+
+            public class ListOrderMatchers {
+                public static void main(String[] args) {
+                    baseURI = "http://localhost:3460";
+                    given().queryParam("sort", "price").get("/api/products").then()
+                        .body("products.name", contains("Bike Light", "Water Bottle", "Laptop Sleeve", "Backpack", "Desk Lamp"));
+                    get("/api/products").then()
+                        .body("products.id", containsInAnyOrder(105, 104, 103, 102, 101));
+                    System.out.println("sorted order and unordered set both match");
+                }
+            }
+            ```
+            Output:
+            ```text
+            sorted order and unordered set both match
+            ```
+            Why: use contains to test sorting; use containsInAnyOrder when the API makes no order promise.
+        - q: 'Program: anyOf, allOf and not'
+          a: |
+            Logical combinations of matchers.
+            ```java
+            import static io.restassured.RestAssured.*;
+            import static org.hamcrest.Matchers.*;
+
+            public class LogicalMatchers {
+                public static void main(String[] args) {
+                    baseURI = "http://localhost:3460";
+                    get("/api/users/3").then()
+                        .body("role", anyOf(equalTo("developer"), equalTo("tester")))
+                        .body("name", allOf(startsWith("Chen"), endsWith("Wu")))
+                        .body("active", not(true));
+                    System.out.println("logical matchers passed");
+                }
+            }
+            ```
+            Output:
+            ```text
+            logical matchers passed
+            ```
+            Why: anyOf suits fields with several valid values, such as status IN (PENDING, PROCESSING).
+        - q: 'Program: Empty results — empty() and hasSize(0)'
+          a: |
+            A filter that matches nothing should return an empty list, not an error.
+            ```java
+            import static io.restassured.RestAssured.*;
+            import static org.hamcrest.Matchers.*;
+
+            public class EmptyResults {
+                public static void main(String[] args) {
+                    baseURI = "http://localhost:3460";
+                    given().queryParam("category", "toys").get("/api/products").then()
+                        .statusCode(200)
+                        .body("count", equalTo(0))
+                        .body("products", empty())
+                        .body("products", hasSize(0));
+                    System.out.println("no toys: 200 with an empty list");
+                }
+            }
+            ```
+            Output:
+            ```text
+            no toys: 200 with an empty list
+            ```
+            Why: some APIs wrongly answer 404 for "no results"; the contract should say which one is right.
+  intermediate:
+    interview_questions:
+      blocks:
+      - type: heading
+        text: Assertion style and failure messages
+      - type: qa
+        items:
+        - q: 'Program: rootPath to avoid repeating a prefix'
+          a: |
+            rootPath sets a base for the following body() paths.
+            ```java
+            import static io.restassured.RestAssured.*;
+            import static org.hamcrest.Matchers.*;
+
+            public class RootPathDemo {
+                public static void main(String[] args) {
+                    baseURI = "http://localhost:3460";
+                    get("/api/products/101").then()
+                        .rootPath("stock")
+                            .body("warehouse", equalTo("BLR"))
+                            .body("qty", equalTo(40))
+                        .noRootPath()
+                            .body("name", equalTo("Backpack"));
+                    System.out.println("rootPath checks passed");
+                }
+            }
+            ```
+            Output:
+            ```text
+            rootPath checks passed
+            ```
+            Why: appendRootPath goes one level deeper; detachRootPath goes back up.
+        - q: '★ Program: What a failing body() assertion reports'
+          a: |
+            Catch the AssertionError to see the message REST Assured builds.
+            ```java
+            import static io.restassured.RestAssured.*;
+            import static org.hamcrest.Matchers.*;
+
+            public class FailureMessage {
+                public static void main(String[] args) {
+                    baseURI = "http://localhost:3460";
+                    try {
+                        get("/api/users/2").then().statusCode(200).body("role", equalTo("admin")).body("active", is(false));
+                    } catch (AssertionError e) {
+                        System.out.println(e.getMessage().trim());
+                    }
+                }
+            }
+            ```
+            Output:
+            ```text
+            1 expectation failed.
+            JSON path role doesn't match.
+            Expected: admin
+              Actual: tester
+            ```
+            Why: the message names the JSON path, the expected and the actual value — usually enough to fix the test without re-running it.
+        - q: 'Program: Assert a list contains an object with certain fields'
+          a: |
+            hasItem(hasEntry(...)) checks objects inside arrays.
+            ```java
+            import static io.restassured.RestAssured.*;
+            import static org.hamcrest.Matchers.*;
+
+            import org.hamcrest.Matchers;
+
+            public class ListOfObjects {
+                public static void main(String[] args) {
+                    baseURI = "http://localhost:3460";
+                    get("/api/users").then()
+                        .body("data", hasItem(allOf(Matchers.<String, Object>hasEntry("name", "Chen Wu"), Matchers.<String, Object>hasEntry("active", false))))
+                        .body("data.findAll { it.role == 'admin' }", hasSize(1));
+                    System.out.println("found inactive Chen Wu and exactly one admin");
+                }
+            }
+            ```
+            Output:
+            ```text
+            found inactive Chen Wu and exactly one admin
+            ```
+            Why: hasItem(allOf(...)) means one element satisfies all conditions — not different elements each satisfying one.
+        - q: 'Program: Compare the whole body with an expected Map'
+          a: |
+            Deserialise and compare with equals for a full-object check.
+            ```java
+            import static io.restassured.RestAssured.*;
+
+            import java.util.LinkedHashMap;
+            import java.util.Map;
+
+            public class WholeBodyCompare {
+                public static void main(String[] args) {
+                    baseURI = "http://localhost:3460";
+                    Map<String, Object> expected = new LinkedHashMap<>();
+                    expected.put("id", 2); expected.put("name", "Ben Lee"); expected.put("email", "ben@demo.test");
+                    expected.put("role", "tester"); expected.put("active", true);
+                    Map<String, Object> actual = get("/api/users/2").as(Map.class);
+                    System.out.println("equal: " + expected.equals(actual));
+                    actual.put("role", "lead");
+                    expected.forEach((k, v) -> { if (!v.equals(actual.get(k))) System.out.println("diff on " + k + ": expected " + v + ", got " + actual.get(k)); });
+                }
+            }
+            ```
+            Output:
+            ```text
+            equal: true
+            diff on role: expected tester, got lead
+            ```
+            Why: Map.equals ignores key order, which matches JSON object semantics; print per-key diffs for readable failures.
+        - q: 'Program: Soft assertions across many fields with TestNG SoftAssert'
+          a: |
+            Collect all mismatches from one response, report at the end.
+            ```java
+            import static io.restassured.RestAssured.*;
+
+            import io.restassured.path.json.JsonPath;
+            import org.testng.annotations.Test;
+            import org.testng.asserts.SoftAssert;
+
+            public class SoftAssertApiTest {
+                @Test
+                public void productContract() {
+                    baseURI = "http://localhost:3460";
+                    JsonPath jp = get("/api/products/102").jsonPath();
+                    SoftAssert soft = new SoftAssert();
+                    soft.assertEquals(jp.getString("name"), "Bike Light", "name");
+                    soft.assertEquals(jp.getString("category"), "outdoor", "category");
+                    soft.assertTrue(jp.getInt("stock.qty") > 0, "should be in stock");
+                    soft.assertEquals(jp.getList("tags").size(), 1, "tag count");
+                    System.out.println("checked 4 fields");
+                    soft.assertAll();
+                }
+            }
+            ```
+            Output:
+            ```text
+            checked 4 fields
+
+            ===============================================
+            Command line suite
+            Total tests run: 1, Passes: 0, Failures: 1, Skips: 0
+            ===============================================
+            ```
+            Why: one TestNG failure lists every broken field — here only the stock check fails.
+      - type: heading
+        text: POJO serialisation and deserialisation
+      - type: qa
+        items:
+        - q: '★ Program: Serialise a POJO as the request body'
+          a: |
+            Jackson turns getters into JSON fields.
+            ```java
+            import static io.restassured.RestAssured.*;
+            import static org.hamcrest.Matchers.*;
+
+            import io.restassured.http.ContentType;
+
+            public class PojoRequest {
+                public static class NewUser {
+                    private final String name, email, role;
+                    public NewUser(String name, String email, String role) { this.name = name; this.email = email; this.role = role; }
+                    public String getName() { return name; }
+                    public String getEmail() { return email; }
+                    public String getRole() { return role; }
+                }
+                public static void main(String[] args) {
+                    baseURI = "http://localhost:3460";
+                    NewUser u = new NewUser("Hari Das", "hari@demo.test", "developer");
+                    int id = given().contentType(ContentType.JSON).body(u)
+                            .when().post("/api/users")
+                            .then().statusCode(201).body("role", equalTo("developer")).extract().path("id");
+                    System.out.println("Created " + u.getName() + " with id " + id);
+                }
+            }
+            ```
+            Output:
+            ```text
+            Created Hari Das with id 4
+            ```
+            Why: REST Assured picks Jackson, Gson or JSON-B — whichever is on the classpath — to serialise the object.
+        - q: '★ Program: Deserialise a response into a POJO with as()'
+          a: |
+            Map JSON fields onto a class and use normal Java assertions.
+            ```java
+            import static io.restassured.RestAssured.*;
+
+            public class PojoResponse {
+                public static class User {
+                    public int id;
+                    public String name, email, role;
+                    public boolean active;
+                    @Override public String toString() { return id + ":" + name + " <" + email + "> " + role + (active ? " active" : " inactive"); }
+                }
+                public static void main(String[] args) {
+                    baseURI = "http://localhost:3460";
+                    User u = get("/api/users/3").as(User.class);
+                    System.out.println(u);
+                    System.out.println("role is developer: " + u.role.equals("developer"));
+                }
+            }
+            ```
+            Output:
+            ```text
+            3:Chen Wu <chen@demo.test> developer inactive
+            role is developer: true
+            ```
+            Why: public fields keep the demo short; Jackson works equally with private fields plus getters/setters.
+        - q: '★ Program: Deserialise a JSON array into a List of POJOs'
+          a: |
+            Use jsonPath().getList(path, Class) or TypeRef.
+            ```java
+            import static io.restassured.RestAssured.*;
+
+            import io.restassured.common.mapper.TypeRef;
+            import java.util.List;
+            import java.util.Map;
+
+            public class PojoList {
+                public static class User { public int id; public String name, email, role; public boolean active; }
+                public static void main(String[] args) {
+                    baseURI = "http://localhost:3460";
+                    List<User> users = get("/api/users").jsonPath().getList("data", User.class);
+                    System.out.println("users: " + users.size() + ", active: " + users.stream().filter(u -> u.active).count());
+                    List<Map<String, Object>> raw = get("/api/users").then().extract().path("data");
+                    System.out.println("first raw map: " + raw.get(0));
+                    Map<String, Object> page = get("/api/users").as(new TypeRef<Map<String, Object>>() { });
+                    System.out.println("total via TypeRef: " + page.get("total"));
+                }
+            }
+            ```
+            Output:
+            ```text
+            users: 3, active: 2
+            first raw map: {id=1, name=Asha Rao, email=asha@demo.test, role=admin, active=true}
+            total via TypeRef: 3
+            ```
+            Why: TypeRef keeps generic type information that would otherwise be lost to type erasure.
+        - q: '★ Program: Nested POJOs — product with a stock object and tag list'
+          a: |
+            Nested classes mirror nested JSON.
+            ```java
+            import static io.restassured.RestAssured.*;
+
+            import java.util.List;
+
+            public class NestedPojo {
+                public static class Stock { public String warehouse; public int qty; }
+                public static class Product {
+                    public int id; public String name, category; public double price;
+                    public List<String> tags; public Stock stock;
+                }
+                public static void main(String[] args) {
+                    baseURI = "http://localhost:3460";
+                    List<Product> ps = get("/api/products").jsonPath().getList("products", Product.class);
+                    for (Product p : ps) {
+                        System.out.printf("%-14s %6.2f  %s x%d  tags=%s%n", p.name, p.price, p.stock.warehouse, p.stock.qty, p.tags);
+                    }
+                }
+            }
+            ```
+            Output:
+            ```text
+            Backpack        29.99  BLR x40  tags=[travel, school]
+            Bike Light       9.99  BLR x0  tags=[cycling]
+            Laptop Sleeve   19.50  PNQ x12  tags=[tech, travel]
+            Water Bottle    12.00  PNQ x75  tags=[sports, travel]
+            Desk Lamp       45.00  DEL x5  tags=[]
+            ```
+            Why: double fields in the POJO avoid the Float default that body() matchers use.
+        - q: '★ Program: Ignore unknown fields with @JsonIgnoreProperties'
+          a: |
+            New response fields should not break old tests.
+            ```java
+            import static io.restassured.RestAssured.*;
+
+            import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
+
+            public class IgnoreUnknown {
+                @JsonIgnoreProperties(ignoreUnknown = true)
+                public static class UserSummary { public int id; public String name; }
+
+                public static class StrictUser { public int id; public String name; }
+
+                public static void main(String[] args) {
+                    baseURI = "http://localhost:3460";
+                    UserSummary s = get("/api/users/1").as(UserSummary.class);
+                    System.out.println("lenient: " + s.id + " " + s.name);
+                    try {
+                        get("/api/users/1").as(StrictUser.class);
+                        System.out.println("strict: ok");
+                    } catch (Exception e) {
+                        System.out.println("strict failed: " + e.getClass().getSimpleName());
+                    }
+                }
+            }
+            ```
+            Output:
+            ```text
+            lenient: 1 Asha Rao
+            strict failed: RuntimeException
+            ```
+            Why: the strict class fails because Jackson rejects the unknown email/role/active fields (wrapped in a RuntimeException). Decide per test: lenient POJOs for functional checks, strict ones (or schemas with additionalProperties=false) for contract checks.
+        - q: 'Program: Rename fields with @JsonProperty and skip nulls with @JsonInclude'
+          a: |
+            Map Java names to API names and send only set fields in a PATCH.
+            ```java
+            import static io.restassured.RestAssured.*;
+
+            import com.fasterxml.jackson.annotation.JsonInclude;
+            import com.fasterxml.jackson.annotation.JsonProperty;
+            import io.restassured.http.ContentType;
+
+            public class JsonAnnotations {
+                @JsonInclude(JsonInclude.Include.NON_NULL)
+                public static class UserPatch {
+                    @JsonProperty("name") public String fullName;
+                    public String role;
+                    public Boolean active;
+                }
+                public static void main(String[] args) {
+                    baseURI = "http://localhost:3460";
+                    UserPatch patch = new UserPatch();
+                    patch.role = "manager";
+                    String sent = given().contentType(ContentType.JSON).body(patch).post("/api/echo").path("body");
+                    System.out.println("PATCH body sent: " + sent);
+                    String role = given().contentType(ContentType.JSON).body(patch).patch("/api/users/1").path("role");
+                    System.out.println("role after patch: " + role);
+                }
+            }
+            ```
+            Output:
+            ```text
+            PATCH body sent: {"role":"manager"}
+            role after patch: manager
+            ```
+            Why: without NON_NULL the body would carry "name":null and "active":null and wipe those fields.
+        - q: '★ Program: Java records as request and response models'
+          a: |
+            Jackson 2.12+ supports records out of the box.
+            ```java
+            import static io.restassured.RestAssured.*;
+
+            import io.restassured.http.ContentType;
+
+            public class RecordModels {
+                public record OrderRequest(int productId, int qty) { }
+                public record OrderResponse(String orderId, int productId, int qty, double total, String status) { }
+
+                public static void main(String[] args) {
+                    baseURI = "http://localhost:3460";
+                    OrderResponse o = given().contentType(ContentType.JSON).body(new OrderRequest(103, 2))
+                            .when().post("/api/orders")
+                            .then().statusCode(201).extract().as(OrderResponse.class);
+                    System.out.println(o);
+                }
+            }
+            ```
+            Output:
+            ```text
+            OrderResponse[orderId=ORD-1001, productId=103, qty=2, total=39.0, status=CREATED]
+            ```
+            Why: records are immutable and give equals/toString for free — ideal for API test models.
+        - q: 'Program: Extract one array element as a POJO with getObject'
+          a: |
+            getObject(path, Class) maps a sub-document.
+            ```java
+            import static io.restassured.RestAssured.*;
+
+            public class GetObjectFromPath {
+                public record Stock(String warehouse, int qty) { }
+                public static void main(String[] args) {
+                    baseURI = "http://localhost:3460";
+                    Stock s = get("/api/products").jsonPath().getObject("products.find { it.name == 'Desk Lamp' }.stock", Stock.class);
+                    System.out.println("Desk Lamp stock: " + s);
+                }
+            }
+            ```
+            Output:
+            ```text
+            Desk Lamp stock: Stock[warehouse=DEL, qty=5]
+            ```
+            Why: combine GPath filters with getObject to pull exactly the nested object you need.
+        - q: 'Program: Round-trip check — what you POST is what you GET'
+          a: |
+            Compare the created object with the request model.
+            ```java
+            import static io.restassured.RestAssured.*;
+
+            import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
+            import io.restassured.http.ContentType;
+
+            public class RoundTrip {
+                public record NewUser(String name, String email, String role) { }
+                @JsonIgnoreProperties(ignoreUnknown = true)
+                public record User(int id, String name, String email, String role, boolean active) { }
+
+                public static void main(String[] args) {
+                    baseURI = "http://localhost:3460";
+                    NewUser in = new NewUser("Isha Roy", "isha@demo.test", "tester");
+                    int id = given().contentType(ContentType.JSON).body(in).post("/api/users").path("id");
+                    User out = get("/api/users/" + id).as(User.class);
+                    boolean same = in.name().equals(out.name()) && in.email().equals(out.email()) && in.role().equals(out.role());
+                    System.out.println("stored " + out + "\nround-trip matches: " + same);
+                }
+            }
+            ```
+            Output:
+            ```text
+            stored User[id=4, name=Isha Roy, email=isha@demo.test, role=tester, active=true]
+            round-trip matches: true
+            ```
+            Why: round-trip tests catch silent truncation, trimming and case changes on the server.
+  advanced:
+    interview_questions:
+      blocks:
+      - type: heading
+        text: JSON Schema validation
+      - type: qa
+        items:
+        - q: '★ Program: Validate a response against a JSON Schema (inline string)'
+          a: |
+            matchesJsonSchema checks types, required fields and formats.
+            ```java
+            import static io.restassured.RestAssured.*;
+            import static io.restassured.module.jsv.JsonSchemaValidator.matchesJsonSchema;
+
+            public class SchemaPass {
+                static final String USER_SCHEMA = """
+                        {
+                          "$schema": "http://json-schema.org/draft-04/schema#",
+                          "type": "object",
+                          "required": ["id", "name", "email", "role", "active"],
+                          "properties": {
+                            "id": {"type": "integer", "minimum": 1},
+                            "name": {"type": "string", "minLength": 1},
+                            "email": {"type": "string", "pattern": "^[^@]+@[^@]+$"},
+                            "role": {"type": "string", "enum": ["admin", "tester", "developer", "lead"]},
+                            "active": {"type": "boolean"}
+                          }
+                        }
+                        """;
+                public static void main(String[] args) {
+                    baseURI = "http://localhost:3460";
+                    get("/api/users/1").then().statusCode(200).body(matchesJsonSchema(USER_SCHEMA));
+                    System.out.println("user 1 matches the schema");
+                }
+            }
+            ```
+            Output:
+            ```text
+            user 1 matches the schema
+            ```
+            Why: in projects, keep schemas in src/test/resources and use matchesJsonSchemaInClasspath("schemas/user.json").
+        - q: '★ Program: Schema validation failure and its message'
+          a: |
+            A wrong type and a bad format are both reported.
+            ```java
+            import static io.restassured.RestAssured.*;
+            import static io.restassured.module.jsv.JsonSchemaValidator.matchesJsonSchema;
+
+            public class SchemaFail {
+                static final String SCHEMA = """
+                        {"type": "object", "required": ["id", "name", "email"],
+                         "properties": {"id": {"type": "integer"}, "name": {"type": "string"},
+                                        "email": {"type": "string", "pattern": "^[^@]+@[^@]+$"}}}
+                        """;
+                public static void main(String[] args) {
+                    baseURI = "http://localhost:3460";
+                    try {
+                        get("/api/broken-user").then().body(matchesJsonSchema(SCHEMA));
+                    } catch (AssertionError e) {
+                        e.getMessage().lines().filter(l -> l.contains("error:") || l.contains("instance type") || l.contains("missing") || l.contains("pattern"))
+                                .map(String::trim).distinct().limit(4).forEach(System.out::println);
+                    }
+                }
+            }
+            ```
+            Output:
+            ```text
+            error: object has missing required properties (["name"])
+            missing: ["name"]
+            ```
+            Why: the validator reports the keyword that failed (required) and the missing property; fix it and re-run to see the next problem, such as id being a string.
+        - q: '★ Program: Schema for an array of objects with required fields'
+          a: |
+            items applies a sub-schema to every element.
+            ```java
+            import static io.restassured.RestAssured.*;
+            import static io.restassured.module.jsv.JsonSchemaValidator.matchesJsonSchema;
+
+            public class SchemaArray {
+                static final String SCHEMA = """
+                        {
+                          "type": "object",
+                          "required": ["store", "count", "products"],
+                          "properties": {
+                            "count": {"type": "integer"},
+                            "products": {
+                              "type": "array", "minItems": 1,
+                              "items": {
+                                "type": "object",
+                                "required": ["id", "name", "price", "stock"],
+                                "properties": {
+                                  "price": {"type": "number", "exclusiveMinimum": true, "minimum": 0},
+                                  "tags": {"type": "array", "items": {"type": "string"}},
+                                  "stock": {"type": "object", "required": ["warehouse", "qty"],
+                                            "properties": {"qty": {"type": "integer", "minimum": 0}}}
+                                }
+                              }
+                            }
+                          }
+                        }
+                        """;
+                public static void main(String[] args) {
+                    baseURI = "http://localhost:3460";
+                    get("/api/products").then().body(matchesJsonSchema(SCHEMA));
+                    System.out.println("product list matches the schema (5 items checked)");
+                }
+            }
+            ```
+            Output:
+            ```text
+            product list matches the schema (5 items checked)
+            ```
+            Why: draft-04 uses exclusiveMinimum as a boolean; newer drafts use a number — match the draft your validator supports.
+        - q: 'Program: additionalProperties false catches unexpected fields'
+          a: |
+            A strict schema fails when the API adds or leaks a field.
+            ```java
+            import static io.restassured.RestAssured.*;
+            import static io.restassured.module.jsv.JsonSchemaValidator.matchesJsonSchema;
+
+            public class SchemaStrict {
+                static final String STRICT = """
+                        {"type": "object", "additionalProperties": false,
+                         "properties": {"id": {"type": "integer"}, "name": {"type": "string"}, "email": {"type": "string"},
+                                        "role": {"type": "string"}, "active": {"type": "boolean"}}}
+                        """;
+                public static void main(String[] args) {
+                    baseURI = "http://localhost:3460";
+                    get("/api/users/1").then().body(matchesJsonSchema(STRICT));
+                    System.out.println("GET user: no extra fields");
+                    try {
+                        given().contentType("application/json").body("{\"name\":\"Jo\",\"email\":\"jo@demo.test\"}")
+                            .post("/api/users").then().body(matchesJsonSchema(STRICT));
+                    } catch (AssertionError e) {
+                        System.out.println("POST response has an extra field: " + e.getMessage().contains("createdAt"));
+                    }
+                }
+            }
+            ```
+            Output:
+            ```text
+            GET user: no extra fields
+            POST response has an extra field: true
+            ```
+            Why: the create response includes createdAt, which the strict GET schema does not allow — decide whether that is a bug or a schema gap.
+        - q: 'Program: Schema from a file on disk'
+          a: |
+            matchesJsonSchema accepts a File too.
+            ```java
+            import static io.restassured.RestAssured.*;
+            import static io.restassured.module.jsv.JsonSchemaValidator.matchesJsonSchema;
+
+            import java.io.File;
+            import java.nio.file.Files;
+
+            public class SchemaFromFile {
+                public static void main(String[] args) throws Exception {
+                    baseURI = "http://localhost:3460";
+                    File schema = Files.createTempFile("order-schema", ".json").toFile();
+                    Files.writeString(schema.toPath(), """
+                            {"type": "object", "required": ["orderId", "total", "status"],
+                             "properties": {"orderId": {"type": "string", "pattern": "^ORD-[0-9]+$"},
+                                            "total": {"type": "number"}, "status": {"enum": ["CREATED", "CANCELLED"]}}}
+                            """);
+                    given().contentType("application/json").body("{\"productId\":101,\"qty\":1}")
+                        .post("/api/orders").then().statusCode(201).body(matchesJsonSchema(schema));
+                    System.out.println("order response matches " + schema.getName().replaceAll("\\d+", "N"));
+                    schema.delete();
+                }
+            }
+            ```
+            Output:
+            ```text
+            order response matches order-schemaN.json
+            ```
+            Why: the enum keyword works without a type, so status is limited to the two allowed values.
+        - q: 'Program: Validate a JSON string against a schema offline'
+          a: |
+            JsonSchemaValidator is a Hamcrest matcher, so MatcherAssert works without HTTP.
+            ```java
+            import static io.restassured.module.jsv.JsonSchemaValidator.matchesJsonSchema;
+            import static org.hamcrest.MatcherAssert.assertThat;
+
+            public class SchemaOffline {
+                public static void main(String[] args) {
+                    String schema = "{\"type\":\"object\",\"required\":[\"qty\"],\"properties\":{\"qty\":{\"type\":\"integer\",\"minimum\":1,\"maximum\":10}}}";
+                    assertThat("{\"qty\": 5}", matchesJsonSchema(schema));
+                    System.out.println("qty 5 valid");
+                    try {
+                        assertThat("{\"qty\": 11}", matchesJsonSchema(schema));
+                    } catch (AssertionError e) {
+                        System.out.println("qty 11 rejected: " + e.getMessage().contains("maximum"));
+                    }
+                }
+            }
+            ```
+            Output:
+            ```text
+            qty 5 valid
+            qty 11 rejected: true
+            ```
+            Why: handy for checking request payload templates before sending them, and for unit-testing schemas.

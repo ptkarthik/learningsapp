@@ -1,0 +1,197 @@
+slug: docker-networks
+title: 'Docker: Networks — How Containers Find Each Other'
+summary: User-defined bridge networks, DNS by container or service name, connecting running containers, reaching the host
+  with host.docker.internal, and the localhost mistake that breaks most first containerised test runs.
+baseDifficulty: intermediate
+estMinutes: 25
+technologies:
+- docker
+techVersionNote: Docker Engine 29.10.1, Compose v5.8.1 on Windows (Git Bash); node:24-alpine, python:3.13-slim, postgres:18.
+  All commands run on 2026-12-07.
+provenance:
+  authorKind: ai
+  model: claude-opus-5-5
+  promptVersion: deep-devops-1
+prerequisites:
+- slug: docker-for-testers
+  strength: recommended
+objectives:
+  beginner:
+  - Create a network and reach a container by name.
+  - Know which address to use from the host, from a container and from a browser in a container.
+  intermediate:
+  - Use compose networks.
+  - Debug name resolution.
+references:
+- url: https://docs.docker.com/engine/network/
+  title: Networking overview
+  publisher: Docker Docs
+  isOfficial: true
+- url: https://docs.docker.com/engine/network/drivers/bridge/
+  title: Bridge network driver
+  publisher: Docker Docs
+  isOfficial: true
+- url: https://docs.docker.com/compose/how-tos/networking/
+  title: Networking in Compose
+  publisher: Docker Docs
+  isOfficial: true
+levels:
+  beginner:
+    what_is:
+      blocks:
+      - type: paragraph
+        text: Containers on the same **user-defined network** can reach each other by name; Docker runs a small DNS server
+          for that network. Compose creates one network per project automatically, where each service name is a host name.
+    why_exists:
+      blocks:
+      - type: paragraph
+        text: Tests in one container must call an API in another; a browser in a Selenium container must open the web app
+          in a third. Getting the address right is most of the work.
+      - type: callout
+        tone: tip
+        text: '`BASE_URL=http://api:3480` for a test container, `http://web:3480` for a browser in a Selenium node, `http://host.docker.internal:3486`
+          for an app running on your laptop.'
+        title: When a tester uses this
+    analogy:
+      blocks:
+      - type: paragraph
+        text: 'An office phone system: inside the office you dial a colleague by name; from outside you call the main number
+          and an extension (the published port).'
+    simple_explanation:
+      blocks:
+      - type: table
+        headers:
+        - Caller
+        - Target
+        - Address
+        rows:
+        - - Your machine
+          - Container port published with -p 3483:3480
+          - '`localhost:3483`'
+        - - Container
+          - Another container on the same network
+          - '`ref-api:3480` (name, container port)'
+        - - Container
+          - Service on your machine
+          - '`host.docker.internal:<port>` (Docker Desktop)'
+        - - Container
+          - Itself
+          - '`localhost`'
+    practical_implementation:
+      blocks:
+      - type: heading
+        text: Worked example 1 — DNS by name
+      - type: code
+        language: bash
+        caption: Connect the API to a network and call it from another container
+        code: |
+          docker network create ref-net > /dev/null
+          docker network connect ref-net ref-api
+          docker run --rm --network ref-net curlimages/curl:8.23.0 -s http://ref-api:3480/health; echo
+      - type: code
+        language: text
+        caption: Output
+        code: |
+          {"status":"ok"}
+      - type: heading
+        text: Worked example 2 — compose service names
+      - type: paragraph
+        text: 'In the compose project the tests use `API_BASE_URL: http://api:3480` — the service name and the container port,
+          not the published host port (which, with a port range, may be 3480, 3481 or 3482).'
+      - type: heading
+        text: Worked example 3 — browser in a container, app on the host
+      - type: code
+        language: bash
+        caption: Selenium standalone opening an app that runs on the laptop
+        code: |
+          SELENIUM_URL=http://localhost:3487 BASE_URL=http://host.docker.internal:3486 pytest -q se-tests
+      - type: code
+        language: text
+        caption: Output
+        code: |
+          1 passed in 5.73s
+      - type: paragraph
+        text: The test process runs on the host (so it talks to Selenium at `localhost:3487`), but the URL is opened by Chrome
+          inside the container, so it must be an address that works from there.
+    common_mistakes:
+      blocks:
+      - type: list
+        items:
+        - '`localhost` inside a container means the container itself, not your machine or another container.'
+        - 'Using the default `bridge` network: it has no DNS by name; create your own network.'
+        - Using the published host port between containers (use the container port).
+        - '`host.docker.internal` on plain Linux needs `--add-host=host.docker.internal:host-gateway`.'
+    exercises_beginner:
+      blocks:
+      - type: exercise
+        prompt: Your tests container calls `http://localhost:3480` and gets connection refused, though the API container is
+          up.
+        solution: 'Use the API''s service/container name on the shared network: `http://api:3480`.'
+      - type: exercise
+        prompt: List containers attached to `ref-net`.
+        solution: '`docker network inspect ref-net --format ''{{range .Containers}}{{.Name}} {{end}}''`.'
+    interview_questions:
+      blocks:
+      - type: qa
+        items:
+        - q: How do containers in compose talk to each other?
+          a: Over the project network, using service names as host names and container ports.
+    topic_assessment:
+      blocks:
+      - type: qa
+        items:
+        - q: Which network type gives DNS by container name?
+          a: A user-defined network (bridge or others), not the default bridge.
+        - q: What is `host.docker.internal`?
+          a: A name Docker Desktop resolves to the host machine from inside containers.
+  intermediate:
+    internals:
+      blocks:
+      - type: paragraph
+        text: Each user-defined bridge network is a Linux bridge with its own subnet; Docker's embedded DNS at 127.0.0.11
+          inside each container answers for container names, network aliases and compose service names. Published ports are
+          implemented with NAT rules (and a userland proxy) on the host. `--network host` (Linux only) shares the host's network
+          stack — no isolation, no port mapping.
+    practical_implementation:
+      blocks:
+      - type: code
+        language: yaml
+        caption: 'Two networks in compose: tests cannot reach the database directly'
+        code: |
+          services:
+            db:
+              image: postgres:18
+              networks: [backend]
+            api:
+              build: ./api
+              networks: [backend, frontend]
+            tests:
+              build: ./tests
+              networks: [frontend]
+          networks:
+            backend:
+            frontend:
+    scenarios:
+      blocks:
+      - type: qa
+        items:
+        - q: A test container resolves `api` sometimes but not always.
+          a: It is attached to a different compose project's network or started before the API joined. Check `docker network
+            inspect` and use `depends_on` with health.
+    common_mistakes:
+      blocks:
+      - type: list
+        items:
+        - Hard-coding container IP addresses; they change on every start.
+    exercises_intermediate:
+      blocks:
+      - type: exercise
+        prompt: Give the API an extra DNS name `books.local` on ref-net.
+        solution: '`docker network connect --alias books.local ref-net ref-api`.'
+    interview_questions:
+      blocks:
+      - type: qa
+        items:
+        - q: Why does Selenium in Docker fail to open `localhost:3000`?
+          a: The browser runs in the container; localhost is the container. Use host.docker.internal or put the app on the
+            same network and use its name.

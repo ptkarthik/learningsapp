@@ -1,0 +1,400 @@
+slug: playwright-click-options
+title: Playwright Click and Its Options
+summary: 'Everything about clicking: click, dblclick, right-click, click at a position, modifier keys, what an overlay error
+  means, force and trial, waiting for enabled buttons, and tap on touch devices.'
+baseDifficulty: intermediate
+estMinutes: 35
+technologies:
+- playwright
+- typescript
+techVersionNote: '@playwright/test 1.65.2 with bundled Chromium, Node.js 24, Windows 11; practice web (port 3450) and practice
+  widgets (port 3453) started by webServer. Examples run.'
+provenance:
+  authorKind: ai
+  model: claude-opus-5-5
+  promptVersion: deep-playwright-2
+prerequisites:
+- slug: playwright-role-locators
+  strength: recommended
+objectives:
+  beginner:
+  - Click, double-click and right-click elements.
+  - Read an "intercepts pointer events" error.
+  intermediate:
+  - Use position, modifiers, force and trial correctly.
+  - Test touch with tap.
+references:
+- url: https://playwright.dev/docs/input
+  title: Actions
+  publisher: Playwright
+  isOfficial: true
+- url: https://playwright.dev/docs/actionability
+  title: Auto-waiting and actionability
+  publisher: Playwright
+  isOfficial: true
+- url: https://playwright.dev/docs/api/class-locator#locator-click
+  title: locator.click
+  publisher: Playwright
+  isOfficial: true
+- url: https://playwright.dev/docs/api/class-locator#locator-tap
+  title: locator.tap
+  publisher: Playwright
+  isOfficial: true
+levels:
+  beginner:
+    what_is:
+      blocks:
+      - type: paragraph
+        text: '`locator.click(options)` moves the mouse to the element and presses and releases a button, after checking the
+          element can really be clicked. Options change which button, where, with which keys held, and whether the checks
+          run.'
+    why_exists:
+      blocks:
+      - type: paragraph
+        text: Context menus, double-click-to-edit, Ctrl-click to open in a new tab, clicking a spot on a canvas, buttons that
+          stay disabled until data loads, overlays that block the page — each is a real user behaviour with its own bugs.
+          Knowing the options lets a test reproduce exactly what the user did.
+    analogy:
+      blocks:
+      - type: paragraph
+        text: 'A careful person pressing a lift button: they wait until the doors stop moving, check nobody is standing in
+          front of the panel, then press. `force` is pressing through someone''s arm; `trial` is reaching out without pressing.'
+    simple_explanation:
+      blocks:
+      - type: table
+        headers:
+        - Option
+        - Effect
+        rows:
+        - - '`button: ''right'' | ''middle''`'
+          - Which mouse button (right opens context menus)
+        - - '`clickCount`'
+          - Number of clicks; `dblclick()` is the clearer way to double-click
+        - - '`position: { x, y }`'
+          - Point relative to the element's top-left corner
+        - - '`modifiers: [''Shift'', ''ControlOrMeta'', ''Alt'']`'
+          - Keys held during the click
+        - - '`force: true`'
+          - Skip the actionability checks
+        - - '`trial: true`'
+          - Run the checks, do not click
+        - - '`timeout`'
+          - How long to wait for the element to become clickable
+        - - '`delay`'
+          - Milliseconds between mouse down and up
+    practical_implementation:
+      blocks:
+      - type: paragraph
+        text: 'Setup for every example in this lesson: one npm project with `@playwright/test`, the practice web shop (`practice-web.mjs`,
+          from the Selenium introduction lesson) and the practice widgets site (`practice-widgets.mjs`, published with the
+          Selenium deep-dive lessons) next to this config. `webServer` starts both. Install with `npm install` and `npx playwright
+          install chromium`, run with `npx playwright test`.'
+      - type: code
+        language: json
+        caption: package.json
+        code: |
+          {
+            "name": "playwright-deep-practice",
+            "private": true,
+            "scripts": {
+              "test": "playwright test"
+            },
+            "devDependencies": {
+              "@playwright/test": "1.65.2",
+              "@types/node": "26.6.11"
+            }
+          }
+      - type: code
+        language: typescript
+        caption: playwright.config.ts
+        code: |
+          import { defineConfig, devices } from '@playwright/test';
+
+          export default defineConfig({
+            testDir: './tests',
+            fullyParallel: true,
+            reporter: 'list',
+            use: { baseURL: 'http://localhost:3450', trace: 'retain-on-failure' },
+            webServer: [
+              { command: 'node practice-web.mjs', url: 'http://localhost:3450', env: { PORT: '3450' }, reuseExistingServer: !process.env.CI },
+              { command: 'node practice-widgets.mjs', url: 'http://localhost:3453', env: { PORT: '3453' }, reuseExistingServer: !process.env.CI },
+            ],
+            projects: [{ name: 'chromium', use: { ...devices['Desktop Chrome'] } }],
+          });
+      - type: paragraph
+        text: Right-click opens the custom context menu; then a normal click picks "Rename". `dblclick` on the editable box
+          — note the page also counted two single clicks, as a browser does for a real double-click.
+      - type: code
+        language: typescript
+        caption: Worked example 1 — right-click and double-click
+        code: |
+          test('right-click and double-click', async ({ page }) => {
+            await page.goto(`${W}/context-menu`);
+            await page.getByText('report.pdf').click({ button: 'right' });
+            await page.getByRole('menuitem', { name: 'Rename' }).click();
+            await expect(page.locator('#result')).toHaveText('rename');
+
+            await page.goto(`${W}/double-click`);
+            await page.getByText('Double-click to edit').dblclick();
+            await expect(page.locator('#dblclicks')).toHaveText('1');
+            await expect(page.locator('#clicks')).toHaveText('2'); // a double-click also fires two click events
+          });
+      - type: paragraph
+        text: 'A click at a position: the pad logs where the pointer landed. The reported point is 2px more than requested
+          because the position is measured from the element''s border edge and the pad has a 2px border — the kind of detail
+          that matters on canvases and maps.'
+      - type: code
+        language: typescript
+        caption: Worked example 2 — click at a position inside the element
+        code: |
+          test('click at a position inside the element', async ({ page }) => {
+            await page.goto(`${W}/pointer`);
+            await page.locator('#pad').click({ position: { x: 40, y: 25 } });
+            await expect(page.locator('#pointer')).toContainText('pointerup mouse x=42 y=27'); // + the 2px border
+          });
+      - type: paragraph
+        text: Modifiers. Shift-click is logged as a Shift key press. Ctrl/Cmd-click on a link opens a background tab — it
+          arrives as a new page of the **context**, not as a `popup` of the page, so the test waits on `context.waitForEvent('page')`.
+          `ControlOrMeta` picks Ctrl on Windows/Linux and Cmd on macOS.
+      - type: code
+        language: typescript
+        caption: 'Worked example 3 — modifier keys: Shift-click and Ctrl/Cmd-click'
+        code: |
+          test('modifier keys: Shift-click and Ctrl/Cmd-click', async ({ page }) => {
+            await page.goto(`${W}/keys`);
+            await page.getByLabel('Type here').click({ modifiers: ['Shift'] });
+            await expect(page.locator('#last-key')).toHaveText('Shift');
+            await page.goto(`${W}/windows`);
+            // Ctrl/Cmd-click opens a background tab: it arrives as a new page of the context, not as a popup of this page
+            const newTab = page.context().waitForEvent('page');
+            await page.getByRole('link', { name: 'Open reports in a new tab' }).click({ modifiers: ['ControlOrMeta'] });
+            await expect(await newTab).toHaveTitle('Child Reports - Practice Widgets');
+          });
+      - type: paragraph
+        text: An overlay covers the button. The click waits, then fails, and the message names the element that "intercepts
+          pointer events". The fix is to do what the user does — remove the overlay — then click.
+      - type: code
+        language: typescript
+        caption: Worked example 4 — an overlay blocks the click, and the error names it
+        code: |
+          test('an overlay blocks the click, and the error names it', async ({ page }) => {
+            await page.goto(`${W}/dynamic`);
+            const covered = page.getByRole('button', { name: 'Covered button' });
+            const error = await covered.click({ timeout: 1500 }).catch((e) => e);
+            expect(error.message).toContain('intercepts pointer events');
+            await page.getByRole('button', { name: 'Remove overlay' }).click(); // what a user would do
+            await covered.click();
+            await expect(page.locator('#result')).toHaveText('covered button clicked');
+          });
+      - type: paragraph
+        text: '`force: true` skips the checks but the mouse still lands on the overlay, so the button never receives the click
+          — force does not "click through". `trial: true` waits until the late button is clickable but does not click it.'
+      - type: code
+        language: typescript
+        caption: Worked example 5 — force skips the checks; trial runs only the checks
+        code: |
+          test('force skips the checks; trial runs only the checks', async ({ page }) => {
+            await page.goto(`${W}/dynamic`);
+            const covered = page.getByRole('button', { name: 'Covered button' });
+            // force skips the actionability checks, but the mouse still lands on the overlay on top,
+            // so the button never gets the click — exactly what a real user would experience
+            await covered.click({ force: true });
+            await expect(page.locator('#result')).toHaveText('none');
+            const late = page.getByRole('button', { name: 'Enabled after 2 s' });
+            await late.click({ trial: true }); // waits until clickable, does not click
+            await expect(page.locator('#result')).toHaveText('none');
+          });
+      - type: paragraph
+        text: 'No wait code needed: the click waits until the disabled button becomes enabled (about 2 seconds).'
+      - type: code
+        language: typescript
+        caption: Worked example 6 — a click waits for the button to become enabled
+        code: |
+          test('a click waits for the button to become enabled', async ({ page }) => {
+            await page.goto(`${W}/dynamic`);
+            await page.getByRole('button', { name: 'Enabled after 2 s' }).click();
+            await expect(page.locator('#result')).toHaveText('late button clicked');
+          });
+      - type: paragraph
+        text: '`tap()` needs a touch-enabled context (`hasTouch: true` or a mobile device). The pad logs touch pointer events,
+          proving the page saw a finger, not a mouse.'
+      - type: code
+        language: typescript
+        caption: Worked example 7 — touch
+        code: |
+          test.describe('touch', () => {
+            test.use({ hasTouch: true });
+            test('tap sends touch, not mouse, pointer events', async ({ page }) => {
+              await page.goto(`${W}/pointer`);
+              await page.locator('#pad').tap();
+              await expect(page.locator('#pointer-log')).toHaveText('pointerdown:touch pointerup:touch');
+            });
+          });
+      - type: paragraph
+        text: 'The complete file, ready to run:'
+      - type: code
+        language: typescript
+        caption: tests/click-options.spec.ts
+        code: |
+          import { test, expect } from '@playwright/test';
+
+          const W = 'http://localhost:3453';
+
+          test('right-click and double-click', async ({ page }) => {
+            await page.goto(`${W}/context-menu`);
+            await page.getByText('report.pdf').click({ button: 'right' });
+            await page.getByRole('menuitem', { name: 'Rename' }).click();
+            await expect(page.locator('#result')).toHaveText('rename');
+
+            await page.goto(`${W}/double-click`);
+            await page.getByText('Double-click to edit').dblclick();
+            await expect(page.locator('#dblclicks')).toHaveText('1');
+            await expect(page.locator('#clicks')).toHaveText('2'); // a double-click also fires two click events
+          });
+
+          test('click at a position inside the element', async ({ page }) => {
+            await page.goto(`${W}/pointer`);
+            await page.locator('#pad').click({ position: { x: 40, y: 25 } });
+            await expect(page.locator('#pointer')).toContainText('pointerup mouse x=42 y=27'); // + the 2px border
+          });
+
+          test('modifier keys: Shift-click and Ctrl/Cmd-click', async ({ page }) => {
+            await page.goto(`${W}/keys`);
+            await page.getByLabel('Type here').click({ modifiers: ['Shift'] });
+            await expect(page.locator('#last-key')).toHaveText('Shift');
+            await page.goto(`${W}/windows`);
+            // Ctrl/Cmd-click opens a background tab: it arrives as a new page of the context, not as a popup of this page
+            const newTab = page.context().waitForEvent('page');
+            await page.getByRole('link', { name: 'Open reports in a new tab' }).click({ modifiers: ['ControlOrMeta'] });
+            await expect(await newTab).toHaveTitle('Child Reports - Practice Widgets');
+          });
+
+          test('an overlay blocks the click, and the error names it', async ({ page }) => {
+            await page.goto(`${W}/dynamic`);
+            const covered = page.getByRole('button', { name: 'Covered button' });
+            const error = await covered.click({ timeout: 1500 }).catch((e) => e);
+            expect(error.message).toContain('intercepts pointer events');
+            await page.getByRole('button', { name: 'Remove overlay' }).click(); // what a user would do
+            await covered.click();
+            await expect(page.locator('#result')).toHaveText('covered button clicked');
+          });
+
+          test('force skips the checks; trial runs only the checks', async ({ page }) => {
+            await page.goto(`${W}/dynamic`);
+            const covered = page.getByRole('button', { name: 'Covered button' });
+            // force skips the actionability checks, but the mouse still lands on the overlay on top,
+            // so the button never gets the click — exactly what a real user would experience
+            await covered.click({ force: true });
+            await expect(page.locator('#result')).toHaveText('none');
+            const late = page.getByRole('button', { name: 'Enabled after 2 s' });
+            await late.click({ trial: true }); // waits until clickable, does not click
+            await expect(page.locator('#result')).toHaveText('none');
+          });
+
+          test('a click waits for the button to become enabled', async ({ page }) => {
+            await page.goto(`${W}/dynamic`);
+            await page.getByRole('button', { name: 'Enabled after 2 s' }).click();
+            await expect(page.locator('#result')).toHaveText('late button clicked');
+          });
+
+          test.describe('touch', () => {
+            test.use({ hasTouch: true });
+            test('tap sends touch, not mouse, pointer events', async ({ page }) => {
+              await page.goto(`${W}/pointer`);
+              await page.locator('#pad').tap();
+              await expect(page.locator('#pointer-log')).toHaveText('pointerdown:touch pointerup:touch');
+            });
+          });
+      - type: table
+        caption: When a tester uses these
+        headers:
+        - Option
+        - When a tester uses it
+        - Typical failure
+        rows:
+        - - 'button: ''right'''
+          - Context menus
+          - App listens to `contextmenu`; a left click does nothing
+        - - dblclick
+          - Inline editing, file explorers
+          - Using two `click()` calls with a delay — may not count as a double-click
+        - - position
+          - Canvas, maps, hot-spots
+          - Forgetting borders and padding
+        - - modifiers
+          - Open in new tab, range selection
+          - Using `Control` on macOS runners
+        - - force
+          - 'Rare: known, accepted overlay'
+          - Expecting it to bypass an element on top — it does not
+        - - trial
+          - Asserting something is clickable without changing state
+          - Thinking it clicked
+        - - tap
+          - Mobile flows
+          - '"hasTouch must be enabled"'
+    common_mistakes:
+      blocks:
+      - type: list
+        items:
+        - Adding `waitForTimeout` before clicks — the click already waits.
+        - 'Using `force` to make a test green: if the user cannot click it, that is a bug.'
+        - Clicking hidden elements with `dispatchEvent('click')` to "fix" failures.
+    exercises_beginner:
+      blocks:
+      - type: exercise
+        prompt: On the widgets `/context-menu` page choose "Delete" from the custom menu.
+        solution: 'Right-click `getByText(''report.pdf'')`, click `getByRole(''menuitem'', { name: ''Delete'' })`, assert
+          `#result` is `delete`.'
+      - type: exercise
+        prompt: Assert the "Enabled after 2 s" button becomes clickable, without clicking it.
+        solution: '`await page.getByRole(''button'', { name: ''Enabled after 2 s'' }).click({ trial: true });`'
+    topic_assessment:
+      blocks:
+      - type: qa
+        items:
+        - q: Which option runs the checks but does not click?
+          a: '`trial: true`.'
+        - q: Where is `position` measured from?
+          a: The element's top-left corner (border box).
+        - q: What does tap need?
+          a: 'A context with `hasTouch: true`.'
+  intermediate:
+    internals:
+      blocks:
+      - type: paragraph
+        text: 'A click: resolve the locator, wait for attached, visible, stable, enabled and receiving events; scroll into
+          view; compute the point; hit-test (is our element top-most there?); send mouse move, down, up. If anything moves
+          in between, it retries until the timeout. `force` removes the waiting and the hit-test, but the input events still
+          go to whatever is at that point on screen.'
+    practical_implementation:
+      blocks:
+      - type: steps
+        items:
+        - title: Read the call log
+          text: A failed click lists each check it waited for — "element is not enabled", "element is not visible", "… intercepts
+            pointer events".
+        - title: Fix the cause
+          text: Wait for the spinner to go, close the banner, scroll the sticky header out of the way.
+        - title: Only then consider options
+          text: position/modifiers for behaviour; force/trial for rare cases.
+    scenarios:
+      blocks:
+      - type: qa
+        items:
+        - q: A cookie banner covers the Checkout button on first visit.
+          a: Accept or dismiss it in a fixture (or set the consent cookie through storage state) so every test starts without
+            it.
+        - q: Clicks work locally but fail in CI with "element is outside of the viewport".
+          a: A smaller CI viewport; set the viewport in the config or make the layout responsive bug a ticket.
+    common_mistakes:
+      blocks:
+      - type: list
+        items:
+        - Clicking at fixed coordinates with `page.mouse` when `locator.click({ position })` works.
+        - Assuming Ctrl-click fires the `popup` event.
+    exercises_intermediate:
+      blocks:
+      - type: exercise
+        prompt: Write a test that proves the covered button cannot be clicked by a user.
+        solution: 'Expect `click({ timeout: 1000 })` to reject with a message containing "intercepts pointer events".'

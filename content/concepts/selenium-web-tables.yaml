@@ -1,0 +1,367 @@
+slug: selenium-web-tables
+title: Selenium Web Tables — Read Rows and Cells, Find a Row by Value, Paginate, Check Sorting and Filtering
+summary: 'Turn an HTML table into data your test can assert on: read headers and rows, act on the row that contains a value,
+  collect every page of a paginated table, and prove that sorting and filtering really work.'
+baseDifficulty: intermediate
+estMinutes: 40
+technologies:
+- selenium
+- java
+- python
+techVersionNote: Selenium 4.54.0 (Java and Python), JUnit 6.1.3, Surefire 3.6.1, Java 21 (release 17), pytest 9.2.0, Chrome
+  158 headless.
+provenance:
+  authorKind: ai
+  model: claude-opus-5-5
+  promptVersion: deep-selenium-1
+prerequisites:
+- slug: selenium-locators
+  strength: recommended
+- slug: selenium-practice-widgets-site
+  strength: recommended
+objectives:
+  beginner:
+  - Read rows and cells and act on the row that contains a value.
+  intermediate:
+  - Test pagination, sorting and filtering on real data.
+references:
+- url: https://www.selenium.dev/documentation/webdriver/elements/finders/
+  title: Finding web elements
+  publisher: Selenium
+  isOfficial: true
+- url: https://developer.mozilla.org/en-US/docs/Web/HTML/Element/table
+  title: The table element
+  publisher: MDN
+  isOfficial: false
+levels:
+  beginner:
+    what_is:
+      blocks:
+      - type: paragraph
+        text: A web table is rows (`tr`) of cells (`td`) under header cells (`th`). Reading it in a test means locating the
+          header texts once, then mapping each row's cells to them — a list of maps that reads like the screen.
+    why_exists:
+      blocks:
+      - type: paragraph
+        text: 'Admin screens, reports and search results are tables. Bugs hide in their behaviour: sorting that sorts text
+          instead of numbers, a page that repeats the last row of the previous page, a filter that ignores case. Clicking
+          one row proves none of this.'
+    simple_explanation:
+      blocks:
+      - type: table
+        headers:
+        - Task
+        - Locator or approach
+        rows:
+        - - All rows
+          - '`#employees tbody tr`'
+        - - Cell in row 2, column 2
+          - '`//table[@id=''employees'']/tbody/tr[2]/td[2]` (XPath is 1-based)'
+        - - Row containing Chen
+          - '`//table[@id=''employees'']//tr[td[1][normalize-space()=''Chen'']]`'
+        - - Button in that row
+          - '`...//tr[td[1][normalize-space()=''Chen'']]//button[text()=''View'']`'
+        - - Whole table as data
+          - headers → `thead th`; each `tbody tr` → map header → cell text
+        - - Pagination
+          - 'Loop: read rows, stop when Next is disabled, click Next, wait for the page label to change'
+        - - Sorting
+          - Click the header, read the column, compare with a sorted copy
+    practical_implementation:
+      blocks:
+      - type: callout
+        tone: note
+        text: 'Run the practice widgets site first (`node practice-widgets.mjs`, lesson selenium-practice-widgets-site). The
+          tests read its address from the `WIDGETS_URL` environment variable and default to http://localhost:3335. Java: `mvn
+          test -Dtest=ClassName`. Python: `pip install selenium pytest`, then `pytest tests/` from the project folder.'
+      - type: code
+        language: xml
+        caption: pom.xml
+        code: |
+          <?xml version="1.0" encoding="UTF-8"?>
+          <project xmlns="http://maven.apache.org/POM/4.0.0">
+            <modelVersion>4.0.0</modelVersion>
+            <groupId>com.example</groupId>
+            <artifactId>widget-tests</artifactId>
+            <version>1.0-SNAPSHOT</version>
+
+            <properties>
+              <maven.compiler.release>17</maven.compiler.release>
+              <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
+            </properties>
+
+            <dependencies>
+              <dependency>
+                <groupId>org.seleniumhq.selenium</groupId>
+                <artifactId>selenium-java</artifactId>
+                <version>4.54.0</version>
+                <scope>test</scope>
+              </dependency>
+              <dependency>
+                <groupId>org.junit.jupiter</groupId>
+                <artifactId>junit-jupiter</artifactId>
+                <version>6.1.3</version>
+                <scope>test</scope>
+              </dependency>
+            </dependencies>
+
+            <build>
+              <plugins>
+                <plugin>
+                  <groupId>org.apache.maven.plugins</groupId>
+                  <artifactId>maven-surefire-plugin</artifactId>
+                  <version>3.6.1</version>
+                </plugin>
+              </plugins>
+            </build>
+          </project>
+      - type: code
+        language: java
+        caption: src/test/java/com/example/widgets/WidgetsBase.java
+        code: |
+          package com.example.widgets;
+
+          import java.time.Duration;
+          import org.junit.jupiter.api.AfterEach;
+          import org.junit.jupiter.api.BeforeEach;
+          import org.openqa.selenium.WebDriver;
+          import org.openqa.selenium.chrome.ChromeDriver;
+          import org.openqa.selenium.chrome.ChromeOptions;
+          import org.openqa.selenium.support.ui.WebDriverWait;
+
+          /** Starts a headless Chrome for each test and points it at the practice widgets site. */
+          abstract class WidgetsBase {
+
+              static final String BASE_URL = System.getenv().getOrDefault("WIDGETS_URL", "http://localhost:3335");
+              WebDriver driver;
+              WebDriverWait wait;
+
+              ChromeOptions options() {
+                  return new ChromeOptions().addArguments("--headless=new", "--window-size=1280,900");
+              }
+
+              @BeforeEach
+              void startBrowser() {
+                  driver = new ChromeDriver(options());
+                  wait = new WebDriverWait(driver, Duration.ofSeconds(5));
+              }
+
+              @AfterEach
+              void quitBrowser() {
+                  if (driver != null) {
+                      driver.quit();
+                  }
+              }
+
+              void open(String path) {
+                  driver.get(BASE_URL + path);
+              }
+          }
+      - type: code
+        language: python
+        caption: tests/conftest.py
+        code: |
+          import os
+
+          import pytest
+          from selenium import webdriver
+          from selenium.webdriver.support.ui import WebDriverWait
+
+          BASE_URL = os.environ.get("WIDGETS_URL", "http://localhost:3335")
+
+
+          @pytest.fixture
+          def driver():
+              options = webdriver.ChromeOptions()
+              options.add_argument("--headless=new")
+              options.add_argument("--window-size=1280,900")
+              driver = webdriver.Chrome(options=options)
+              yield driver
+              driver.quit()
+
+
+          @pytest.fixture
+          def wait(driver):
+              return WebDriverWait(driver, 5)
+
+
+          @pytest.fixture
+          def open_page(driver):
+              return lambda path: driver.get(BASE_URL + path)
+      - type: code
+        language: java
+        caption: src/test/java/com/example/widgets/WebTableTest.java
+        code: |
+          package com.example.widgets;
+
+          import static org.junit.jupiter.api.Assertions.assertEquals;
+          import static org.junit.jupiter.api.Assertions.assertTrue;
+
+          import java.util.ArrayList;
+          import java.util.Comparator;
+          import java.util.LinkedHashMap;
+          import java.util.List;
+          import java.util.Map;
+          import org.junit.jupiter.api.Test;
+          import org.openqa.selenium.By;
+          import org.openqa.selenium.WebElement;
+          import org.openqa.selenium.support.ui.ExpectedConditions;
+
+          class WebTableTest extends WidgetsBase {
+
+              /** Reads the visible table into one map per row, keyed by the header text. */
+              List<Map<String, String>> readTable(By table) {
+                  WebElement t = driver.findElement(table);
+                  List<String> headers = t.findElements(By.cssSelector("thead th")).stream().map(WebElement::getText).toList();
+                  List<Map<String, String>> rows = new ArrayList<>();
+                  for (WebElement tr : t.findElements(By.cssSelector("tbody tr"))) {
+                      List<WebElement> cells = tr.findElements(By.tagName("td"));
+                      Map<String, String> row = new LinkedHashMap<>();
+                      for (int i = 0; i < headers.size(); i++) {
+                          row.put(headers.get(i), cells.get(i).getText());
+                      }
+                      rows.add(row);
+                  }
+                  return rows;
+              }
+
+              @Test
+              void readRowsAndCells() {
+                  open("/table");
+                  List<Map<String, String>> rows = readTable(By.id("employees"));
+
+                  assertEquals(5, rows.size());
+                  assertEquals("Asha", rows.get(0).get("Name"));
+                  assertEquals("QA", rows.get(0).get("Department"));
+                  // one cell by row and column number (1-based in XPath)
+                  assertEquals("Development", driver.findElement(By.xpath("//table[@id='employees']/tbody/tr[2]/td[2]")).getText());
+              }
+
+              @Test
+              void clickAButtonInTheRowThatContainsAValue() {
+                  open("/table");
+                  driver.findElement(By.xpath("//table[@id='employees']//tr[td[1][normalize-space()='Chen']]//button[text()='View']")).click();
+                  assertEquals("Chen", driver.findElement(By.id("selected-employee")).getText());
+              }
+
+              @Test
+              void collectEveryPageOfAPaginatedTable() {
+                  open("/table");
+                  List<String> names = new ArrayList<>();
+                  while (true) {
+                      readTable(By.id("employees")).forEach(r -> names.add(r.get("Name")));
+                      WebElement next = driver.findElement(By.id("next"));
+                      if (!next.isEnabled()) {
+                          break;
+                      }
+                      String pageInfo = driver.findElement(By.id("page-info")).getText();
+                      next.click();
+                      wait.until(ExpectedConditions.not(ExpectedConditions.textToBe(By.id("page-info"), pageInfo)));
+                  }
+                  assertEquals(23, names.size());
+                  assertEquals("Page 5 of 5", driver.findElement(By.id("page-info")).getText());
+              }
+
+              @Test
+              void checkThatSortingReallySorts() {
+                  open("/table");
+                  WebElement salaryHeader = driver.findElement(By.cssSelector("th[data-key='salary']"));
+                  salaryHeader.findElement(By.tagName("button")).click();
+                  salaryHeader.findElement(By.tagName("button")).click();               // second click: descending
+
+                  assertEquals("descending", salaryHeader.getDomAttribute("aria-sort"));
+                  List<Integer> salaries = readTable(By.id("employees")).stream()
+                      .map(r -> Integer.parseInt(r.get("Salary").replace(",", ""))).toList(); // "89,000" -> 89000
+                  assertEquals(salaries.stream().sorted(Comparator.reverseOrder()).toList(), salaries);
+              }
+
+              @Test
+              void filterTheTable() {
+                  open("/table");
+                  driver.findElement(By.id("filter")).sendKeys("support");
+                  wait.until(ExpectedConditions.textToBe(By.id("page-info"), "Page 1 of 2"));
+                  assertTrue(readTable(By.id("employees")).stream().allMatch(r -> r.get("Department").equals("Support")));
+              }
+          }
+      - type: code
+        language: python
+        caption: tests/test_web_tables.py
+        code: |
+          from selenium.webdriver.common.by import By
+          from selenium.webdriver.support import expected_conditions as EC
+
+
+          def read_table(driver):
+              headers = [th.text for th in driver.find_elements(By.CSS_SELECTOR, "#employees thead th")]
+              return [dict(zip(headers, [td.text for td in tr.find_elements(By.TAG_NAME, "td")]))
+                      for tr in driver.find_elements(By.CSS_SELECTOR, "#employees tbody tr")]
+
+
+          def test_read_sort_and_paginate(driver, wait, open_page):
+              open_page("/table")
+              assert read_table(driver)[0]["Name"] == "Asha"
+
+              names = []
+              while True:
+                  names += [row["Name"] for row in read_table(driver)]
+                  next_button = driver.find_element(By.ID, "next")
+                  if not next_button.is_enabled():
+                      break
+                  page = driver.find_element(By.ID, "page-info").text
+                  next_button.click()
+                  wait.until(lambda d: d.find_element(By.ID, "page-info").text != page)
+              assert len(names) == 23
+
+              driver.find_element(By.CSS_SELECTOR, "th[data-key='name'] button").click()
+              wait.until(EC.text_to_be_present_in_element((By.ID, "page-info"), "Page 1 of 5"))
+              page_names = [row["Name"] for row in read_table(driver)]
+              assert page_names == sorted(page_names)
+      - type: callout
+        tone: tip
+        text: 'When a tester uses this: Assert the data, not the pixels: convert the table to a list of maps and compare it
+          with what the API or the database returns. For sorting, parse numbers and dates before comparing ("89,000" → 89000)
+          — otherwise you repeat the very bug you are looking for.'
+    common_mistakes:
+      blocks:
+      - type: list
+        items:
+        - '**Reading the next page before it has rendered** — you read the old rows again; wait for the page label to change.'
+        - '**Holding row elements across a sort or page change** → `StaleElementReferenceException`.'
+        - '**Comparing numbers as text** — "9,000" sorts after "89,000" as text.'
+        - '**Index-based XPath for a specific person** — rows move when data changes; locate the row by its content.'
+        - '**Reading cell text of hidden columns** — getText() returns "" for hidden cells.'
+    exercises_beginner:
+      blocks:
+      - type: exercise
+        prompt: Print the department of Gita using one XPath.
+        solution: '`//table[@id=''employees'']//tr[td[1][normalize-space()=''Gita'']]/td[2]` — Gita is on page 2 (rows 6–10),
+          so click Next first.'
+      - type: exercise
+        prompt: How many pages does /table show for the filter `qa`?
+        solution: Six of the 23 employees are in QA, so `Page 1 of 2`.
+    topic_assessment:
+      blocks:
+      - type: qa
+        items:
+        - q: 'Why wait for #page-info to change after clicking Next?'
+          a: The table re-renders asynchronously; reading too early returns the previous page's rows.
+  intermediate:
+    internals:
+      blocks:
+      - type: paragraph
+        text: The table page re-renders its whole tbody on every sort, filter and page change, replacing the row elements.
+          That is typical of front-end frameworks and is why tests should re-read rows after every action. Reading a large
+          table cell by cell costs one WebDriver call per cell; for hundreds of rows, one executeScript that returns all cell
+          texts as a list of lists is much faster.
+    scenarios:
+      blocks:
+      - type: paragraph
+        text: 'Sorting by salary looked right on page 1, but page 2 started again from the lowest salary: the server sorted
+          each page separately. The pagination test that collected every page and compared the full list to a sorted copy
+          found it.'
+    exercises_intermediate:
+      blocks:
+      - type: exercise
+        prompt: Write a version of readTable that uses one executeScript call.
+        solution: '`return [...document.querySelectorAll(''#employees tbody tr'')].map(tr => [...tr.cells].map(td => td.textContent.trim()));`
+          returns a List<List<String>>; zip it with the header texts.'

@@ -1,0 +1,226 @@
+slug: playwright-custom-matchers
+title: Custom Matchers with expect.extend in Playwright
+summary: Turn a repeated business check into one readable, retrying matcher with expect.extend — message formatting, negation
+  with isNot, retrying inside the matcher, and sharing matchers across a suite.
+baseDifficulty: intermediate
+estMinutes: 25
+technologies:
+- playwright
+- typescript
+techVersionNote: '@playwright/test 1.65.2 with bundled Chromium, Node.js 24, Windows 11; practice web (port 3450) and practice
+  widgets (port 3453) started by webServer. Examples run.'
+provenance:
+  authorKind: ai
+  model: claude-opus-5-5
+  promptVersion: deep-playwright-2
+prerequisites:
+- slug: playwright-text-and-value-assertions
+  strength: recommended
+objectives:
+  beginner:
+  - Explain why a team writes custom matchers.
+  - Use a custom matcher in a test.
+  intermediate:
+  - Write a retrying matcher with a clear message.
+  - Share matchers through a fixtures file and mergeExpects.
+references:
+- url: https://playwright.dev/docs/test-assertions
+  title: Assertions
+  publisher: Playwright
+  isOfficial: true
+- url: https://playwright.dev/docs/api/class-locatorassertions
+  title: LocatorAssertions
+  publisher: Playwright
+  isOfficial: true
+- url: https://playwright.dev/docs/test-assertions#add-custom-matchers-using-expectextend
+  title: Custom matchers
+  publisher: Playwright
+  isOfficial: true
+levels:
+  beginner:
+    what_is:
+      blocks:
+      - type: paragraph
+        text: '`expect.extend({ myMatcher(received, …args) { … } })` returns a new `expect` with extra matchers. A matcher
+          returns `{ pass, message, name, expected, actual }`; `this.isNot` tells it whether it was called with `.not`.'
+    why_exists:
+      blocks:
+      - type: paragraph
+        text: 'Suites repeat the same business checks: "this element shows a price of X", "this row has status Y". A custom
+          matcher gives the rule one name, one failure message and retry behaviour, so tests read like acceptance criteria.'
+    analogy:
+      blocks:
+      - type: paragraph
+        text: 'A company stamp: instead of writing "approved by finance, checked on date, signed" every time, you stamp it.'
+    simple_explanation:
+      blocks:
+      - type: steps
+        items:
+        - title: Extend
+          text: Create `const expect = baseExpect.extend({ toHavePrice… })`.
+        - title: Retry inside
+          text: Read the value inside `toPass` (or a locator assertion) so the matcher waits like built-ins.
+        - title: Report
+          text: Build `message()` with `this.utils.matcherHint` and the expected and actual values.
+        - title: Export
+          text: Export the extended `expect` from your fixtures file.
+    practical_implementation:
+      blocks:
+      - type: paragraph
+        text: 'Setup for every example in this lesson: one npm project with `@playwright/test`, the practice web shop (`practice-web.mjs`,
+          from the Selenium introduction lesson) and the practice widgets site (`practice-widgets.mjs`, published with the
+          Selenium deep-dive lessons) next to this config. `webServer` starts both. Install with `npm install` and `npx playwright
+          install chromium`, run with `npx playwright test`.'
+      - type: code
+        language: json
+        caption: package.json
+        code: |
+          {
+            "name": "playwright-deep-practice",
+            "private": true,
+            "scripts": {
+              "test": "playwright test"
+            },
+            "devDependencies": {
+              "@playwright/test": "1.65.2",
+              "@types/node": "26.6.11"
+            }
+          }
+      - type: code
+        language: typescript
+        caption: playwright.config.ts
+        code: |
+          import { defineConfig, devices } from '@playwright/test';
+
+          export default defineConfig({
+            testDir: './tests',
+            fullyParallel: true,
+            reporter: 'list',
+            use: { baseURL: 'http://localhost:3450', trace: 'retain-on-failure' },
+            webServer: [
+              { command: 'node practice-web.mjs', url: 'http://localhost:3450', env: { PORT: '3450' }, reuseExistingServer: !process.env.CI },
+              { command: 'node practice-widgets.mjs', url: 'http://localhost:3453', env: { PORT: '3453' }, reuseExistingServer: !process.env.CI },
+            ],
+            projects: [{ name: 'chromium', use: { ...devices['Desktop Chrome'] } }],
+          });
+      - type: paragraph
+        text: The file defines the matcher at the top (outside any test) and uses it in one test.
+      - type: paragraph
+        text: The test adds two items (the first button turns into "Added", so `nth(0)` then finds the next one), opens the
+          cart and uses the new matcher in both forms. `toHavePrice(32.5)` retries until the total reads £32.50; `.not.toHavePrice(0)`
+          uses `this.isNot` for the message.
+      - type: code
+        language: typescript
+        caption: Worked example 1 — a custom matcher reads like a business rule
+        code: |
+          test('a custom matcher reads like a business rule', async ({ page }) => {
+            await page.goto('/shop');
+            await page.getByRole('button', { name: 'Add to cart' }).nth(0).click();
+            await page.getByRole('button', { name: 'Add to cart' }).nth(0).click(); // the first is now "Added"
+            await page.goto('/cart');
+            await expect(page.locator('#total')).toHavePrice(32.5);
+            await expect(page.locator('#total')).not.toHavePrice(0);
+          });
+      - type: paragraph
+        text: 'The complete file, ready to run:'
+      - type: code
+        language: typescript
+        caption: tests/custom-matchers.spec.ts
+        code: |
+          import { test as base, expect as baseExpect, type Locator } from '@playwright/test';
+
+          export const expect = baseExpect.extend({
+            async toHavePrice(locator: Locator, expected: number, options?: { timeout?: number }) {
+              const assertionName = 'toHavePrice';
+              let actual: number | undefined;
+              let pass: boolean;
+              try {
+                await baseExpect(async () => {
+                  actual = Number((await locator.innerText()).replace(/[^0-9.]/g, ''));
+                  baseExpect(actual).toBe(expected);
+                }).toPass({ timeout: options?.timeout ?? 5000 });
+                pass = true;
+              } catch {
+                pass = false;
+              }
+              const message = () =>
+                this.utils.matcherHint(assertionName, undefined, undefined, { isNot: this.isNot }) +
+                `\n\nExpected price: ${this.isNot ? 'not ' : ''}${expected}\nReceived price: ${actual}`;
+              return { message, pass, name: assertionName, expected, actual };
+            },
+          });
+
+          const test = base;
+
+          test('a custom matcher reads like a business rule', async ({ page }) => {
+            await page.goto('/shop');
+            await page.getByRole('button', { name: 'Add to cart' }).nth(0).click();
+            await page.getByRole('button', { name: 'Add to cart' }).nth(0).click(); // the first is now "Added"
+            await page.goto('/cart');
+            await expect(page.locator('#total')).toHavePrice(32.5);
+            await expect(page.locator('#total')).not.toHavePrice(0);
+          });
+      - type: table
+        caption: Anatomy of the matcher
+        headers:
+        - Part
+        - Why
+        rows:
+        - - '`try { await baseExpect(…).toPass() } catch`'
+          - Retries like built-in assertions
+        - - '`this.isNot`'
+          - Correct wording for negated failures
+        - - '`name`, `expected`, `actual`'
+          - Shown in reports and IDE diffs
+    common_mistakes:
+      blocks:
+      - type: list
+        items:
+        - Reading the value once — the matcher then flakes on slow pages.
+        - 'Throwing instead of returning `pass: false` — negation breaks.'
+        - Defining matchers in each spec file instead of one shared module.
+    exercises_beginner:
+      blocks:
+      - type: exercise
+        prompt: Use the matcher to assert an empty cart shows a price of 0.
+        solution: '`await page.goto(''/cart''); await expect(page.locator(''#total'')).toHavePrice(0);`'
+    topic_assessment:
+      blocks:
+      - type: qa
+        items:
+        - q: What does expect.extend return?
+          a: A new expect function with the extra matchers.
+        - q: How does a matcher know it was called with .not?
+          a: '`this.isNot`.'
+  intermediate:
+    internals:
+      blocks:
+      - type: paragraph
+        text: Playwright's expect is built on Jest-style matchers. When `pass` is true under `.not`, the assertion fails and
+          `message()` is shown. Async matchers are awaited; retry is entirely up to your implementation, which is why wrapping
+          the read in `toPass` matters.
+    practical_implementation:
+      blocks:
+      - type: steps
+        items:
+        - title: One module
+          text: '`fixtures/matchers.ts` exports `expect = baseExpect.extend({...})`.'
+        - title: Combine
+          text: Use `mergeExpects(matchersA, matchersB)` when several teams define matchers.
+    scenarios:
+      blocks:
+      - type: qa
+        items:
+        - q: Five teams each assert prices differently.
+          a: Agree one `toHavePrice` matcher; it centralises currency and rounding rules.
+    common_mistakes:
+      blocks:
+      - type: list
+        items:
+        - Matchers that do several unrelated checks — keep one rule per matcher.
+    exercises_intermediate:
+      blocks:
+      - type: exercise
+        prompt: Write `toHaveRowCount(n)` for a table locator.
+        solution: 'Inside: `await baseExpect(locator.locator(''tbody tr'')).toHaveCount(n, options)` in try/catch; return
+          pass and a message.'

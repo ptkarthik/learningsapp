@@ -1,0 +1,322 @@
+slug: playwright-soft-assertions-poll-and-topass
+title: Soft Assertions, expect.poll and toPass in Playwright
+summary: Keep a test going after a failed check with expect.soft, configure expect with its own timeout, retry any value with
+  expect.poll, retry blocks of plain assertions with toPass, and know when generic assertions check only once.
+baseDifficulty: intermediate
+estMinutes: 30
+technologies:
+- playwright
+- typescript
+techVersionNote: '@playwright/test 1.65.2 with bundled Chromium, Node.js 24, Windows 11; practice web (port 3450) and practice
+  widgets (port 3453) started by webServer. Examples run.'
+provenance:
+  authorKind: ai
+  model: claude-opus-5-5
+  promptVersion: deep-playwright-2
+prerequisites:
+- slug: playwright-assertions-and-waiting
+  strength: recommended
+objectives:
+  beginner:
+  - Use soft assertions to collect several failures.
+  - Know which assertions retry.
+  intermediate:
+  - Use expect.poll and toPass with intervals and timeouts.
+  - Use expect.configure.
+references:
+- url: https://playwright.dev/docs/test-assertions
+  title: Assertions
+  publisher: Playwright
+  isOfficial: true
+- url: https://playwright.dev/docs/api/class-locatorassertions
+  title: LocatorAssertions
+  publisher: Playwright
+  isOfficial: true
+- url: https://playwright.dev/docs/test-assertions#expectpoll
+  title: expect.poll
+  publisher: Playwright
+  isOfficial: true
+- url: https://playwright.dev/docs/test-assertions#expecttopass
+  title: expect.toPass
+  publisher: Playwright
+  isOfficial: true
+levels:
+  beginner:
+    what_is:
+      blocks:
+      - type: paragraph
+        text: '`expect.soft` records a failure and lets the test continue (the test still fails at the end). `expect.poll(fn)`
+          turns any async value into a retrying assertion. `expect(fn).toPass()` retries a whole block of assertions until
+          they all pass. Generic assertions (`expect(value).toBe(…)`) check once.'
+    why_exists:
+      blocks:
+      - type: paragraph
+        text: A summary page with ten fields should report all ten wrong values in one run, not one per run. Backends update
+          asynchronously — a value in localStorage or an API status needs retrying just like a locator. These tools cover
+          what locator assertions cannot.
+    analogy:
+      blocks:
+      - type: paragraph
+        text: A soft assertion is a reviewer writing every comment before handing back the document; poll is checking the
+          oven every minute until the cake is done.
+    simple_explanation:
+      blocks:
+      - type: table
+        headers:
+        - Tool
+        - Use
+        rows:
+        - - '`expect.soft(locator).toHaveText(…)`'
+          - Keep going after a failure
+        - - '`expect.configure({ soft, timeout })`'
+          - A pre-set expect for a group of checks
+        - - '`expect.poll(async () => value, { intervals, timeout, message })`'
+          - Retry a value
+        - - '`expect(async () => { … }).toPass({ intervals, timeout })`'
+          - Retry a block
+        - - '`expect(value).toBe / toEqual / toMatchObject …`'
+          - Plain values, checked once
+    practical_implementation:
+      blocks:
+      - type: paragraph
+        text: 'Setup for every example in this lesson: one npm project with `@playwright/test`, the practice web shop (`practice-web.mjs`,
+          from the Selenium introduction lesson) and the practice widgets site (`practice-widgets.mjs`, published with the
+          Selenium deep-dive lessons) next to this config. `webServer` starts both. Install with `npm install` and `npx playwright
+          install chromium`, run with `npx playwright test`.'
+      - type: code
+        language: json
+        caption: package.json
+        code: |
+          {
+            "name": "playwright-deep-practice",
+            "private": true,
+            "scripts": {
+              "test": "playwright test"
+            },
+            "devDependencies": {
+              "@playwright/test": "1.65.2",
+              "@types/node": "26.6.11"
+            }
+          }
+      - type: code
+        language: typescript
+        caption: playwright.config.ts
+        code: |
+          import { defineConfig, devices } from '@playwright/test';
+
+          export default defineConfig({
+            testDir: './tests',
+            fullyParallel: true,
+            reporter: 'list',
+            use: { baseURL: 'http://localhost:3450', trace: 'retain-on-failure' },
+            webServer: [
+              { command: 'node practice-web.mjs', url: 'http://localhost:3450', env: { PORT: '3450' }, reuseExistingServer: !process.env.CI },
+              { command: 'node practice-widgets.mjs', url: 'http://localhost:3453', env: { PORT: '3453' }, reuseExistingServer: !process.env.CI },
+            ],
+            projects: [{ name: 'chromium', use: { ...devices['Desktop Chrome'] } }],
+          });
+      - type: paragraph
+        text: Soft assertions with messages; `test.info().errors` holds soft failures so far — checking it stops the test
+          before steps that depend on them.
+      - type: code
+        language: typescript
+        caption: Worked example 1 — soft assertions report every wrong field, then fail the test
+        code: |
+          test('soft assertions report every wrong field, then fail the test', async ({ page }) => {
+            await page.goto('/cart');
+            await expect.soft(page.locator('#total'), 'empty cart total').toHaveText('£0.00');
+            await expect.soft(page.locator('.cart-item'), 'no items').toHaveCount(0);
+            await expect.soft(page.getByRole('link', { name: 'Checkout' })).toBeVisible();
+            expect(test.info().errors).toHaveLength(0); // soft failures collect here; stop early if any happened
+          });
+      - type: paragraph
+        text: 'A configured expect: soft, with an 8-second timeout, for a slow area of the app.'
+      - type: code
+        language: typescript
+        caption: 'Worked example 2 — expect.configure: a soft expect with its own timeout'
+        code: |
+          test('expect.configure: a soft expect with its own timeout', async ({ page }) => {
+            const softSlow = expect.configure({ soft: true, timeout: 8000 });
+            await page.goto('/dynamic');
+            await page.getByRole('button', { name: 'Start' }).click();
+            await softSlow(page.getByRole('heading', { name: 'Hello World!' })).toBeVisible();
+          });
+      - type: paragraph
+        text: expect.poll on localStorage — something no locator can see.
+      - type: code
+        language: typescript
+        caption: 'Worked example 3 — expect.poll: retry any value until it matches'
+        code: |
+          test('expect.poll: retry any value until it matches', async ({ page }) => {
+            await page.goto('/shop');
+            await page.getByRole('button', { name: 'Add to cart' }).first().click();
+            await expect.poll(() => page.evaluate(() => JSON.parse(localStorage.getItem('practice-cart') ?? '[]').length)).toBe(1);
+          });
+      - type: paragraph
+        text: expect.poll against an API with custom intervals and a failure message.
+      - type: code
+        language: typescript
+        caption: Worked example 4 — expect.poll with intervals and a message, against the API
+        code: |
+          test('expect.poll with intervals and a message, against the API', async ({ request }) => {
+            await expect.poll(async () => (await request.get('/api/products?q=mug')).status(), {
+              message: 'product search should answer 200',
+              intervals: [250, 500, 1000],
+              timeout: 5000,
+            }).toBe(200);
+          });
+      - type: paragraph
+        text: toPass retries the whole block until every assertion inside passes — here two checks on one API response.
+      - type: code
+        language: typescript
+        caption: 'Worked example 5 — toPass: retry a block of plain assertions together'
+        code: |
+          test('toPass: retry a block of plain assertions together', async ({ request }) => {
+            await expect(async () => {
+              const products = await (await request.get('/api/products')).json();
+              expect(products).toHaveLength(3);
+              expect(products.map((p: { name: string }) => p.name)).toContain('Testing Mug');
+            }).toPass({ intervals: [500, 1000], timeout: 5000 });
+          });
+      - type: paragraph
+        text: 'Generic assertions: object matching, number closeness, asymmetric matchers. They do not retry, so use them
+          on values you already have.'
+      - type: code
+        language: typescript
+        caption: Worked example 6 — generic assertions check once
+        code: |
+          test('generic assertions check once', async ({ request }) => {
+            const products = await (await request.get('/api/products')).json();
+            expect(products[0]).toMatchObject({ name: 'Testing Mug' });
+            expect(products[0].price).toBeCloseTo(12.5);
+            expect(products).toContainEqual(expect.objectContaining({ id: 3 }));
+            expect(products.map((p: { price: number }) => p.price)).toEqual(expect.arrayContaining([20]));
+          });
+      - type: paragraph
+        text: 'The complete file, ready to run:'
+      - type: code
+        language: typescript
+        caption: tests/soft-poll-and-topass.spec.ts
+        code: |
+          import { test, expect } from '@playwright/test';
+
+          test('soft assertions report every wrong field, then fail the test', async ({ page }) => {
+            await page.goto('/cart');
+            await expect.soft(page.locator('#total'), 'empty cart total').toHaveText('£0.00');
+            await expect.soft(page.locator('.cart-item'), 'no items').toHaveCount(0);
+            await expect.soft(page.getByRole('link', { name: 'Checkout' })).toBeVisible();
+            expect(test.info().errors).toHaveLength(0); // soft failures collect here; stop early if any happened
+          });
+
+          test('expect.configure: a soft expect with its own timeout', async ({ page }) => {
+            const softSlow = expect.configure({ soft: true, timeout: 8000 });
+            await page.goto('/dynamic');
+            await page.getByRole('button', { name: 'Start' }).click();
+            await softSlow(page.getByRole('heading', { name: 'Hello World!' })).toBeVisible();
+          });
+
+          test('expect.poll: retry any value until it matches', async ({ page }) => {
+            await page.goto('/shop');
+            await page.getByRole('button', { name: 'Add to cart' }).first().click();
+            await expect.poll(() => page.evaluate(() => JSON.parse(localStorage.getItem('practice-cart') ?? '[]').length)).toBe(1);
+          });
+
+          test('expect.poll with intervals and a message, against the API', async ({ request }) => {
+            await expect.poll(async () => (await request.get('/api/products?q=mug')).status(), {
+              message: 'product search should answer 200',
+              intervals: [250, 500, 1000],
+              timeout: 5000,
+            }).toBe(200);
+          });
+
+          test('toPass: retry a block of plain assertions together', async ({ request }) => {
+            await expect(async () => {
+              const products = await (await request.get('/api/products')).json();
+              expect(products).toHaveLength(3);
+              expect(products.map((p: { name: string }) => p.name)).toContain('Testing Mug');
+            }).toPass({ intervals: [500, 1000], timeout: 5000 });
+          });
+
+          test('generic assertions check once', async ({ request }) => {
+            const products = await (await request.get('/api/products')).json();
+            expect(products[0]).toMatchObject({ name: 'Testing Mug' });
+            expect(products[0].price).toBeCloseTo(12.5);
+            expect(products).toContainEqual(expect.objectContaining({ id: 3 }));
+            expect(products.map((p: { price: number }) => p.price)).toEqual(expect.arrayContaining([20]));
+          });
+      - type: table
+        caption: When a tester uses these
+        headers:
+        - Tool
+        - When a tester uses it
+        - Typical failure
+        rows:
+        - - expect.soft
+          - Summary pages, many independent fields
+          - Continuing into actions that depend on a failed state
+        - - expect.poll
+          - Storage, API status, files, counters
+          - Polling something that never changes because the trigger failed
+        - - toPass
+          - Several values that must be true together
+          - No timeout → retries until the test timeout
+        - - generic expect
+          - API bodies, computed values
+          - Used on page values that are still changing
+    common_mistakes:
+      blocks:
+      - type: list
+        items:
+        - Wrapping web-first assertions inside toPass — double retrying.
+        - Using soft assertions for everything; the first real failure then hides behind noise.
+        - Forgetting `await` on expect.poll.
+    exercises_beginner:
+      blocks:
+      - type: exercise
+        prompt: Write soft checks for the cart total and the checkout link on `/cart`.
+        solution: Two `expect.soft` calls with messages; the test still fails if either does.
+      - type: exercise
+        prompt: Poll until the cart in localStorage has two items.
+        solution: '`await expect.poll(() => page.evaluate(() => JSON.parse(localStorage.getItem(''practice-cart'') ?? ''[]'').length)).toBe(2);`'
+    topic_assessment:
+      blocks:
+      - type: qa
+        items:
+        - q: Does a test with a failed soft assertion pass?
+          a: No.
+        - q: What is toPass's default timeout?
+          a: 0 — no limit of its own; set one.
+        - q: Do generic assertions retry?
+          a: No.
+  intermediate:
+    internals:
+      blocks:
+      - type: paragraph
+        text: expect.poll calls your function repeatedly (default intervals 100, 250, 500, 1000 ms…) until the matcher passes
+          or the expect timeout is hit. toPass re-runs the callback, catching assertion errors, using its own intervals and
+          timeout. Soft failures are stored on the TestInfo and reported at the end.
+    practical_implementation:
+      blocks:
+      - type: steps
+        items:
+        - title: UI then backend
+          text: After a UI save, `expect.poll` the API until the record shows up.
+        - title: Name your polls
+          text: Always pass `message` so the report explains what was awaited.
+    scenarios:
+      blocks:
+      - type: qa
+        items:
+        - q: A "Saved" toast appears but the record reaches the search index a few seconds later.
+          a: Poll the search API with a 10-second timeout instead of sleeping.
+    common_mistakes:
+      blocks:
+      - type: list
+        items:
+        - Using toPass to retry flaky actions — fix the cause instead.
+    exercises_intermediate:
+      blocks:
+      - type: exercise
+        prompt: Use toPass to assert, from the API, that there are 3 products and the cheapest is the sticker pack.
+        solution: 'Inside the block: fetch, `toHaveLength(3)`, then compute the minimum price and `toBe(4.99)`; give toPass
+          a timeout.'

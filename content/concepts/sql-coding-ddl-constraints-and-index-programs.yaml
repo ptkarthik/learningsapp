@@ -1,0 +1,860 @@
+slug: sql-coding-ddl-constraints-and-index-programs
+title: 'SQL Coding Programs: DDL, Constraints and Indexes'
+summary: Complete, runnable SQL DDL programs — CREATE/ALTER/DROP TABLE, data types, PRIMARY KEY, composite keys, FOREIGN KEY with ON DELETE CASCADE/SET NULL/RESTRICT, UNIQUE, NOT NULL, CHECK, DEFAULT, generated columns, views, indexes (single, composite, unique, partial, expression), reading query plans, triggers for audit columns and schema introspection — each with its own setup, the real result table and MySQL/PostgreSQL notes.
+baseDifficulty: intermediate
+estMinutes: 39
+technologies:
+- sql
+techVersionNote: Queries run on SQLite 3.45; notes cover MySQL 8 (InnoDB) and PostgreSQL 16+. Written content-first; answers not yet audited.
+provenance:
+  authorKind: ai
+  model: claude-opus-5-5
+  promptVersion: iq-1
+prerequisites:
+- slug: database-testing
+  strength: recommended
+objectives:
+  beginner:
+  - Answer the fresher-level questions on this topic clearly, with a small example.
+  intermediate:
+  - Answer 2–5-year-experience questions, including output and coding questions.
+  advanced:
+  - 'Handle senior and scenario questions: trade-offs, internals and design.'
+references:
+- url: https://www.sqlite.org/lang.html
+  title: SQL As Understood By SQLite
+  publisher: SQLite
+  isOfficial: true
+- url: https://www.postgresql.org/docs/current/sql.html
+  title: The SQL Language (PostgreSQL documentation)
+  publisher: PostgreSQL Global Development Group
+  isOfficial: true
+- url: https://dev.mysql.com/doc/refman/8.4/en/sql-statements.html
+  title: 'MySQL 8.4 Reference Manual: SQL Statements'
+  publisher: Oracle
+  isOfficial: true
+levels:
+  beginner:
+    simple_explanation:
+      blocks:
+      - type: heading
+        text: How to use this bank
+      - type: list
+        items:
+        - ★ marks the most-asked queries.
+        - Constraints are the cheapest tests you will ever write — the database runs them on every insert.
+        - SQLite enforces foreign keys only after PRAGMA foreign_keys = ON; MySQL InnoDB and PostgreSQL always do.
+        - An index speeds reads but slows writes; the leftmost-prefix rule decides when a composite index is used.
+    interview_questions:
+      blocks:
+      - type: heading
+        text: Creating and changing tables
+      - type: qa
+        items:
+        - q: '★ Query: CREATE TABLE with common constraints'
+          a: |
+            Primary key, NOT NULL, UNIQUE, DEFAULT and CHECK in one definition.
+            ```sql
+            CREATE TABLE users (
+              id INTEGER PRIMARY KEY,
+              email TEXT NOT NULL UNIQUE,
+              name TEXT NOT NULL,
+              age INTEGER CHECK (age >= 18),
+              status TEXT NOT NULL DEFAULT 'ACTIVE',
+              created_at TEXT DEFAULT CURRENT_TIMESTAMP
+            );
+            INSERT INTO users (email, name, age) VALUES ('a@test.local', 'Asha', 25);
+            SELECT id, email, name, age, status, created_at IS NOT NULL AS has_created_at FROM users;
+            ```
+            Output:
+            ```text
+            id | email        | name | age | status | has_created_at
+            ---+--------------+------+-----+--------+---------------
+            1  | a@test.local | Asha | 25  | ACTIVE | 1
+            (1 row)
+            ```
+            MySQL: `id INT AUTO_INCREMENT PRIMARY KEY`, VARCHAR(255) for indexed text. PostgreSQL: `id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY`, `created_at TIMESTAMPTZ DEFAULT now()`.
+        - q: '★ Query: NOT NULL violation'
+          a: |
+            Inserting NULL into a NOT NULL column fails.
+            ```sql
+            CREATE TABLE users (id INTEGER PRIMARY KEY, email TEXT NOT NULL);
+            INSERT INTO users (id, email) VALUES (1, NULL); -- expect error
+            SELECT COUNT(*) AS saved FROM users;
+            ```
+            Output:
+            ```text
+            Error: NOT NULL constraint failed: users.email
+
+            saved
+            -----
+            0
+            (1 row)
+            ```
+            MySQL in non-strict mode may store '' instead of failing — always run tests with STRICT_TRANS_TABLES.
+        - q: '★ Query: UNIQUE violation'
+          a: |
+            A duplicate value in a UNIQUE column is rejected.
+            ```sql
+            CREATE TABLE users (id INTEGER PRIMARY KEY, email TEXT UNIQUE);
+            INSERT INTO users VALUES (1, 'a@x.com');
+            INSERT INTO users VALUES (2, 'a@x.com'); -- expect error
+            SELECT COUNT(*) AS saved FROM users;
+            ```
+            Output:
+            ```text
+            Error: UNIQUE constraint failed: users.email
+
+            saved
+            -----
+            1
+            (1 row)
+            ```
+            MySQL error 1062 "Duplicate entry"; PostgreSQL SQLSTATE 23505. API tests should map these to 409 Conflict.
+        - q: '★ Query: PRIMARY KEY vs UNIQUE'
+          a: |
+            A table has one primary key (unique + not null); it can have many UNIQUE constraints.
+            ```sql
+            CREATE TABLE products (sku TEXT PRIMARY KEY NOT NULL, barcode TEXT UNIQUE, name TEXT);
+            INSERT INTO products VALUES ('A1','111','Pen'),('A2',NULL,'Ink'),('A3',NULL,'Pad');
+            INSERT INTO products VALUES ('A1','222','Dup'); -- expect error
+            SELECT sku, barcode FROM products ORDER BY sku;
+            ```
+            Output:
+            ```text
+            Error: UNIQUE constraint failed: products.sku
+
+            sku | barcode
+            ----+--------
+            A1  | 111
+            A2  | NULL
+            A3  | NULL
+            (3 rows)
+            ```
+            SQLite quirk: a non-INTEGER PRIMARY KEY allows NULL unless you add NOT NULL (legacy bug kept for compatibility). MySQL and PostgreSQL forbid NULL in any primary key.
+        - q: 'Query: Composite primary key'
+          a: |
+            The combination of columns must be unique.
+            ```sql
+            CREATE TABLE enrolments (student_id INTEGER, course_id INTEGER, enrolled_on TEXT, PRIMARY KEY (student_id, course_id));
+            INSERT INTO enrolments VALUES (1,10,'2026-01-05'),(1,11,'2026-01-06'),(2,10,'2026-01-07');
+            INSERT INTO enrolments VALUES (1,10,'2026-02-01'); -- expect error
+            SELECT COUNT(*) AS rows FROM enrolments;
+            ```
+            Output:
+            ```text
+            Error: UNIQUE constraint failed: enrolments.student_id, enrolments.course_id
+
+            rows
+            ----
+            3
+            (1 row)
+            ```
+            Typical for many-to-many link tables. Same syntax in MySQL and PostgreSQL.
+        - q: '★ Query: CHECK constraint'
+          a: |
+            CHECK rejects rows that break a business rule.
+            ```sql
+            CREATE TABLE orders (id INTEGER PRIMARY KEY, qty INTEGER CHECK (qty BETWEEN 1 AND 100), status TEXT CHECK (status IN ('NEW','PAID','SHIPPED')));
+            INSERT INTO orders VALUES (1, 5, 'NEW');
+            INSERT INTO orders VALUES (2, 0, 'NEW'); -- expect error
+            INSERT INTO orders VALUES (3, 5, 'LOST'); -- expect error
+            SELECT * FROM orders;
+            ```
+            Output:
+            ```text
+            Error: CHECK constraint failed: qty BETWEEN 1 AND 100
+
+            Error: CHECK constraint failed: status IN ('NEW','PAID','SHIPPED')
+
+            id | qty | status
+            ---+-----+-------
+            1  | 5   | NEW
+            (1 row)
+            ```
+            MySQL before 8.0.16 ignored CHECK silently. PostgreSQL also supports ENUM types; MySQL has an ENUM column type.
+        - q: 'Query: Table-level CHECK across two columns'
+          a: |
+            A check can compare columns of the same row.
+            ```sql
+            CREATE TABLE bookings (id INTEGER PRIMARY KEY, start_date TEXT, end_date TEXT, CHECK (end_date >= start_date));
+            INSERT INTO bookings VALUES (1,'2026-03-01','2026-03-05');
+            INSERT INTO bookings VALUES (2,'2026-03-10','2026-03-02'); -- expect error
+            SELECT COUNT(*) AS valid_bookings FROM bookings;
+            ```
+            Output:
+            ```text
+            Error: CHECK constraint failed: end_date >= start_date
+
+            valid_bookings
+            --------------
+            1
+            (1 row)
+            ```
+            Same in MySQL 8.0.16+ and PostgreSQL. Give constraints names (`CONSTRAINT chk_dates CHECK …`) so errors are readable.
+        - q: '★ Query: ALTER TABLE — add, rename and drop a column'
+          a: |
+            Change the structure of an existing table.
+            ```sql
+            CREATE TABLE customers (id INTEGER PRIMARY KEY, name TEXT);
+            INSERT INTO customers VALUES (1,'Ann');
+            ALTER TABLE customers ADD COLUMN phone TEXT DEFAULT 'n/a';
+            ALTER TABLE customers RENAME COLUMN name TO full_name;
+            ALTER TABLE customers ADD COLUMN tmp INTEGER;
+            ALTER TABLE customers DROP COLUMN tmp;
+            SELECT * FROM customers;
+            ```
+            Output:
+            ```text
+            id | full_name | phone
+            ---+-----------+------
+            1  | Ann       | n/a
+            (1 row)
+            ```
+            SQLite 3.35+ has DROP COLUMN; it cannot ALTER a column's type (rebuild the table). MySQL: `MODIFY COLUMN`; PostgreSQL: `ALTER COLUMN … TYPE …`.
+        - q: 'Query: Rename a table'
+          a: |
+            ALTER TABLE … RENAME TO.
+            ```sql
+            CREATE TABLE tmp_orders (id INTEGER);
+            INSERT INTO tmp_orders VALUES (1),(2);
+            ALTER TABLE tmp_orders RENAME TO orders;
+            SELECT name FROM sqlite_master WHERE type = 'table';
+            ```
+            Output:
+            ```text
+            name
+            ------
+            orders
+            (1 row)
+            ```
+            MySQL: `RENAME TABLE tmp_orders TO orders`; PostgreSQL: same ALTER syntax.
+        - q: 'Query: DROP TABLE IF EXISTS'
+          a: |
+            Make setup scripts re-runnable.
+            ```sql
+            DROP TABLE IF EXISTS test_data;
+            CREATE TABLE test_data (id INTEGER);
+            DROP TABLE IF EXISTS test_data;
+            DROP TABLE IF EXISTS test_data;
+            SELECT COUNT(*) AS tables_left FROM sqlite_master WHERE type = 'table';
+            ```
+            Output:
+            ```text
+            tables_left
+            -----------
+            0
+            (1 row)
+            ```
+            `CREATE TABLE IF NOT EXISTS` is the companion. PostgreSQL adds `DROP … CASCADE` to remove dependent views.
+  intermediate:
+    interview_questions:
+      blocks:
+      - type: heading
+        text: Foreign keys
+      - type: qa
+        items:
+        - q: '★ Query: FOREIGN KEY prevents orphan rows'
+          a: |
+            A child row must reference an existing parent.
+            ```sql
+            PRAGMA foreign_keys = ON;
+            CREATE TABLE customers (id INTEGER PRIMARY KEY, name TEXT);
+            CREATE TABLE orders (id INTEGER PRIMARY KEY, customer_id INTEGER NOT NULL REFERENCES customers(id));
+            INSERT INTO customers VALUES (1,'Ann');
+            INSERT INTO orders VALUES (10, 1);
+            INSERT INTO orders VALUES (11, 99); -- expect error
+            SELECT * FROM orders;
+            ```
+            Output:
+            ```text
+            Error: FOREIGN KEY constraint failed
+
+            id | customer_id
+            ---+------------
+            10 | 1
+            (1 row)
+            ```
+            Without `PRAGMA foreign_keys = ON` SQLite would accept order 11 — a famous SQLite gotcha. MySQL InnoDB and PostgreSQL always enforce FKs.
+        - q: '★ Query: ON DELETE CASCADE'
+          a: |
+            Deleting the parent deletes its children automatically.
+            ```sql
+            PRAGMA foreign_keys = ON;
+            CREATE TABLE customers (id INTEGER PRIMARY KEY, name TEXT);
+            CREATE TABLE orders (id INTEGER PRIMARY KEY, customer_id INTEGER REFERENCES customers(id) ON DELETE CASCADE);
+            INSERT INTO customers VALUES (1,'Ann'),(2,'Bob');
+            INSERT INTO orders VALUES (10,1),(11,1),(12,2);
+            DELETE FROM customers WHERE id = 1;
+            SELECT * FROM orders;
+            ```
+            Output:
+            ```text
+            id | customer_id
+            ---+------------
+            12 | 2
+            (1 row)
+            ```
+            Same in MySQL and PostgreSQL. Test cascades explicitly — an unexpected cascade can wipe data.
+        - q: 'Query: ON DELETE SET NULL'
+          a: |
+            Children keep existing but lose the reference.
+            ```sql
+            PRAGMA foreign_keys = ON;
+            CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT);
+            CREATE TABLE tickets (id INTEGER PRIMARY KEY, assignee_id INTEGER REFERENCES users(id) ON DELETE SET NULL);
+            INSERT INTO users VALUES (1,'Asha'),(2,'Ravi');
+            INSERT INTO tickets VALUES (100,1),(101,2),(102,1);
+            DELETE FROM users WHERE id = 1;
+            SELECT * FROM tickets;
+            ```
+            Output:
+            ```text
+            id  | assignee_id
+            ----+------------
+            100 | NULL
+            101 | 2
+            102 | NULL
+            (3 rows)
+            ```
+            The column must be nullable. Same in MySQL and PostgreSQL.
+        - q: '★ Query: ON DELETE RESTRICT (default behaviour)'
+          a: |
+            Deleting a parent that still has children fails.
+            ```sql
+            PRAGMA foreign_keys = ON;
+            CREATE TABLE departments (id INTEGER PRIMARY KEY, name TEXT);
+            CREATE TABLE employees (id INTEGER PRIMARY KEY, dept_id INTEGER REFERENCES departments(id) ON DELETE RESTRICT);
+            INSERT INTO departments VALUES (1,'QA'),(2,'Dev');
+            INSERT INTO employees VALUES (1,1);
+            DELETE FROM departments WHERE id = 1; -- expect error
+            DELETE FROM departments WHERE id = 2;
+            SELECT * FROM departments;
+            ```
+            Output:
+            ```text
+            Error: FOREIGN KEY constraint failed
+
+            id | name
+            ---+-----
+            1  | QA
+            (1 row)
+            ```
+            NO ACTION (the default) is checked at statement end (or deferred to commit); RESTRICT fires immediately. MySQL treats them the same.
+        - q: 'Query: ON UPDATE CASCADE'
+          a: |
+            Changing the parent key updates the children.
+            ```sql
+            PRAGMA foreign_keys = ON;
+            CREATE TABLE countries (code TEXT PRIMARY KEY, name TEXT);
+            CREATE TABLE cities (name TEXT, country_code TEXT REFERENCES countries(code) ON UPDATE CASCADE);
+            INSERT INTO countries VALUES ('UK','United Kingdom');
+            INSERT INTO cities VALUES ('London','UK'),('Leeds','UK');
+            UPDATE countries SET code = 'GB' WHERE code = 'UK';
+            SELECT * FROM cities;
+            ```
+            Output:
+            ```text
+            name   | country_code
+            -------+-------------
+            London | GB
+            Leeds  | GB
+            (2 rows)
+            ```
+            Same in MySQL and PostgreSQL. Surrogate integer keys avoid the need for this.
+        - q: 'Query: Find foreign-key violations in existing data'
+          a: |
+            PRAGMA foreign_key_check lists orphan rows (useful after loading data with FKs off).
+            ```sql
+            CREATE TABLE customers (id INTEGER PRIMARY KEY);
+            CREATE TABLE orders (id INTEGER PRIMARY KEY, customer_id INTEGER REFERENCES customers(id));
+            INSERT INTO customers VALUES (1);
+            INSERT INTO orders VALUES (10,1),(11,5),(12,7);
+            SELECT "table", rowid, parent FROM pragma_foreign_key_check('orders');
+            ```
+            Output:
+            ```text
+            table  | rowid | parent
+            -------+-------+----------
+            orders | 11    | customers
+            orders | 12    | customers
+            (2 rows)
+            ```
+            MySQL/PostgreSQL: a LEFT JOIN … IS NULL query (see the QA validation bank). PostgreSQL can add `NOT VALID` FKs and VALIDATE them later.
+      - type: heading
+        text: Generated columns, views and defaults
+      - type: qa
+        items:
+        - q: 'Query: Generated (computed) column'
+          a: |
+            The database keeps a derived column up to date.
+            ```sql
+            CREATE TABLE order_lines (id INTEGER PRIMARY KEY, qty INTEGER, unit_price INTEGER, line_total INTEGER GENERATED ALWAYS AS (qty * unit_price) STORED);
+            INSERT INTO order_lines (id, qty, unit_price) VALUES (1, 3, 250), (2, 1, 999);
+            UPDATE order_lines SET qty = 4 WHERE id = 1;
+            SELECT * FROM order_lines;
+            ```
+            Output:
+            ```text
+            id | qty | unit_price | line_total
+            ---+-----+------------+-----------
+            1  | 4   | 250        | 1000
+            2  | 1   | 999        | 999
+            (2 rows)
+            ```
+            SQLite 3.31+, MySQL 5.7+ (VIRTUAL or STORED), PostgreSQL 12+ (STORED only before 18).
+        - q: '★ Query: CREATE VIEW'
+          a: |
+            A view is a saved query you can select from like a table.
+            ```sql
+            CREATE TABLE employees (id INTEGER, name TEXT, dept TEXT, salary INTEGER, active INTEGER);
+            INSERT INTO employees VALUES (1,'Asha','QA',60000,1),(2,'Ravi','Dev',75000,0),(3,'Meera','QA',52000,1);
+            CREATE VIEW active_qa AS SELECT id, name, salary FROM employees WHERE dept = 'QA' AND active = 1;
+            SELECT * FROM active_qa ORDER BY id;
+            ```
+            Output:
+            ```text
+            id | name  | salary
+            ---+-------+-------
+            1  | Asha  | 60000
+            3  | Meera | 52000
+            (2 rows)
+            ```
+            Views store no data (PostgreSQL MATERIALIZED VIEW does, refreshed on demand). Use views to hide sensitive columns from test users.
+        - q: 'Query: View reflects changes in base tables'
+          a: |
+            A normal view is re-evaluated every time.
+            ```sql
+            CREATE TABLE orders (id INTEGER, amount INTEGER);
+            CREATE VIEW order_totals AS SELECT COUNT(*) AS n, SUM(amount) AS total FROM orders;
+            INSERT INTO orders VALUES (1,100);
+            SELECT * FROM order_totals;
+            INSERT INTO orders VALUES (2,50);
+            SELECT * FROM order_totals;
+            ```
+            Output:
+            ```text
+            n | total
+            --+------
+            1 | 100
+            (1 row)
+
+            n | total
+            --+------
+            2 | 150
+            (1 row)
+            ```
+            Same in MySQL and PostgreSQL.
+        - q: 'Query: STRICT table (type enforcement in SQLite)'
+          a: |
+            SQLite's flexible typing accepts 'abc' in an INTEGER column — STRICT tables reject it.
+            ```sql
+            CREATE TABLE loose (n INTEGER);
+            CREATE TABLE strict_t (n INTEGER) STRICT;
+            INSERT INTO loose VALUES ('abc');
+            INSERT INTO strict_t VALUES ('abc'); -- expect error
+            SELECT n, typeof(n) AS stored_type FROM loose;
+            ```
+            Output:
+            ```text
+            Error: cannot store TEXT value in INTEGER column strict_t.n
+
+            n   | stored_type
+            ----+------------
+            abc | text
+            (1 row)
+            ```
+            STRICT needs SQLite 3.37+. MySQL (strict mode) and PostgreSQL always reject the text.
+      - type: heading
+        text: Indexes
+      - type: qa
+        items:
+        - q: '★ Query: CREATE INDEX and see it used in the plan'
+          a: |
+            EXPLAIN QUERY PLAN shows whether a query scans the table or searches an index.
+            ```sql
+            CREATE TABLE orders (id INTEGER PRIMARY KEY, customer_id INTEGER, status TEXT);
+            EXPLAIN QUERY PLAN SELECT * FROM orders WHERE customer_id = 5;
+            CREATE INDEX idx_orders_customer ON orders(customer_id);
+            EXPLAIN QUERY PLAN SELECT * FROM orders WHERE customer_id = 5;
+            ```
+            Output:
+            ```text
+            id | parent | notused | detail
+            ---+--------+---------+------------
+            2  | 0      | 0       | SCAN orders
+            (1 row)
+
+            id | parent | notused | detail
+            ---+--------+---------+--------------------------------------------------------------
+            3  | 0      | 0       | SEARCH orders USING INDEX idx_orders_customer (customer_id=?)
+            (1 row)
+            ```
+            MySQL: `EXPLAIN SELECT …` (look at `type`, `key`, `rows`); PostgreSQL: `EXPLAIN ANALYZE` (Seq Scan vs Index Scan).
+        - q: '★ Query: Composite index and the leftmost-prefix rule'
+          a: |
+            An index on (a, b) helps filters on a, or a and b — not on b alone.
+            ```sql
+            CREATE TABLE events (id INTEGER PRIMARY KEY, user_id INTEGER, type TEXT, at TEXT);
+            CREATE INDEX idx_user_type ON events(user_id, type);
+            EXPLAIN QUERY PLAN SELECT * FROM events WHERE user_id = 1 AND type = 'login';
+            EXPLAIN QUERY PLAN SELECT * FROM events WHERE type = 'login';
+            ```
+            Output:
+            ```text
+            id | parent | notused | detail
+            ---+--------+---------+---------------------------------------------------------------
+            3  | 0      | 0       | SEARCH events USING INDEX idx_user_type (user_id=? AND type=?)
+            (1 row)
+
+            id | parent | notused | detail
+            ---+--------+---------+------------
+            2  | 0      | 0       | SCAN events
+            (1 row)
+            ```
+            Same rule in MySQL and PostgreSQL (PostgreSQL may still use the index with a full-index scan; MySQL 8.0.13+ has skip-scan).
+        - q: '★ Query: UNIQUE index'
+          a: |
+            A unique index enforces uniqueness — here case-insensitively, via an expression.
+            ```sql
+            CREATE TABLE users (id INTEGER PRIMARY KEY, email TEXT);
+            CREATE UNIQUE INDEX ux_users_email ON users(LOWER(email));
+            INSERT INTO users VALUES (1,'Ann@X.com');
+            INSERT INTO users VALUES (2,'ann@x.com'); -- expect error
+            SELECT * FROM users;
+            ```
+            Output:
+            ```text
+            Error: UNIQUE constraint failed: index 'ux_users_email'
+
+            id | email
+            ---+----------
+            1  | Ann@X.com
+            (1 row)
+            ```
+            PostgreSQL supports expression indexes the same way; MySQL 8.0.13+ uses functional key parts `((LOWER(email)))`.
+        - q: 'Query: Partial index'
+          a: |
+            Index only the rows you query often.
+            ```sql
+            CREATE TABLE tasks (id INTEGER PRIMARY KEY, status TEXT, due TEXT);
+            CREATE INDEX idx_open_tasks ON tasks(due) WHERE status = 'OPEN';
+            EXPLAIN QUERY PLAN SELECT id FROM tasks WHERE status = 'OPEN' AND due < '2026-04-01';
+            ```
+            Output:
+            ```text
+            id | parent | notused | detail
+            ---+--------+---------+---------------------------------------------------------
+            2  | 0      | 0       | SEARCH tasks USING COVERING INDEX idx_open_tasks (due<?)
+            (1 row)
+            ```
+            PostgreSQL supports partial indexes; MySQL does not.
+        - q: 'Query: Partial unique index (one active row per user)'
+          a: |
+            Enforce "only one ACTIVE subscription per user".
+            ```sql
+            CREATE TABLE subscriptions (id INTEGER PRIMARY KEY, user_id INTEGER, status TEXT);
+            CREATE UNIQUE INDEX ux_one_active ON subscriptions(user_id) WHERE status = 'ACTIVE';
+            INSERT INTO subscriptions VALUES (1,7,'ACTIVE'),(2,7,'CANCELLED'),(3,7,'CANCELLED');
+            INSERT INTO subscriptions VALUES (4,7,'ACTIVE'); -- expect error
+            SELECT COUNT(*) AS rows FROM subscriptions;
+            ```
+            Output:
+            ```text
+            Error: UNIQUE constraint failed: subscriptions.user_id
+
+            rows
+            ----
+            3
+            (1 row)
+            ```
+            PostgreSQL: same. MySQL needs a generated column trick (NULL for non-active rows plus a UNIQUE index).
+        - q: 'Query: Function on an indexed column prevents index use'
+          a: |
+            Wrapping the column in a function hides it from a normal index.
+            ```sql
+            CREATE TABLE users (id INTEGER PRIMARY KEY, email TEXT);
+            CREATE INDEX idx_email ON users(email);
+            EXPLAIN QUERY PLAN SELECT id FROM users WHERE email = 'a@x.com';
+            EXPLAIN QUERY PLAN SELECT id FROM users WHERE LOWER(email) = 'a@x.com';
+            ```
+            Output:
+            ```text
+            id | parent | notused | detail
+            ---+--------+---------+------------------------------------------------------
+            2  | 0      | 0       | SEARCH users USING COVERING INDEX idx_email (email=?)
+            (1 row)
+
+            id | parent | notused | detail
+            ---+--------+---------+-----------
+            2  | 0      | 0       | SCAN users
+            (1 row)
+            ```
+            "Sargable" predicates matter in every database: fix with an expression index or store normalised values.
+        - q: 'Query: Covering index'
+          a: |
+            When the index holds every needed column, the table is not read at all.
+            ```sql
+            CREATE TABLE orders (id INTEGER PRIMARY KEY, customer_id INTEGER, amount INTEGER, notes TEXT);
+            CREATE INDEX idx_cust_amount ON orders(customer_id, amount);
+            EXPLAIN QUERY PLAN SELECT amount FROM orders WHERE customer_id = 3;
+            ```
+            Output:
+            ```text
+            id | parent | notused | detail
+            ---+--------+---------+-------------------------------------------------------------------
+            2  | 0      | 0       | SEARCH orders USING COVERING INDEX idx_cust_amount (customer_id=?)
+            (1 row)
+            ```
+            MySQL shows "Using index"; PostgreSQL shows "Index Only Scan" (also `INCLUDE (col)` columns).
+  advanced:
+    interview_questions:
+      blocks:
+      - type: heading
+        text: Triggers, introspection and migrations
+      - type: qa
+        items:
+        - q: '★ Query: Trigger that maintains an updated_at column'
+          a: |
+            An AFTER UPDATE trigger stamps the row.
+            ```sql
+            CREATE TABLE products (id INTEGER PRIMARY KEY, price INTEGER, updated_at TEXT);
+            CREATE TRIGGER trg_products_touch AFTER UPDATE OF price ON products
+            BEGIN
+              UPDATE products SET updated_at = '2026-03-10 12:00:00' WHERE id = NEW.id;
+            END;
+            INSERT INTO products VALUES (1, 100, NULL), (2, 200, NULL);
+            UPDATE products SET price = 120 WHERE id = 1;
+            SELECT * FROM products;
+            ```
+            Output:
+            ```text
+            id | price | updated_at
+            ---+-------+--------------------
+            1  | 120   | 2026-03-10 12:00:00
+            2  | 200   | NULL
+            (2 rows)
+            ```
+            A real trigger would use CURRENT_TIMESTAMP (fixed here so the output is stable). MySQL: `ON UPDATE CURRENT_TIMESTAMP` column option or a BEFORE UPDATE trigger setting `NEW.updated_at`. PostgreSQL: a trigger function.
+        - q: 'Query: Audit trigger writes history rows'
+          a: |
+            Record old and new values on every change.
+            ```sql
+            CREATE TABLE accounts (id INTEGER PRIMARY KEY, balance INTEGER);
+            CREATE TABLE accounts_audit (account_id INTEGER, old_balance INTEGER, new_balance INTEGER);
+            CREATE TRIGGER trg_accounts_audit AFTER UPDATE ON accounts
+            BEGIN
+              INSERT INTO accounts_audit VALUES (OLD.id, OLD.balance, NEW.balance);
+            END;
+            INSERT INTO accounts VALUES (1, 500);
+            UPDATE accounts SET balance = 450 WHERE id = 1;
+            UPDATE accounts SET balance = 700 WHERE id = 1;
+            SELECT * FROM accounts_audit;
+            ```
+            Output:
+            ```text
+            account_id | old_balance | new_balance
+            -----------+-------------+------------
+            1          | 500         | 450
+            1          | 450         | 700
+            (2 rows)
+            ```
+            Tests should verify that the audit row exists after each business operation.
+        - q: 'Query: BEFORE trigger that blocks invalid changes'
+          a: |
+            RAISE(ABORT) cancels the statement with a message.
+            ```sql
+            CREATE TABLE releases (id INTEGER PRIMARY KEY, status TEXT);
+            CREATE TRIGGER trg_no_reopen BEFORE UPDATE OF status ON releases
+            WHEN OLD.status = 'SHIPPED' AND NEW.status <> 'SHIPPED'
+            BEGIN
+              SELECT RAISE(ABORT, 'shipped release cannot change status');
+            END;
+            INSERT INTO releases VALUES (1, 'SHIPPED'), (2, 'DRAFT');
+            UPDATE releases SET status = 'DRAFT' WHERE id = 1; -- expect error
+            UPDATE releases SET status = 'SHIPPED' WHERE id = 2;
+            SELECT * FROM releases;
+            ```
+            Output:
+            ```text
+            Error: shipped release cannot change status
+
+            id | status
+            ---+--------
+            1  | SHIPPED
+            2  | SHIPPED
+            (2 rows)
+            ```
+            MySQL: `SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = '…'`; PostgreSQL: `RAISE EXCEPTION '…'` in a trigger function.
+        - q: '★ Query: List tables and columns (schema introspection)'
+          a: |
+            Query the catalogue to verify a migration.
+            ```sql
+            CREATE TABLE customers (id INTEGER PRIMARY KEY, email TEXT NOT NULL, city TEXT DEFAULT 'Pune');
+            SELECT name, type, "notnull", dflt_value, pk FROM pragma_table_info('customers');
+            ```
+            Output:
+            ```text
+            name  | type    | notnull | dflt_value | pk
+            ------+---------+---------+------------+---
+            id    | INTEGER | 0       | NULL       | 1
+            email | TEXT    | 1       | NULL       | 0
+            city  | TEXT    | 0       | 'Pune'     | 0
+            (3 rows)
+            ```
+            MySQL/PostgreSQL: `SELECT column_name, data_type, is_nullable, column_default FROM information_schema.columns WHERE table_name = 'customers'`.
+        - q: 'Query: List indexes on a table'
+          a: |
+            Check that a migration created the expected indexes.
+            ```sql
+            CREATE TABLE orders (id INTEGER PRIMARY KEY, customer_id INTEGER, ref TEXT UNIQUE);
+            CREATE INDEX idx_orders_customer ON orders(customer_id);
+            SELECT name, "unique", origin FROM pragma_index_list('orders') ORDER BY name;
+            ```
+            Output:
+            ```text
+            name                      | unique | origin
+            --------------------------+--------+-------
+            idx_orders_customer       | 0      | c
+            sqlite_autoindex_orders_1 | 1      | u
+            (2 rows)
+            ```
+            origin: c = CREATE INDEX, u = UNIQUE constraint, pk = primary key. MySQL: `SHOW INDEX FROM orders`; PostgreSQL: `SELECT indexname FROM pg_indexes WHERE tablename = 'orders'`.
+        - q: 'Query: Rebuild a table to change a column type (SQLite migration pattern)'
+          a: |
+            Create new, copy, drop old, rename — inside a transaction.
+            ```sql
+            CREATE TABLE prices (id INTEGER PRIMARY KEY, amount TEXT);
+            INSERT INTO prices VALUES (1,'10.50'),(2,'7');
+            BEGIN;
+            CREATE TABLE prices_new (id INTEGER PRIMARY KEY, amount REAL NOT NULL);
+            INSERT INTO prices_new SELECT id, CAST(amount AS REAL) FROM prices;
+            DROP TABLE prices;
+            ALTER TABLE prices_new RENAME TO prices;
+            COMMIT;
+            SELECT id, amount, typeof(amount) AS t FROM prices;
+            ```
+            Output:
+            ```text
+            id | amount | t
+            ---+--------+-----
+            1  | 10.5   | real
+            2  | 7.0    | real
+            (2 rows)
+            ```
+            MySQL: `ALTER TABLE prices MODIFY amount DECIMAL(10,2)`; PostgreSQL: `ALTER TABLE prices ALTER COLUMN amount TYPE numeric(10,2) USING amount::numeric`.
+        - q: 'Query: Temporary table'
+          a: |
+            A TEMP table lives only for the connection — handy for test scratch data.
+            ```sql
+            CREATE TEMP TABLE expected_ids (id INTEGER);
+            INSERT INTO expected_ids VALUES (1),(2),(3);
+            SELECT COUNT(*) AS temp_rows, (SELECT COUNT(*) FROM sqlite_temp_master WHERE name = 'expected_ids') AS in_temp_schema FROM expected_ids;
+            ```
+            Output:
+            ```text
+            temp_rows | in_temp_schema
+            ----------+---------------
+            3         | 1
+            (1 row)
+            ```
+            MySQL: `CREATE TEMPORARY TABLE`; PostgreSQL: `CREATE TEMP TABLE` (optionally `ON COMMIT DROP`).
+      - type: heading
+        text: More DDL programs
+      - type: qa
+        items:
+        - q: 'Query: DEFAULT with an expression'
+          a: |
+            Defaults can be expressions in parentheses.
+            ```sql
+            CREATE TABLE tokens (id INTEGER PRIMARY KEY, code TEXT DEFAULT (upper(hex(randomblob(4)))), created TEXT DEFAULT (date('2026-12-11')));
+            INSERT INTO tokens (id) VALUES (1);
+            SELECT id, LENGTH(code) AS code_len, created FROM tokens;
+            ```
+            Output:
+            ```text
+            id | code_len | created
+            ---+----------+-----------
+            1  | 8        | 2026-12-11
+            (1 row)
+            ```
+            PostgreSQL: `DEFAULT gen_random_uuid()`; MySQL 8.0.13+: expression defaults in parentheses such as `DEFAULT (UUID())`.
+        - q: 'Query: Add a NOT NULL column to a table that has rows'
+          a: |
+            Provide a default so existing rows get a value.
+            ```sql
+            CREATE TABLE users (id INTEGER PRIMARY KEY);
+            INSERT INTO users VALUES (1),(2);
+            ALTER TABLE users ADD COLUMN status TEXT NOT NULL DEFAULT 'ACTIVE';
+            SELECT * FROM users;
+            ```
+            Output:
+            ```text
+            id | status
+            ---+-------
+            1  | ACTIVE
+            2  | ACTIVE
+            (2 rows)
+            ```
+            Without a DEFAULT, SQLite refuses (Cannot add a NOT NULL column with default value NULL); PostgreSQL also refuses if rows exist.
+        - q: 'Query: View with a JOIN for reporting'
+          a: |
+            Hide join logic behind a view.
+            ```sql
+            CREATE TABLE customers (id INTEGER, name TEXT);
+            CREATE TABLE orders (id INTEGER, customer_id INTEGER, amount INTEGER);
+            INSERT INTO customers VALUES (1,'Ann'),(2,'Bob');
+            INSERT INTO orders VALUES (1,1,100),(2,1,40),(3,2,70);
+            CREATE VIEW customer_totals AS SELECT c.name, SUM(o.amount) AS total FROM customers c JOIN orders o ON o.customer_id = c.id GROUP BY c.id, c.name;
+            SELECT * FROM customer_totals ORDER BY total DESC;
+            ```
+            Output:
+            ```text
+            name | total
+            -----+------
+            Ann  | 140
+            Bob  | 70
+            (2 rows)
+            ```
+            Same in MySQL and PostgreSQL.
+        - q: 'Query: Drop a view and an index'
+          a: |
+            Clean up schema objects.
+            ```sql
+            CREATE TABLE t (a INTEGER);
+            CREATE INDEX idx_t_a ON t(a);
+            CREATE VIEW v AS SELECT a FROM t;
+            DROP VIEW IF EXISTS v;
+            DROP INDEX IF EXISTS idx_t_a;
+            SELECT type, name FROM sqlite_master ORDER BY type;
+            ```
+            Output:
+            ```text
+            type  | name
+            ------+-----
+            table | t
+            (1 row)
+            ```
+            MySQL: `DROP INDEX idx_t_a ON t`.
+        - q: 'Query: Check constraint using a function (email shape)'
+          a: |
+            CHECK can call functions.
+            ```sql
+            CREATE TABLE users (id INTEGER PRIMARY KEY, email TEXT CHECK (email LIKE '%_@_%._%' AND email = LOWER(email)));
+            INSERT INTO users VALUES (1, 'qa@test.local');
+            INSERT INTO users VALUES (2, 'QA@test.local'); -- expect error
+            INSERT INTO users VALUES (3, 'no-at-sign'); -- expect error
+            SELECT * FROM users;
+            ```
+            Output:
+            ```text
+            Error: CHECK constraint failed: email LIKE '%_@_%._%' AND email = LOWER(email)
+
+            Error: CHECK constraint failed: email LIKE '%_@_%._%' AND email = LOWER(email)
+
+            id | email
+            ---+--------------
+            1  | qa@test.local
+            (1 row)
+            ```
+            PostgreSQL can use regex in CHECK (`email ~ '^[^@]+@[^@]+$'`); MySQL 8 supports REGEXP_LIKE in CHECK.

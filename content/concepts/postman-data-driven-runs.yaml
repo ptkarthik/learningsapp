@@ -1,0 +1,151 @@
+slug: postman-data-driven-runs
+title: 'Postman: Data-Driven Runs with CSV and JSON Files'
+summary: How to run one request many times with rows from a CSV or JSON data file, read data with pm.iterationData, put expected results in the data, and design positive and negative cases as rows.
+baseDifficulty: intermediate
+estMinutes: 30
+technologies:
+- api-testing
+- javascript
+techVersionNote: Postman v11 app, Newman 6.2.3 on Node.js 18+, collection format v2.1, practice books API. Not yet run (audit pending).
+provenance:
+  authorKind: ai
+  model: claude-opus-5-5
+  promptVersion: deep-api-2
+prerequisites:
+- slug: api-practice-labs-setup
+  strength: required
+- slug: postman-and-newman
+  strength: recommended
+objectives:
+  beginner:
+  - Create CSV and JSON data files for Postman.
+  - Use data variables in requests and tests.
+  - Design a table of positive and negative cases.
+references:
+- url: https://learning.postman.com/docs/collections/running-collections/working-with-data-files/
+  title: Postman — Run collections using data files
+  publisher: Postman
+  isOfficial: true
+- url: https://github.com/postmanlabs/newman
+  title: Newman — command-line collection runner
+  publisher: Postman
+  isOfficial: true
+levels:
+  beginner:
+    what_is:
+      blocks:
+      - type: paragraph
+        text: 'A **data-driven run** sends the same request (or whole collection) once per row of a data file. Column names become **data variables**: `{{title}}` in the body, `pm.iterationData.get("expectedStatus")` in Tests. Putting the expected result in the same row turns a spreadsheet of cases into an automated test.'
+    why_exists:
+      blocks:
+      - type: heading
+        text: When a tester uses this
+      - type: list
+        items:
+        - 'Validation testing: many invalid inputs against one endpoint.'
+        - Boundary values.
+        - Running the same flow for several users or roles.
+        - Cases maintained by non-programmers in a spreadsheet.
+    simple_explanation:
+      blocks:
+      - type: code
+        language: text
+        caption: books.csv
+        code: |+
+          case,title,author,year,expectedStatus,errorHint
+          valid book,Release It!,Michael Nygard,2018,201,
+          empty title,,Someone,2000,400,title
+          year before printing,Old Scroll,Anon,1449,400,year
+          year in the future,Tomorrow,Anon,2999,400,year
+          lowest valid year,Early Print,Anon,1450,201,
+
+      - type: code
+        language: json
+        caption: books.json (the same data as JSON, which allows types and nesting)
+        code: |+
+          [
+            { "case": "valid book", "title": "Release It!", "author": "Michael Nygard", "year": 2018, "expectedStatus": 201 },
+            { "case": "year as text", "title": "X", "author": "Y", "year": "2018", "expectedStatus": 400, "errorHint": "year" }
+          ]
+
+      - type: callout
+        tone: note
+        text: CSV values are strings; `{{year}}` inside a JSON body without quotes still produces a number, but in scripts convert with `Number(...)`. Use a JSON data file when a case needs a wrong type, null or a nested object.
+    practical_implementation:
+      blocks:
+      - type: paragraph
+        text: 'Start the practice books API first (`node practice-api.mjs`, port 3333) — see API Testing Fundamentals. In Postman, create an environment `local` with `baseUrl` = `http://localhost:3333`, and use `{{baseUrl}}` in every request URL. Request `POST {{baseUrl}}/books` with `Authorization: Bearer {{token}}` and body `{"title": "{{title}}", "author": "{{author}}", "year": {{year}}}`.'
+      - type: code
+        language: javascript
+        caption: 'Tests: compare with the expected result from the row (Example 1)'
+        code: |+
+          const row = pm.iterationData;
+          const expected = Number(row.get("expectedStatus"));
+
+          pm.test(`${row.get("case")}: status ${expected}`, () => pm.response.to.have.status(expected));
+
+          if (expected >= 400) {
+            pm.test(`${row.get("case")}: error mentions ${row.get("errorHint")}`, () =>
+              pm.expect(JSON.stringify(pm.response.json())).to.include(row.get("errorHint")));
+          } else {
+            pm.test(`${row.get("case")}: saved values`, () => {
+              const b = pm.response.json();
+              pm.expect(b.title).to.eql(row.get("title"));
+              pm.expect(b.year).to.eql(Number(row.get("year")));
+            });
+          }
+
+      - type: code
+        language: javascript
+        caption: 'Pre-request: log which row is running (Example 2)'
+        code: |+
+          console.log(`iteration ${pm.info.iteration + 1}/${pm.info.iterationCount}: ${pm.iterationData.get("case")}`);
+
+      - type: code
+        language: bash
+        caption: Run with Newman (Example 3)
+        code: |+
+          newman run books.postman_collection.json -e local.postman_environment.json -d books.csv
+          newman run books.postman_collection.json -e local.postman_environment.json -d books.json -n 2   # only 2 iterations
+
+      - type: code
+        language: javascript
+        caption: Only run the data-driven request for its rows (Example 4)
+        code: |+
+          // Pre-request of the login request: log in only on the first iteration
+          if (pm.info.iteration > 0 && pm.collectionVariables.get("token")) pm.execution.skipRequest();
+
+    common_mistakes:
+      blocks:
+      - type: list
+        items:
+        - '**Expected results not in the data.** Then every row is checked the same way and negative rows ''pass'' as positives.'
+        - '**Test names without the case name.** Reports show 20 identical names.'
+        - '**Commas in CSV values without quotes.**'
+        - '**Rows depending on each other.** Each row should be independent so one failure does not cascade.'
+    exercises_beginner:
+      blocks:
+      - type: exercise
+        prompt: Add three boundary rows for `title` length (assume the limit is 1–200 characters). What values do you use?
+        solution: |
+          A 1-character title (201), a 200-character title (201), a 201-character title (400, hint `title`). Generate long strings in a JSON data file or with a pre-request script using `"a".repeat(200)` and a data column `titleLength`.
+    interview_questions:
+      blocks:
+      - type: qa
+        items:
+        - q: How do you read a data-file value in a script?
+          a: '`pm.iterationData.get("column")` (or `pm.variables.get`).'
+        - q: CSV or JSON data files?
+          a: CSV is easy to edit in spreadsheets but everything is a string; JSON supports types, nulls and nesting.
+        - q: How do you make data-driven tests readable in reports?
+          a: Put a case name column in the data and include it in every pm.test name.
+    topic_assessment:
+      blocks:
+      - type: qa
+        items:
+        - q: Newman option for a data file?
+          a: '`-d` / `--iteration-data`.'
+        - q: Object that holds the current row?
+          a: '`pm.iterationData`.'
+        - q: Property with the current iteration index?
+          a: '`pm.info.iteration` (starts at 0).'

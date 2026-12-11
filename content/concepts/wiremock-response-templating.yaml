@@ -1,0 +1,185 @@
+slug: wiremock-response-templating
+title: 'WireMock: Dynamic Responses with Response Templating'
+summary: How to build responses from the request with WireMock's Handlebars templating — echoing ids, path segments, headers and JSON body values, generating dates and random values — and when templating goes too far.
+baseDifficulty: intermediate
+estMinutes: 30
+technologies:
+- api-testing
+- java
+techVersionNote: WireMock 3.13.2 (wiremock-standalone), JUnit 6.1.3, Jackson 2.23.0, Java 17+. Not yet run (audit pending).
+provenance:
+  authorKind: ai
+  model: claude-opus-5-5
+  promptVersion: deep-api-2
+prerequisites:
+- slug: wiremock-stubbing-and-request-matching
+  strength: required
+- slug: api-testing-fundamentals
+  strength: required
+objectives:
+  beginner:
+  - Enable templating for a stub.
+  - Copy values from path, query, headers and body into responses.
+  - Use helpers for dates and random values.
+references:
+- url: https://wiremock.org/docs/response-templating/
+  title: WireMock — Response templating
+  publisher: WireMock
+  isOfficial: true
+- url: https://wiremock.org/docs/junit-jupiter/
+  title: WireMock — JUnit Jupiter extension
+  publisher: WireMock
+  isOfficial: true
+levels:
+  beginner:
+    what_is:
+      blocks:
+      - type: paragraph
+        text: With **response templating**, a stub's body and headers can contain Handlebars expressions such as `{{request.path.[2]}}` or `{{jsonPath request.body '$.orderId'}}`. WireMock fills them from the incoming request when it responds. One stub can then answer any id realistically, echo the order id back, or generate timestamps — enough to keep client code working without writing a stub per value. In WireMock 3, enable it per stub with `withTransformers("response-template")` or globally in the server options.
+    why_exists:
+      blocks:
+      - type: heading
+        text: When a tester uses this
+      - type: list
+        items:
+        - One stub for many ids (`GET /customers/{id}`).
+        - Echoing correlation ids or order ids the client checks.
+        - Generated ids and timestamps in responses.
+    simple_explanation:
+      blocks:
+      - type: table
+        caption: Template expressions
+        headers:
+        - Expression
+        - Value
+        rows:
+        - - '`{{request.path.[2]}}`'
+          - Third path segment (0-based, after splitting on /)
+        - - '`{{request.pathSegments.[1]}}`'
+          - Same idea, by segment
+        - - '`{{request.query.page}}`'
+          - Query parameter
+        - - '`{{request.headers.X-Correlation-Id}}`'
+          - Header
+        - - '`{{jsonPath request.body ''$.orderId''}}`'
+          - Value from the JSON body
+        - - '`{{now format=''yyyy-MM-dd''}}`'
+          - Current date
+        - - '`{{randomValue length=8 type=''ALPHANUMERIC''}}`'
+          - Random string
+        - - '`{{request.method}}`, `{{request.url}}`'
+          - Method and URL
+    practical_implementation:
+      blocks:
+      - type: paragraph
+        text: 'The examples use the `payments-client` project from WireMock: Stubbing and Request Matching (its `pom.xml` and `PaymentClient`). Each test class starts its own WireMock server on a free port.'
+      - type: code
+        language: java
+        caption: src/test/java/com/example/payments/TemplatingTest.java
+        code: |
+          package com.example.payments;
+
+          import static com.github.tomakehurst.wiremock.client.WireMock.*;
+          import static org.junit.jupiter.api.Assertions.*;
+
+          import com.github.tomakehurst.wiremock.junit5.WireMockExtension;
+          import org.junit.jupiter.api.extension.RegisterExtension;
+          import java.net.URI;
+          import java.net.http.HttpClient;
+          import java.net.http.HttpRequest;
+          import java.net.http.HttpResponse;
+          import java.time.Duration;
+          import org.junit.jupiter.api.Test;
+
+          class TemplatingTest {
+
+              @RegisterExtension
+              static WireMockExtension wm = WireMockExtension.newInstance()
+                  .options(com.github.tomakehurst.wiremock.core.WireMockConfiguration.wireMockConfig().dynamicPort())
+                  .build();
+
+              static final HttpClient HTTP = HttpClient.newHttpClient();
+
+              String get(String path, String header, String value) throws Exception {
+                  var b = HttpRequest.newBuilder(URI.create(wm.baseUrl() + path));
+                  if (header != null) b.header(header, value);
+                  return HTTP.send(b.build(), HttpResponse.BodyHandlers.ofString()).body();
+              }
+
+              @Test // Example 1: one stub for every customer id
+              void pathSegment() throws Exception {
+                  wm.stubFor(get(urlPathTemplate("/v1/customers/{id}")).willReturn(okJson(
+                      "{\"id\":\"{{request.path.id}}\",\"name\":\"Customer {{request.path.id}}\"}")
+                      .withTransformers("response-template")));
+                  assertEquals("{\"id\":\"42\",\"name\":\"Customer 42\"}", get("/v1/customers/42", null, null));
+              }
+
+              @Test // Example 2: echo a header
+              void echoHeader() throws Exception {
+                  wm.stubFor(get("/v1/ping").willReturn(ok("{{request.headers.X-Correlation-Id}}")
+                      .withHeader("X-Correlation-Id", "{{request.headers.X-Correlation-Id}}")
+                      .withTransformers("response-template")));
+                  assertEquals("abc-123", get("/v1/ping", "X-Correlation-Id", "abc-123"));
+              }
+
+              @Test // Example 3: values from the JSON request body
+              void fromJsonBody() {
+                  wm.stubFor(post("/v1/charges").willReturn(created()
+                      .withBody("{\"id\":\"ch_{{jsonPath request.body '$.orderId'}}\",\"status\":\"succeeded\"}")
+                      .withTransformers("response-template")));
+                  var r = new PaymentClient(wm.baseUrl(), "k", Duration.ofSeconds(2)).charge("order-77", 100, "EUR");
+                  assertEquals("ch_order-77", r.id());
+              }
+
+              @Test // Example 4: dates and random values
+              void generatedValues() throws Exception {
+                  wm.stubFor(get("/v1/token").willReturn(okJson(
+                      "{\"token\":\"{{randomValue length=16 type='ALPHANUMERIC'}}\",\"issued\":\"{{now format='yyyy-MM-dd'}}\"}")
+                      .withTransformers("response-template")));
+                  String body = get("/v1/token", null, null);
+                  assertTrue(body.matches("\\{\"token\":\"[A-Za-z0-9]{16}\",\"issued\":\"\\d{4}-\\d{2}-\\d{2}\"}"), body);
+              }
+
+              @Test // Example 5: without the transformer, the template text is sent as is
+              void notEnabled() throws Exception {
+                  wm.stubFor(get("/v1/raw").willReturn(ok("{{request.method}}")));
+                  assertEquals("{{request.method}}", get("/v1/raw", null, null));
+              }
+          }
+    common_mistakes:
+      blocks:
+      - type: list
+        items:
+        - '**Forgetting `withTransformers("response-template")`** — the braces are returned literally.'
+        - '**Templates that re-implement the real service.** Keep logic minimal; complex behaviour belongs in a fake or contract tests.'
+        - '**Random values in assertions.** Assert formats, not values.'
+        - '**Unescaped quotes** from request values breaking the JSON you return.'
+    exercises_beginner:
+      blocks:
+      - type: exercise
+        prompt: 'Write a stub for `GET /v1/orders?page=N` that returns `{"page": N}` for any N.'
+        solution: |
+          ```java
+          wm.stubFor(get(urlPathEqualTo("/v1/orders")).willReturn(okJson("{\"page\": {{request.query.page}}}")
+              .withTransformers("response-template")));
+          ```
+    interview_questions:
+      blocks:
+      - type: qa
+        items:
+        - q: What is response templating used for?
+          a: Building responses from request data (ids, headers, body values) and generated values, so one stub serves many requests realistically.
+        - q: How do you enable it in WireMock 3?
+          a: Per stub with `withTransformers("response-template")`, or globally with the server option for global templating.
+        - q: When is templating the wrong tool?
+          a: When the mock starts needing real business logic; use a fake service or contract tests instead.
+    topic_assessment:
+      blocks:
+      - type: qa
+        items:
+        - q: Expression for a JSON body value?
+          a: '`{{jsonPath request.body ''$.field''}}`.'
+        - q: Expression for a header?
+          a: '`{{request.headers.Name}}`.'
+        - q: Transformer name to enable templating?
+          a: '`response-template`.'

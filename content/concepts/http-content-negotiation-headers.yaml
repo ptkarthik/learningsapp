@@ -1,0 +1,164 @@
+slug: http-content-negotiation-headers
+title: 'HTTP Content Negotiation: Accept, Content-Type, Vary and 406/415'
+summary: How clients and servers agree on formats with Accept and Content-Type, how charsets appear, why Vary matters for caches, and how to test 406 and 415.
+baseDifficulty: intermediate
+estMinutes: 30
+technologies:
+- http
+- api-testing
+- java
+techVersionNote: HTTP/1.1 semantics per RFC 9110. Examples use curl and REST Assured 7.0.0 against the API lab (Node 18+). Not yet run (audit pending).
+provenance:
+  authorKind: ai
+  model: claude-opus-5-5
+  promptVersion: deep-api-2
+prerequisites:
+- slug: api-practice-labs-setup
+  strength: required
+- slug: http-basics
+  strength: required
+objectives:
+  beginner:
+  - Explain Accept versus Content-Type.
+  - Test JSON and XML responses from one URL.
+  - Test 406 and 415.
+references:
+- url: https://www.rfc-editor.org/rfc/rfc9110
+  title: RFC 9110 — HTTP Semantics
+  publisher: IETF
+  isOfficial: true
+- url: https://developer.mozilla.org/en-US/docs/Web/HTTP/Headers
+  title: MDN — HTTP headers
+  publisher: Mozilla
+  isOfficial: false
+levels:
+  beginner:
+    what_is:
+      blocks:
+      - type: paragraph
+        text: '**Content-Type** describes the body that is being sent — by the client in a request, by the server in a response. **Accept** is the client''s list of formats it can read in the response. When a server can produce several formats, it picks one (**content negotiation**), labels it with Content-Type, and adds **Vary: Accept** so caches keep separate copies. It answers **406** when it cannot produce any acceptable format, and **415** when the request body''s Content-Type is one it does not accept.'
+    why_exists:
+      blocks:
+      - type: heading
+        text: When a tester uses this
+      - type: list
+        items:
+        - APIs that serve JSON and XML (common in banking and older enterprise systems).
+        - 'Every request with a body: wrong or missing Content-Type must give 415.'
+        - Checking charsets in Content-Type (`application/json; charset=utf-8`).
+        - Cache problems where clients get the wrong format.
+    simple_explanation:
+      blocks:
+      - type: code
+        language: text
+        caption: The same URL, two formats
+        code: |+
+          GET /products/1                         GET /products/1
+          Accept: application/json                Accept: application/xml
+
+          200 OK                                  200 OK
+          Content-Type: application/json; ...     Content-Type: application/xml; charset=utf-8
+          Vary: Accept                            Vary: Accept
+          {"id":1,"name":"Desk lamp",...}         <product id="1"><name>Desk lamp</name>...</product>
+
+      - type: table
+        caption: Who sends what
+        headers:
+        - Header
+        - In request
+        - In response
+        rows:
+        - - Content-Type
+          - Format of the request body
+          - Format of the response body
+        - - Accept
+          - Formats the client can read
+          - '-'
+        - - Vary
+          - '-'
+          - Request headers that changed the response
+    practical_implementation:
+      blocks:
+      - type: paragraph
+        text: 'Start the API lab first (`node api-lab.mjs`, port 3461) — see *API Practice Labs: Setup*.'
+      - type: code
+        language: java
+        caption: src/test/java/com/example/api/ContentNegotiationTest.java
+        code: |+
+          package com.example.api;
+
+          import static io.restassured.RestAssured.given;
+          import static org.hamcrest.Matchers.*;
+
+          import io.restassured.http.ContentType;
+          import org.junit.jupiter.api.Test;
+
+          class ContentNegotiationTest extends LabTest {
+
+              @Test // Example 1: JSON when asked for JSON
+              void jsonOnRequest() {
+                  given().accept(ContentType.JSON).when().get("/products/1")
+                      .then().statusCode(200).contentType(ContentType.JSON).header("Vary", "Accept");
+              }
+
+              @Test // Example 2: XML when asked for XML
+              void xmlOnRequest() {
+                  given().accept(ContentType.XML).when().get("/products/1")
+                      .then().statusCode(200)
+                      .contentType(startsWith("application/xml"))
+                      .body("product.name", equalTo("Desk lamp"));
+              }
+
+              @Test // Example 3: the charset is declared
+              void charsetIsUtf8() {
+                  given().get("/products/1").then().header("Content-Type", containsString("charset=utf-8"));
+              }
+
+              @Test // Example 4: 406 when no acceptable format exists
+              void notAcceptable() {
+                  given().accept("text/csv").when().get("/products/1").then().statusCode(406);
+              }
+
+              @Test // Example 5: 415 when the request body has the wrong type
+              void unsupportedRequestType() {
+                  given().contentType("application/xml").body("<product/>")
+                      .when().post("/products").then().statusCode(415);
+              }
+          }
+
+    common_mistakes:
+      blocks:
+      - type: list
+        items:
+        - '**Confusing Accept and Content-Type.** Accept is about the response; Content-Type about the body it labels.'
+        - '**Not testing a missing Content-Type** on POST/PUT/PATCH.'
+        - '**Missing Vary** on negotiated responses — caches may serve XML to JSON clients.'
+        - '**Strict string equality on Content-Type.** Parameters like charset may be present; compare the media type.'
+    exercises_beginner:
+      blocks:
+      - type: exercise
+        prompt: 'Test that `Accept: */*` gets JSON (the lab''s default).'
+        solution: |
+          ```java
+          given().accept("*/*").when().get("/products/1").then().contentType(ContentType.JSON);
+          ```
+    interview_questions:
+      blocks:
+      - type: qa
+        items:
+        - q: What is content negotiation?
+          a: The server choosing a response format from the client's Accept header (and sometimes language or encoding headers) and labelling it with Content-Type.
+        - q: 406 versus 415?
+          a: '406: the server cannot produce a format the client accepts. 415: the server does not accept the format of the body the client sent.'
+        - q: 'Why is Vary: Accept needed?'
+          a: So caches store and serve separate copies per Accept value.
+    topic_assessment:
+      blocks:
+      - type: qa
+        items:
+        - q: Which header describes the body?
+          a: Content-Type.
+        - q: Which header lists formats the client can read?
+          a: Accept.
+        - q: Code when the request body's format is not supported?
+          a: '415.'

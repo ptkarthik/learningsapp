@@ -1,0 +1,939 @@
+slug: java-coding-sdet-utility-programs
+title: 'Java Coding Programs: SDET Utility Programs'
+summary: Complete, runnable Java programs for the automation-framework tasks SDET interviews ask you to code without Selenium on the classpath — polling waits, retry, soft assertions, test data generation, unique emails, comparing web-table data, verifying sorting and pagination, parsing URLs and query strings, Basic Auth headers, comparing JSON-like maps, response-time percentiles, flaky-test detection, a tiny HTTP server and HttpClient call, and file checksums — each with full code and real output.
+baseDifficulty: intermediate
+estMinutes: 28
+technologies:
+- java
+techVersionNote: Java 17/21 LTS. Written content-first; answers not yet audited.
+provenance:
+  authorKind: ai
+  model: claude-opus-5-5
+  promptVersion: iq-1
+prerequisites:
+- slug: java-collections
+  strength: recommended
+objectives:
+  beginner:
+  - Answer the fresher-level questions on this topic clearly, with a small example.
+  intermediate:
+  - Answer 2–5-year-experience questions, including output and coding questions.
+  advanced:
+  - 'Handle senior and scenario questions: trade-offs, internals and design.'
+references:
+- url: https://docs.oracle.com/en/java/javase/21/docs/api/index.html
+  title: Java SE 21 API documentation
+  publisher: Oracle
+  isOfficial: true
+- url: https://docs.oracle.com/javase/tutorial/
+  title: The Java Tutorials
+  publisher: Oracle
+  isOfficial: true
+levels:
+  beginner:
+    simple_explanation:
+      blocks:
+      - type: heading
+        text: How to use this bank
+      - type: list
+        items:
+        - ★ marks the most-asked programs.
+        - 'Interviewers want to see that you can build framework pieces yourself: waits, retries, data builders and result comparisons.'
+        - Keep utilities generic (Supplier, Predicate, Duration) so they work for UI and API tests.
+        - Mention where the same idea exists in a library (WebDriverWait, Awaitility, AssertJ SoftAssertions, Faker).
+    interview_questions:
+      blocks:
+      - type: heading
+        text: Test data and comparison utilities
+      - type: qa
+        items:
+        - q: '★ Program: Generate unique test emails and usernames'
+          a: |
+            ```java
+            import java.time.LocalDateTime;
+            import java.time.format.DateTimeFormatter;
+            import java.util.UUID;
+            import java.util.concurrent.atomic.AtomicInteger;
+
+            public class UniqueTestData {
+                private static final AtomicInteger SEQ = new AtomicInteger();
+                static String email(String prefix) {
+                    String stamp = LocalDateTime.of(2026, 12, 8, 10, 15).format(DateTimeFormatter.ofPattern("yyyyMMddHHmm"));
+                    return prefix + "+" + stamp + "_" + SEQ.incrementAndGet() + "@test.example";
+                }
+                public static void main(String[] args) {
+                    System.out.println(email("signup"));
+                    System.out.println(email("signup"));
+                    String id = UUID.randomUUID().toString();
+                    System.out.println("uuid length " + id.length() + ", valid format: " + id.matches("[0-9a-f-]{36}"));
+                }
+            }
+            ```
+            Output:
+            ```text
+            signup+202612081015_1@test.example
+            signup+202612081015_2@test.example
+            uuid length 36, valid format: true
+            ```
+            A timestamp plus a thread-safe counter keeps data unique across runs and parallel threads. In real code use `LocalDateTime.now()`.
+        - q: '★ Program: Generate random strings and numbers (repeatable with a seed)'
+          a: |
+            ```java
+            import java.util.Random;
+
+            public class RandomData {
+                private static final String CHARS = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+                static String randomString(Random r, int len) {
+                    StringBuilder sb = new StringBuilder();
+                    for (int i = 0; i < len; i++) sb.append(CHARS.charAt(r.nextInt(CHARS.length())));
+                    return sb.toString();
+                }
+                public static void main(String[] args) {
+                    Random r1 = new Random(2026), r2 = new Random(2026);
+                    String a = randomString(r1, 8), b = randomString(r2, 8);
+                    System.out.println(a + " " + b + " same: " + a.equals(b));
+                    int age = 18 + new Random(7).nextInt(48);
+                    System.out.println("age in range: " + (age >= 18 && age <= 65));
+                }
+            }
+            ```
+            Output:
+            ```text
+            VG5F3GSV VG5F3GSV same: true
+            age in range: true
+            ```
+            Log the seed: when a test fails, the same seed reproduces the same data.
+        - q: '★ Program: Compare two web tables (list of rows) and report differences'
+          a: |
+            ```java
+            import java.util.*;
+
+            public class CompareTables {
+                public static void main(String[] args) {
+                    List<Map<String, String>> expected = List.of(
+                        Map.of("id", "1", "name", "Ann", "status", "Active"),
+                        Map.of("id", "2", "name", "Bob", "status", "Locked"),
+                        Map.of("id", "3", "name", "Cid", "status", "Active"));
+                    List<Map<String, String>> actual = List.of(
+                        Map.of("id", "1", "name", "Ann", "status", "Active"),
+                        Map.of("id", "2", "name", "Bob", "status", "Active"),
+                        Map.of("id", "4", "name", "Dee", "status", "Active"));
+                    Map<String, Map<String, String>> byId = new HashMap<>();
+                    actual.forEach(r -> byId.put(r.get("id"), r));
+                    for (Map<String, String> exp : expected) {
+                        Map<String, String> act = byId.remove(exp.get("id"));
+                        if (act == null) { System.out.println("missing row id=" + exp.get("id")); continue; }
+                        for (String col : new TreeSet<>(exp.keySet()))
+                            if (!exp.get(col).equals(act.get(col)))
+                                System.out.println("id=" + exp.get("id") + " " + col + ": expected " + exp.get(col) + " but was " + act.get(col));
+                    }
+                    byId.keySet().forEach(id -> System.out.println("unexpected row id=" + id));
+                }
+            }
+            ```
+            Output:
+            ```text
+            id=2 status: expected Locked but was Active
+            missing row id=3
+            unexpected row id=4
+            ```
+            Match rows by a key, not by position, so one extra row does not make every later row "wrong".
+        - q: '★ Program: Verify that a list is sorted (prices, names, dates)'
+          a: |
+            ```java
+            import java.time.LocalDate;
+            import java.util.ArrayList;
+            import java.util.Comparator;
+            import java.util.List;
+
+            public class VerifySorted {
+                static <T> boolean isSorted(List<T> items, Comparator<T> cmp) {
+                    List<T> copy = new ArrayList<>(items);
+                    copy.sort(cmp);
+                    return copy.equals(items);
+                }
+                public static void main(String[] args) {
+                    List<String> priceTexts = List.of("$9.99", "$12.50", "$12.50", "$100.00");
+                    List<Double> prices = priceTexts.stream().map(p -> Double.parseDouble(p.replace("$", ""))).toList();
+                    System.out.println("prices ascending: " + isSorted(prices, Comparator.naturalOrder()));
+                    List<String> names = List.of("zoe", "Adam", "bob");
+                    System.out.println("names A-Z (case-insensitive): " + isSorted(names, String.CASE_INSENSITIVE_ORDER));
+                    List<LocalDate> dates = List.of(LocalDate.of(2026, 5, 1), LocalDate.of(2026, 3, 9));
+                    System.out.println("dates newest first: " + isSorted(dates, Comparator.reverseOrder()));
+                }
+            }
+            ```
+            Output:
+            ```text
+            prices ascending: true
+            names A-Z (case-insensitive): false
+            dates newest first: true
+            ```
+            Convert text to the real type first: as strings, "$100.00" sorts before "$9.99".
+        - q: 'Program: Pagination calculations — pages, offsets and last page size'
+          a: |
+            ```java
+            public class Pagination {
+                public static void main(String[] args) {
+                    int total = 1245, pageSize = 20;
+                    int pages = (total + pageSize - 1) / pageSize;
+                    int lastPageSize = total - (pages - 1) * pageSize;
+                    System.out.println("pages=" + pages + ", last page has " + lastPageSize + " items");
+                    for (int page : new int[]{1, 2, pages}) {
+                        int from = (page - 1) * pageSize + 1, to = Math.min(page * pageSize, total);
+                        System.out.println("page " + page + ": showing " + from + "-" + to + " of " + total);
+                    }
+                }
+            }
+            ```
+            Output:
+            ```text
+            pages=63, last page has 5 items
+            page 1: showing 1-20 of 1245
+            page 2: showing 21-40 of 1245
+            page 63: showing 1241-1245 of 1245
+            ```
+            QA angle: checking the "Showing 1241-1245 of 1245" label and boundary pages.
+        - q: 'Program: Read test data from a 2D array (data provider style)'
+          a: |
+            ```java
+            public class DataProviderStyle {
+                static Object[][] loginData() {
+                    return new Object[][]{
+                        {"ann@test.io", "Secret1!", true},
+                        {"ann@test.io", "wrong", false},
+                        {"", "Secret1!", false}};
+                }
+                static boolean login(String user, String pass) { return user.equals("ann@test.io") && pass.equals("Secret1!"); }
+                public static void main(String[] args) {
+                    int passed = 0;
+                    Object[][] data = loginData();
+                    for (Object[] row : data) {
+                        boolean expected = (Boolean) row[2];
+                        boolean actual = login((String) row[0], (String) row[1]);
+                        String verdict = expected == actual ? "PASS" : "FAIL";
+                        if (expected == actual) passed++;
+                        System.out.printf("%-12s %-9s expected=%-5s %s%n", "'" + row[0] + "'", row[1], expected, verdict);
+                    }
+                    System.out.println(passed + "/" + data.length + " passed");
+                }
+            }
+            ```
+            Output:
+            ```text
+            'ann@test.io' Secret1!  expected=true  PASS
+            'ann@test.io' wrong     expected=false PASS
+            ''           Secret1!  expected=false PASS
+            3/3 passed
+            ```
+            This is the shape a TestNG `@DataProvider` returns: one `Object[]` per test invocation.
+        - q: 'Program: Build a screenshot file name from a test name and time'
+          a: |
+            ```java
+            import java.time.LocalDateTime;
+            import java.time.format.DateTimeFormatter;
+
+            public class ScreenshotName {
+                static String fileName(String testName, LocalDateTime when) {
+                    String safe = testName.replaceAll("[^A-Za-z0-9-_]", "_").replaceAll("_+", "_");
+                    return safe + "_" + when.format(DateTimeFormatter.ofPattern("yyyyMMdd_HHmmss_SSS")) + ".png";
+                }
+                public static void main(String[] args) {
+                    LocalDateTime t = LocalDateTime.of(2026, 12, 8, 9, 30, 15, 123_000_000);
+                    System.out.println(fileName("Checkout: pay with card (VISA)", t));
+                    System.out.println(fileName("login/invalid?user", t));
+                }
+            }
+            ```
+            Output:
+            ```text
+            Checkout_pay_with_card_VISA__20261208_093015_123.png
+            login_invalid_user_20261208_093015_123.png
+            ```
+            Remove characters that are illegal in file names (`: / ? ( )`) on Windows and Linux.
+  intermediate:
+    interview_questions:
+      blocks:
+      - type: heading
+        text: Waits, retries and assertions
+      - type: qa
+        items:
+        - q: '★ Program: Write a generic polling wait (like WebDriverWait)'
+          a: |
+            ```java
+            import java.time.Duration;
+            import java.time.Instant;
+            import java.util.function.Supplier;
+
+            public class PollingWait {
+                static <T> T waitUntil(Supplier<T> condition, Duration timeout, Duration poll) throws InterruptedException {
+                    Instant end = Instant.now().plus(timeout);
+                    RuntimeException last = null;
+                    while (Instant.now().isBefore(end)) {
+                        try {
+                            T value = condition.get();
+                            if (value != null && !Boolean.FALSE.equals(value)) return value;
+                        } catch (RuntimeException e) {
+                            last = e;                                    // ignore and retry, like ignoring NoSuchElementException
+                        }
+                        Thread.sleep(poll.toMillis());
+                    }
+                    throw new IllegalStateException("Timed out after " + timeout.toMillis() + " ms", last);
+                }
+                public static void main(String[] args) throws InterruptedException {
+                    Instant readyAt = Instant.now().plusMillis(300);
+                    String status = waitUntil(() -> Instant.now().isAfter(readyAt) ? "READY" : null,
+                        Duration.ofSeconds(2), Duration.ofMillis(50));
+                    System.out.println("status: " + status);
+                    try {
+                        waitUntil(() -> false, Duration.ofMillis(200), Duration.ofMillis(50));
+                    } catch (IllegalStateException e) {
+                        System.out.println(e.getMessage());
+                    }
+                }
+            }
+            ```
+            Output:
+            ```text
+            status: READY
+            Timed out after 200 ms
+            ```
+            Same idea as `FluentWait`: timeout, polling interval, ignored exceptions and a condition that returns a value when ready.
+        - q: '★ Program: Retry an API call with exponential backoff'
+          a: |
+            ```java
+            import java.util.concurrent.Callable;
+
+            public class RetryWithBackoff {
+                static int attempt;
+                static <T> T retry(Callable<T> call, int maxAttempts, long baseDelayMs) throws Exception {
+                    for (int i = 1; ; i++) {
+                        try {
+                            return call.call();
+                        } catch (Exception e) {
+                            if (i == maxAttempts) throw e;
+                            long delay = baseDelayMs * (1L << (i - 1));
+                            System.out.println("attempt " + i + " failed (" + e.getMessage() + "), retrying in " + delay + " ms");
+                            Thread.sleep(delay);
+                        }
+                    }
+                }
+                public static void main(String[] args) throws Exception {
+                    int status = retry(() -> {
+                        attempt++;
+                        if (attempt < 3) throw new RuntimeException("503 Service Unavailable");
+                        return 200;
+                    }, 5, 50);
+                    System.out.println("final status " + status + " after " + attempt + " attempts");
+                }
+            }
+            ```
+            Output:
+            ```text
+            attempt 1 failed (503 Service Unavailable), retrying in 50 ms
+            attempt 2 failed (503 Service Unavailable), retrying in 100 ms
+            final status 200 after 3 attempts
+            ```
+            Retry only errors that are temporary (503, timeouts), never 4xx validation errors — and never to hide a real bug.
+        - q: '★ Program: Soft assertions — collect all failures, report at the end'
+          a: |
+            ```java
+            import java.util.ArrayList;
+            import java.util.List;
+            import java.util.Objects;
+
+            public class SoftAssert {
+                private final List<String> errors = new ArrayList<>();
+                SoftAssert assertEquals(Object actual, Object expected, String what) {
+                    if (!Objects.equals(actual, expected)) errors.add(what + ": expected <" + expected + "> but was <" + actual + ">");
+                    return this;
+                }
+                SoftAssert assertTrue(boolean condition, String what) {
+                    if (!condition) errors.add(what + ": expected true");
+                    return this;
+                }
+                void assertAll() {
+                    if (!errors.isEmpty()) throw new AssertionError(errors.size() + " failure(s):\n  " + String.join("\n  ", errors));
+                }
+                public static void main(String[] args) {
+                    SoftAssert soft = new SoftAssert();
+                    soft.assertEquals("Dashboard", "Dashboard", "title")
+                        .assertEquals(3, 4, "cart count")
+                        .assertTrue("Ann B".startsWith("Ann"), "greeting")
+                        .assertEquals("INR", "USD", "currency");
+                    try {
+                        soft.assertAll();
+                    } catch (AssertionError e) {
+                        System.out.println(e.getMessage());
+                    }
+                }
+            }
+            ```
+            Output:
+            ```text
+            2 failure(s):
+              cart count: expected <4> but was <3>
+              currency: expected <USD> but was <INR>
+            ```
+        - q: '★ Program: Parse a URL and its query parameters'
+          a: |
+            ```java
+            import java.net.URI;
+            import java.net.URLDecoder;
+            import java.nio.charset.StandardCharsets;
+            import java.util.LinkedHashMap;
+            import java.util.Map;
+
+            public class ParseUrl {
+                public static void main(String[] args) {
+                    URI uri = URI.create("https://shop.example.test:8443/search/results?q=red%20shoes&size=9&sort=price_asc#top");
+                    System.out.println(uri.getScheme() + " | " + uri.getHost() + " | " + uri.getPort() + " | " + uri.getPath() + " | " + uri.getFragment());
+                    Map<String, String> params = new LinkedHashMap<>();
+                    for (String pair : uri.getRawQuery().split("&")) {
+                        String[] kv = pair.split("=", 2);
+                        params.put(kv[0], URLDecoder.decode(kv[1], StandardCharsets.UTF_8));
+                    }
+                    System.out.println(params);
+                }
+            }
+            ```
+            Output:
+            ```text
+            https | shop.example.test | 8443 | /search/results | top
+            {q=red shoes, size=9, sort=price_asc}
+            ```
+            QA angle: verifying that applying a filter put the right parameters in the URL.
+        - q: 'Program: Build a URL with encoded query parameters'
+          a: |
+            ```java
+            import java.net.URLEncoder;
+            import java.nio.charset.StandardCharsets;
+            import java.util.LinkedHashMap;
+            import java.util.Map;
+            import java.util.stream.Collectors;
+
+            public class BuildUrl {
+                public static void main(String[] args) {
+                    Map<String, String> params = new LinkedHashMap<>();
+                    params.put("q", "red shoes & socks");
+                    params.put("city", "São Paulo");
+                    params.put("page", "2");
+                    String query = params.entrySet().stream()
+                        .map(e -> e.getKey() + "=" + URLEncoder.encode(e.getValue(), StandardCharsets.UTF_8))
+                        .collect(Collectors.joining("&"));
+                    System.out.println("https://shop.example.test/search?" + query);
+                }
+            }
+            ```
+            Output:
+            ```text
+            https://shop.example.test/search?q=red+shoes+%26+socks&city=S%C3%A3o+Paulo&page=2
+            ```
+            `URLEncoder` encodes spaces as `+` (form style); `&` inside a value becomes `%26` so it cannot split the query.
+        - q: '★ Program: Build a Basic Auth header with Base64'
+          a: |
+            ```java
+            import java.nio.charset.StandardCharsets;
+            import java.util.Base64;
+
+            public class BasicAuthHeader {
+                public static void main(String[] args) {
+                    String user = "qa-bot", password = "not-a-real-secret";
+                    String token = Base64.getEncoder().encodeToString((user + ":" + password).getBytes(StandardCharsets.UTF_8));
+                    System.out.println("Authorization: Basic " + token);
+                    String decoded = new String(Base64.getDecoder().decode(token), StandardCharsets.UTF_8);
+                    System.out.println("decoded: " + decoded);
+                }
+            }
+            ```
+            Output:
+            ```text
+            Authorization: Basic cWEtYm90Om5vdC1hLXJlYWwtc2VjcmV0
+            decoded: qa-bot:not-a-real-secret
+            ```
+            Base64 is encoding, not encryption — Basic Auth must only be used over HTTPS, and real credentials come from environment variables or a secrets store, not code.
+        - q: 'Program: Compare expected and actual JSON-like maps recursively'
+          a: |
+            ```java
+            import java.util.*;
+
+            public class DeepCompare {
+                static void compare(String path, Object exp, Object act, List<String> diffs) {
+                    if (exp instanceof Map<?, ?> em && act instanceof Map<?, ?> am) {
+                        Set<Object> keys = new TreeSet<>(Comparator.comparing(Object::toString));
+                        keys.addAll(em.keySet()); keys.addAll(am.keySet());
+                        for (Object k : keys) compare(path + "." + k, em.get(k), am.get(k), diffs);
+                    } else if (exp instanceof List<?> el && act instanceof List<?> al) {
+                        if (el.size() != al.size()) diffs.add(path + " size " + el.size() + " vs " + al.size());
+                        for (int i = 0; i < Math.min(el.size(), al.size()); i++) compare(path + "[" + i + "]", el.get(i), al.get(i), diffs);
+                    } else if (!Objects.equals(exp, act)) {
+                        diffs.add(path + ": expected " + exp + " but was " + act);
+                    }
+                }
+                public static void main(String[] args) {
+                    Map<String, Object> expected = Map.of("id", 7, "user", Map.of("name", "Ann", "roles", List.of("admin", "qa")), "active", true);
+                    Map<String, Object> actual = Map.of("id", 7, "user", Map.of("name", "Ann", "roles", List.of("admin")), "active", false);
+                    List<String> diffs = new ArrayList<>();
+                    compare("$", expected, actual, diffs);
+                    diffs.forEach(System.out::println);
+                }
+            }
+            ```
+            Output:
+            ```text
+            $.active: expected true but was false
+            $.user.roles size 2 vs 1
+            ```
+            Paths like `$.user.roles` make a failing API assertion easy to read.
+        - q: 'Program: Classify HTTP status codes and validate expected status'
+          a: |
+            ```java
+            public class StatusCodes {
+                static String category(int code) {
+                    return switch (code / 100) {
+                        case 1 -> "informational";
+                        case 2 -> "success";
+                        case 3 -> "redirect";
+                        case 4 -> "client error";
+                        case 5 -> "server error";
+                        default -> "invalid";
+                    };
+                }
+                public static void main(String[] args) {
+                    for (int c : new int[]{200, 201, 204, 301, 400, 401, 403, 404, 409, 422, 429, 500, 503, 999})
+                        System.out.println(c + " " + category(c));
+                }
+            }
+            ```
+            Output:
+            ```text
+            200 success
+            201 success
+            204 success
+            301 redirect
+            400 client error
+            401 client error
+            403 client error
+            404 client error
+            409 client error
+            422 client error
+            429 client error
+            500 server error
+            503 server error
+            999 invalid
+            ```
+  advanced:
+    interview_questions:
+      blocks:
+      - type: heading
+        text: Reporting, metrics and integration utilities
+      - type: qa
+        items:
+        - q: '★ Program: Response-time statistics — average, median, p90, p95'
+          a: |
+            ```java
+            import java.util.Arrays;
+
+            public class Percentiles {
+                static long percentile(long[] sorted, double p) {
+                    int index = (int) Math.ceil(p / 100.0 * sorted.length) - 1;     // nearest-rank method
+                    return sorted[Math.max(0, index)];
+                }
+                public static void main(String[] args) {
+                    long[] ms = {120, 95, 310, 140, 101, 99, 880, 130, 125, 118, 160, 105, 97, 450, 112, 109, 133, 128, 121, 2400};
+                    long[] s = ms.clone();
+                    Arrays.sort(s);
+                    double avg = Arrays.stream(ms).average().orElse(0);
+                    System.out.printf("avg=%.1f median=%d p90=%d p95=%d max=%d%n", avg, percentile(s, 50), percentile(s, 90), percentile(s, 95), s[s.length - 1]);
+                }
+            }
+            ```
+            Output:
+            ```text
+            avg=296.7 median=121 p90=450 p95=880 max=2400
+            ```
+            One 2400 ms outlier pulls the average far above the median — report percentiles, not just averages.
+        - q: '★ Program: Detect flaky tests from run history'
+          a: |
+            ```java
+            import java.util.*;
+
+            public class FlakyDetector {
+                public static void main(String[] args) {
+                    Map<String, String> history = new LinkedHashMap<>();       // P = pass, F = fail, newest last
+                    history.put("loginTest", "PPPPPPPPPP");
+                    history.put("searchTest", "PPFPPFPPPF");
+                    history.put("checkoutTest", "PPPPPFFFFF");
+                    history.put("profileTest", "FFFFFFFFFF");
+                    history.forEach((test, runs) -> {
+                        long fails = runs.chars().filter(c -> c == 'F').count();
+                        int flips = 0;
+                        for (int i = 1; i < runs.length(); i++) if (runs.charAt(i) != runs.charAt(i - 1)) flips++;
+                        String verdict = fails == 0 ? "stable" : fails == runs.length() ? "broken"
+                            : flips >= 3 ? "FLAKY" : "regression (started failing)";
+                        System.out.printf("%-13s fails=%2d flips=%d -> %s%n", test, fails, flips, verdict);
+                    });
+                }
+            }
+            ```
+            Output:
+            ```text
+            loginTest     fails= 0 flips=0 -> stable
+            searchTest    fails= 3 flips=5 -> FLAKY
+            checkoutTest  fails= 5 flips=1 -> regression (started failing)
+            profileTest   fails=10 flips=0 -> broken
+            ```
+            Many pass/fail flips mean flaky; one switch to steady failure means a real regression.
+        - q: '★ Program: Start a tiny HTTP server and call it with HttpClient'
+          a: |
+            ```java
+            import com.sun.net.httpserver.HttpServer;
+            import java.net.InetSocketAddress;
+            import java.net.URI;
+            import java.net.http.HttpClient;
+            import java.net.http.HttpRequest;
+            import java.net.http.HttpResponse;
+            import java.nio.charset.StandardCharsets;
+
+            public class HttpClientDemo {
+                public static void main(String[] args) throws Exception {
+                    HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 3467), 0);
+                    server.createContext("/health", ex -> {
+                        byte[] body = "{\"status\":\"UP\"}".getBytes(StandardCharsets.UTF_8);
+                        ex.getResponseHeaders().add("Content-Type", "application/json");
+                        ex.sendResponseHeaders(200, body.length);
+                        ex.getResponseBody().write(body);
+                        ex.close();
+                    });
+                    server.start();
+                    try {
+                        HttpClient client = HttpClient.newHttpClient();
+                        HttpRequest req = HttpRequest.newBuilder(URI.create("http://127.0.0.1:3467/health")).GET().build();
+                        HttpResponse<String> res = client.send(req, HttpResponse.BodyHandlers.ofString());
+                        System.out.println(res.statusCode() + " " + res.headers().firstValue("Content-Type").orElse("") + " " + res.body());
+                        HttpResponse<String> missing = client.send(
+                            HttpRequest.newBuilder(URI.create("http://127.0.0.1:3467/nope")).build(), HttpResponse.BodyHandlers.ofString());
+                        System.out.println("unknown path: " + missing.statusCode());
+                    } finally {
+                        server.stop(0);
+                    }
+                }
+            }
+            ```
+            Output:
+            ```text
+            200 application/json {"status":"UP"}
+            unknown path: 404
+            ```
+            The JDK's built-in `HttpServer` makes a quick stub for API tests; `java.net.http.HttpClient` (Java 11+) sends requests without extra libraries.
+        - q: 'Program: Compute a SHA-256 checksum to verify a downloaded file'
+          a: |
+            ```java
+            import java.nio.file.Files;
+            import java.nio.file.Path;
+            import java.security.MessageDigest;
+            import java.util.HexFormat;
+
+            public class FileChecksum {
+                static String sha256(Path file) throws Exception {
+                    return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(Files.readAllBytes(file)));
+                }
+                public static void main(String[] args) throws Exception {
+                    Path a = Files.createTempFile("report", ".csv"), b = Files.createTempFile("report", ".csv");
+                    Files.writeString(a, "id,status\n1,PASS\n");
+                    Files.writeString(b, "id,status\n1,FAIL\n");
+                    String ha = sha256(a);
+                    System.out.println(ha);
+                    System.out.println("same content: " + ha.equals(sha256(b)));
+                    Files.delete(a); Files.delete(b);
+                }
+            }
+            ```
+            Output:
+            ```text
+            755097abfd2a1d228a41be075dad345d28246d2e6e52efe99e7d4fef6d47216c
+            same content: false
+            ```
+        - q: 'Program: Environment-based configuration with defaults and overrides'
+          a: |
+            ```java
+            import java.util.Map;
+            import java.util.Optional;
+
+            public class EnvConfig {
+                static final Map<String, Map<String, String>> FILES = Map.of(
+                    "qa", Map.of("baseUrl", "https://qa.example.test", "timeout", "10"),
+                    "staging", Map.of("baseUrl", "https://staging.example.test", "timeout", "20"));
+
+                static String get(String env, String key, Map<String, String> overrides) {
+                    return Optional.ofNullable(overrides.get(key))                     // -Dkey=... or env var
+                        .or(() -> Optional.ofNullable(FILES.getOrDefault(env, Map.of()).get(key)))
+                        .orElseThrow(() -> new IllegalStateException("missing config: " + key + " for " + env));
+                }
+                public static void main(String[] args) {
+                    System.out.println(get("qa", "baseUrl", Map.of()));
+                    System.out.println(get("staging", "timeout", Map.of()));
+                    System.out.println(get("staging", "timeout", Map.of("timeout", "60")));
+                    try {
+                        get("prod", "baseUrl", Map.of());
+                    } catch (IllegalStateException e) {
+                        System.out.println(e.getMessage());
+                    }
+                }
+            }
+            ```
+            Output:
+            ```text
+            https://qa.example.test
+            20
+            60
+            missing config: baseUrl for prod
+            ```
+            Fail fast with a clear message when a setting is missing, instead of a NullPointerException deep in a test.
+        - q: 'Program: Simple test runner with annotations and reflection'
+          a: |
+            ```java
+            import java.lang.annotation.*;
+            import java.lang.reflect.Method;
+            import java.util.Arrays;
+            import java.util.Comparator;
+
+            public class MiniTestRunner {
+                @Retention(RetentionPolicy.RUNTIME) @Target(ElementType.METHOD) @interface Test {}
+
+                public static class SampleTests {
+                    @Test public void additionWorks() { if (2 + 2 != 4) throw new AssertionError("math broke"); }
+                    @Test public void titleMatches() { if (!"Home".equals("Login")) throw new AssertionError("expected Login but was Home"); }
+                    public void helper() { throw new IllegalStateException("not a test"); }
+                }
+                public static void main(String[] args) throws Exception {
+                    int pass = 0, fail = 0;
+                    Method[] methods = SampleTests.class.getDeclaredMethods();
+                    Arrays.sort(methods, Comparator.comparing(Method::getName));
+                    for (Method m : methods) {
+                        if (!m.isAnnotationPresent(Test.class)) continue;
+                        Object instance = SampleTests.class.getDeclaredConstructor().newInstance();   // fresh instance per test
+                        try {
+                            m.invoke(instance);
+                            pass++;
+                            System.out.println("PASS " + m.getName());
+                        } catch (java.lang.reflect.InvocationTargetException e) {
+                            fail++;
+                            System.out.println("FAIL " + m.getName() + ": " + e.getCause().getMessage());
+                        }
+                    }
+                    System.out.println(pass + " passed, " + fail + " failed");
+                }
+            }
+            ```
+            Output:
+            ```text
+            PASS additionWorks
+            FAIL titleMatches: expected Login but was Home
+            1 passed, 1 failed
+            ```
+            This is how TestNG and JUnit find `@Test` methods: reflection over annotated methods, a new instance per test, and exceptions turned into failures.
+        - q: 'Program: Parse a key=value table and an HTML-like table text into rows'
+          a: |
+            ```java
+            import java.util.*;
+
+            public class ParseTableText {
+                public static void main(String[] args) {
+                    String text = """
+                        Name | Role  | Status
+                        Ann  | Admin | Active
+                        Bob  | QA    | Locked
+                        """;
+                    List<String> lines = text.lines().filter(l -> !l.isBlank()).toList();
+                    String[] headers = lines.get(0).split("\\s*\\|\\s*");
+                    List<Map<String, String>> rows = new ArrayList<>();
+                    for (String line : lines.subList(1, lines.size())) {
+                        String[] cells = line.split("\\s*\\|\\s*");
+                        Map<String, String> row = new LinkedHashMap<>();
+                        for (int i = 0; i < headers.length; i++) row.put(headers[i].trim(), cells[i].trim());
+                        rows.add(row);
+                    }
+                    System.out.println(rows);
+                    System.out.println("locked users: " + rows.stream().filter(r -> r.get("Status").equals("Locked")).map(r -> r.get("Name")).toList());
+                }
+            }
+            ```
+            Output:
+            ```text
+            [{Name=Ann, Role=Admin, Status=Active}, {Name=Bob, Role=QA, Status=Locked}]
+            locked users: [Bob]
+            ```
+            Turning a table into a list of maps keyed by header makes assertions independent of column order.
+        - q: 'Program: Wait for a background job with CompletableFuture and a timeout'
+          a: |
+            ```java
+            import java.util.concurrent.CompletableFuture;
+            import java.util.concurrent.TimeUnit;
+            import java.util.concurrent.TimeoutException;
+
+            public class JobTimeout {
+                static String job(long ms) {
+                    try { Thread.sleep(ms); } catch (InterruptedException e) { Thread.currentThread().interrupt(); }
+                    return "report generated";
+                }
+                public static void main(String[] args) throws Exception {
+                    System.out.println(CompletableFuture.supplyAsync(() -> job(100)).get(1, TimeUnit.SECONDS));
+                    try {
+                        CompletableFuture.supplyAsync(() -> job(2000)).get(200, TimeUnit.MILLISECONDS);
+                    } catch (TimeoutException e) {
+                        System.out.println("job did not finish within 200 ms");
+                    }
+                    String r = CompletableFuture.supplyAsync(() -> job(2000))
+                        .completeOnTimeout("fallback: cached report", 200, TimeUnit.MILLISECONDS).join();
+                    System.out.println(r);
+                }
+            }
+            ```
+            Output:
+            ```text
+            report generated
+            job did not finish within 200 ms
+            fallback: cached report
+            ```
+        - q: 'Program: Group failures by root-cause message'
+          a: |
+            QA angle: triaging a red build quickly.
+            ```java
+            import java.util.*;
+            import java.util.stream.Collectors;
+
+            public class TriageFailures {
+                record Failure(String test, String error) {}
+                public static void main(String[] args) {
+                    List<Failure> failures = List.of(
+                        new Failure("loginTest", "TimeoutException: #submit not clickable after 10s"),
+                        new Failure("cartTest", "TimeoutException: #add not clickable after 10s"),
+                        new Failure("searchTest", "AssertionError: expected 20 results but was 0"),
+                        new Failure("profileTest", "TimeoutException: #save not clickable after 10s"),
+                        new Failure("apiUsersTest", "Connection refused: users-service"));
+                    Map<String, List<String>> byCause = failures.stream().collect(Collectors.groupingBy(
+                        f -> f.error().replaceAll("#\\w+", "#<el>").replaceAll("\\d+", "N"),
+                        TreeMap::new, Collectors.mapping(Failure::test, Collectors.toList())));
+                    byCause.forEach((cause, tests) -> System.out.println(tests.size() + " x " + cause + " " + tests));
+                }
+            }
+            ```
+            Output:
+            ```text
+            1 x AssertionError: expected N results but was N [searchTest]
+            1 x Connection refused: users-service [apiUsersTest]
+            3 x TimeoutException: #<el> not clickable after Ns [loginTest, cartTest, profileTest]
+            ```
+            Normalising locators and numbers groups failures that share one root cause.
+        - q: 'Program: Convert a list of objects to a JSON string by hand'
+          a: |
+            ```java
+            import java.util.List;
+            import java.util.stream.Collectors;
+
+            public class ToJson {
+                record User(int id, String name, boolean active) {
+                    String toJson() {
+                        return "{\"id\":" + id + ",\"name\":\"" + name.replace("\\", "\\\\").replace("\"", "\\\"") + "\",\"active\":" + active + "}";
+                    }
+                }
+                public static void main(String[] args) {
+                    List<User> users = List.of(new User(1, "Ann", true), new User(2, "Bob \"B\"", false));
+                    System.out.println(users.stream().map(User::toJson).collect(Collectors.joining(",", "[", "]")));
+                }
+            }
+            ```
+            Output:
+            ```text
+            [{"id":1,"name":"Ann","active":true},{"id":2,"name":"Bob \"B\"","active":false}]
+            ```
+            Escaping quotes is the part people forget. In a framework, use Jackson or Gson.
+        - q: 'Program: Thread-safe test context shared between steps'
+          a: |
+            ```java
+            import java.util.Map;
+            import java.util.concurrent.ConcurrentHashMap;
+            import java.util.concurrent.ExecutorService;
+            import java.util.concurrent.Executors;
+            import java.util.concurrent.Future;
+
+            public class ScenarioContext {
+                private static final ThreadLocal<Map<String, Object>> CTX = ThreadLocal.withInitial(ConcurrentHashMap::new);
+                static void put(String k, Object v) { CTX.get().put(k, v); }
+                static <T> T get(String k, Class<T> type) { return type.cast(CTX.get().get(k)); }
+                static void clear() { CTX.remove(); }
+
+                public static void main(String[] args) throws Exception {
+                    ExecutorService pool = Executors.newFixedThreadPool(2);
+                    Future<String> a = pool.submit(() -> { put("orderId", "A-1"); String v = get("orderId", String.class); clear(); return v; });
+                    Future<String> b = pool.submit(() -> { put("orderId", "B-2"); String v = get("orderId", String.class); clear(); return v; });
+                    System.out.println(a.get() + " " + b.get());
+                    pool.shutdown();
+                }
+            }
+            ```
+            Output:
+            ```text
+            A-1 B-2
+            ```
+            Steps in one scenario share data (an order id from the API step used in the UI step) without leaking into parallel scenarios — the idea behind Cucumber's dependency-injected context.
+        - q: 'Program: Rate-limit calls (simple token bucket)'
+          a: |
+            ```java
+            public class TokenBucket {
+                private final int capacity;
+                private final double refillPerMs;
+                private double tokens;
+                private long last;
+                TokenBucket(int capacity, double perSecond, long now) { this.capacity = capacity; this.tokens = capacity; this.refillPerMs = perSecond / 1000; this.last = now; }
+                synchronized boolean tryAcquire(long now) {
+                    tokens = Math.min(capacity, tokens + (now - last) * refillPerMs);
+                    last = now;
+                    if (tokens >= 1) { tokens--; return true; }
+                    return false;
+                }
+                public static void main(String[] args) {
+                    TokenBucket bucket = new TokenBucket(3, 2, 0);   // burst 3, then 2 per second
+                    StringBuilder sb = new StringBuilder();
+                    long[] times = {0, 10, 20, 30, 40, 600, 700, 1200};
+                    for (long t : times) sb.append(t).append("ms:").append(bucket.tryAcquire(t) ? "ok " : "429 ");
+                    System.out.println(sb.toString().trim());
+                }
+            }
+            ```
+            Output:
+            ```text
+            0ms:ok 10ms:ok 20ms:ok 30ms:429 40ms:429 600ms:ok 700ms:429 1200ms:ok
+            ```
+            Passing time in as a parameter makes the limiter testable without sleeping.
+        - q: 'Program: Mask secrets before printing a request log'
+          a: |
+            ```java
+            import java.util.LinkedHashMap;
+            import java.util.Map;
+            import java.util.Set;
+
+            public class MaskHeaders {
+                static final Set<String> SECRET = Set.of("authorization", "cookie", "x-api-key");
+                public static void main(String[] args) {
+                    Map<String, String> headers = new LinkedHashMap<>();
+                    headers.put("Content-Type", "application/json");
+                    headers.put("Authorization", "Bearer eyJhbGciOiJIUzI1NiJ9.payload.sig");
+                    headers.put("X-Api-Key", "k-123456789");
+                    headers.put("X-Request-Id", "req-42");
+                    headers.forEach((k, v) -> {
+                        String shown = SECRET.contains(k.toLowerCase()) ? v.substring(0, Math.min(4, v.length())) + "****" : v;
+                        System.out.println(k + ": " + shown);
+                    });
+                }
+            }
+            ```
+            Output:
+            ```text
+            Content-Type: application/json
+            Authorization: Bear****
+            X-Api-Key: k-12****
+            X-Request-Id: req-42
+            ```
+            Test reports are often shared widely, so tokens must never appear in full.

@@ -1,0 +1,356 @@
+slug: playwright-filtering-and-chaining-locators
+title: Filtering and Chaining Playwright Locators
+summary: 'Narrow a list to the one element you mean: filter with hasText, hasNotText, has, hasNot and visible; nth, first
+  and last; and/or; chaining to search inside an element; and reading strict mode violations.'
+baseDifficulty: intermediate
+estMinutes: 35
+technologies:
+- playwright
+- typescript
+techVersionNote: '@playwright/test 1.65.2 with bundled Chromium, Node.js 24, Windows 11; practice web (port 3450) and practice
+  widgets (port 3453) started by webServer. Examples run.'
+provenance:
+  authorKind: ai
+  model: claude-opus-5-5
+  promptVersion: deep-playwright-2
+prerequisites:
+- slug: playwright-role-locators
+  strength: recommended
+objectives:
+  beginner:
+  - Filter a list of items by text.
+  - Chain locators to act inside one item.
+  intermediate:
+  - Filter by child locators with has and hasNot.
+  - Combine locators with and/or and explain strict mode.
+references:
+- url: https://playwright.dev/docs/locators
+  title: Locators
+  publisher: Playwright
+  isOfficial: true
+- url: https://playwright.dev/docs/api/class-locator
+  title: Locator API
+  publisher: Playwright
+  isOfficial: true
+- url: https://playwright.dev/docs/locators#filtering-locators
+  title: Filtering locators
+  publisher: Playwright
+  isOfficial: true
+- url: https://playwright.dev/docs/locators#strictness
+  title: Strictness
+  publisher: Playwright
+  isOfficial: true
+levels:
+  beginner:
+    what_is:
+      blocks:
+      - type: paragraph
+        text: 'Most pages repeat things: product cards, table rows, list items, each with the same "Add" or "Delete" button.
+          **Filtering** keeps only the items that match a condition; **chaining** searches inside an element; **nth/first/last**
+          pick by position; **and/or** combine two descriptions.'
+    why_exists:
+      blocks:
+      - type: paragraph
+        text: Without these, testers reach for `.nth(3)` or long XPath, and the test clicks the wrong row the day the order
+          changes. Filtering by the business key ("the row for Clean Code") makes the test say what it means and fail loudly
+          when the data is wrong.
+    analogy:
+      blocks:
+      - type: paragraph
+        text: 'In a car park: "the red car" (filter by text), "the car with a roof box" (filter by child), "the third car"
+          (nth). Only the first two still work after someone moves their car.'
+    simple_explanation:
+      blocks:
+      - type: table
+        headers:
+        - Tool
+        - Keeps / returns
+        rows:
+        - - '`filter({ hasText })`'
+          - Items containing the text (string or RegExp)
+        - - '`filter({ hasNotText })`'
+          - Items not containing it
+        - - '`filter({ has: locator })`'
+          - Items that contain a matching child
+        - - '`filter({ hasNot: locator })`'
+          - Items without such a child
+        - - '`filter({ visible: true })`'
+          - Visible items only
+        - - '`a.getByRole(…)` (chaining)'
+          - Elements inside `a`
+        - - '`nth(i)`, `first()`, `last()`'
+          - By position; `nth(-1)` is the last
+        - - '`a.and(b)` / `a.or(b)`'
+          - Matches both / matches either
+    practical_implementation:
+      blocks:
+      - type: paragraph
+        text: 'Setup for every example in this lesson: one npm project with `@playwright/test`, the practice web shop (`practice-web.mjs`,
+          from the Selenium introduction lesson) and the practice widgets site (`practice-widgets.mjs`, published with the
+          Selenium deep-dive lessons) next to this config. `webServer` starts both. Install with `npm install` and `npx playwright
+          install chromium`, run with `npx playwright test`.'
+      - type: code
+        language: json
+        caption: package.json
+        code: |
+          {
+            "name": "playwright-deep-practice",
+            "private": true,
+            "scripts": {
+              "test": "playwright test"
+            },
+            "devDependencies": {
+              "@playwright/test": "1.65.2",
+              "@types/node": "26.6.11"
+            }
+          }
+      - type: code
+        language: typescript
+        caption: playwright.config.ts
+        code: |
+          import { defineConfig, devices } from '@playwright/test';
+
+          export default defineConfig({
+            testDir: './tests',
+            fullyParallel: true,
+            reporter: 'list',
+            use: { baseURL: 'http://localhost:3450', trace: 'retain-on-failure' },
+            webServer: [
+              { command: 'node practice-web.mjs', url: 'http://localhost:3450', env: { PORT: '3450' }, reuseExistingServer: !process.env.CI },
+              { command: 'node practice-widgets.mjs', url: 'http://localhost:3453', env: { PORT: '3453' }, reuseExistingServer: !process.env.CI },
+            ],
+            projects: [{ name: 'chromium', use: { ...devices['Desktop Chrome'] } }],
+          });
+      - type: paragraph
+        text: 'The beforeEach opens the shop. This example filters the product cards by text: a substring, a RegExp (only
+          the £20.00 shirt has a whole-pound price) and the negative form.'
+      - type: code
+        language: typescript
+        caption: Worked example 1 — filter by text, and by text the item must not have
+        code: |
+          test('filter by text, and by text the item must not have', async ({ page }) => {
+            const products = page.getByTestId('product');
+            await expect(products.filter({ hasText: 'Mug' })).toHaveCount(1);
+            await expect(products.filter({ hasText: /£\d+\.00/ })).toHaveCount(1); // only the £20.00 shirt
+            await expect(products.filter({ hasNotText: 'Mug' })).toHaveCount(2);
+          });
+      - type: paragraph
+        text: Filtering by a child locator. After adding the sticker its button reads "Added", so `has` finds that card; `hasNot`
+          with a disabled button finds the two cards that can still be added.
+      - type: code
+        language: typescript
+        caption: Worked example 2 — filter by a child element with has and hasNot
+        code: |
+          test('filter by a child element with has and hasNot', async ({ page }) => {
+            const products = page.getByTestId('product');
+            await products.filter({ hasText: 'Sticker' }).getByRole('button').click();
+            await expect(products.filter({ has: page.getByRole('button', { name: 'Added' }) })).toHaveText([/Sticker/]);
+            await expect(products.filter({ hasNot: page.getByRole('button', { disabled: true }) })).toHaveCount(2);
+          });
+      - type: paragraph
+        text: 'Chaining: pick the card first, then act inside it. The same pattern reads the price of exactly that card.'
+      - type: code
+        language: typescript
+        caption: Worked example 3 — chaining scopes the search to one item
+        code: |
+          test('chaining scopes the search to one item', async ({ page }) => {
+            const mug = page.getByTestId('product').filter({ hasText: 'Testing Mug' });
+            await mug.getByRole('button', { name: 'Add to cart' }).click();
+            await expect(mug.locator('.price')).toHaveText('£12.50');
+            await expect(page.getByRole('link', { name: /Cart/ }).locator('#cart-count')).toHaveText('1');
+          });
+      - type: paragraph
+        text: Positions. `first`, `nth(1)`, `last` and `nth(-1)`. Use them when position is the point of the test (sorting),
+          not to dodge a strictness error.
+      - type: code
+        language: typescript
+        caption: Worked example 4 — nth, first and last
+        code: |
+          test('nth, first and last', async ({ page }) => {
+            const names = page.locator('#products .name');
+            await expect(names.first()).toHaveText('Testing Mug');
+            await expect(names.nth(1)).toHaveText('Bug Hunter T-Shirt');
+            await expect(names.last()).toHaveText('Automation Sticker Pack');
+            await expect(names.nth(-1)).toHaveText('Automation Sticker Pack'); // negative counts from the end
+          });
+      - type: paragraph
+        text: '`and` needs both descriptions to match the same element; `or` matches either — useful for "the success state
+          or the error banner, whichever appears".'
+      - type: code
+        language: typescript
+        caption: 'Worked example 5 — and: both conditions; or: either one'
+        code: |
+          test('and: both conditions; or: either one', async ({ page }) => {
+            const addMug = page.getByRole('button', { name: 'Add to cart' }).and(page.locator('[data-id="1"]'));
+            await addMug.click();
+            const doneOrError = page.getByRole('button', { name: 'Added' }).or(page.getByRole('alert'));
+            await expect(doneOrError).toBeVisible();
+          });
+      - type: paragraph
+        text: '`visible: true` drops hidden copies — common when a page renders both a mobile and a desktop version of a control.'
+      - type: code
+        language: typescript
+        caption: Worked example 6 — filter visible copies only
+        code: |
+          test('filter visible copies only', async ({ page }) => {
+            await page.goto('/dynamic');
+            // #loading and #finish exist but are hidden; visible:true drops them
+            await expect(page.locator('#loading, #finish, #start').filter({ visible: true })).toHaveCount(1);
+          });
+      - type: paragraph
+        text: 'Strict mode: an action on a locator that matches several elements fails, and the message lists every match
+          with a suggested unique locator.'
+      - type: code
+        language: typescript
+        caption: 'Worked example 7 — strict mode: an action on several matches fails and says so'
+        code: |
+          test('strict mode: an action on several matches fails and says so', async ({ page }) => {
+            const error = await page.getByRole('button', { name: 'Add to cart' }).click({ timeout: 2000 }).catch((e) => e);
+            expect(error.message).toContain('strict mode violation');
+            expect(error.message).toContain('resolved to 3 elements');
+          });
+      - type: paragraph
+        text: 'The complete file, ready to run:'
+      - type: code
+        language: typescript
+        caption: tests/filtering-and-chaining.spec.ts
+        code: |
+          import { test, expect } from '@playwright/test';
+
+          test.beforeEach(async ({ page }) => page.goto('/shop'));
+
+          test('filter by text, and by text the item must not have', async ({ page }) => {
+            const products = page.getByTestId('product');
+            await expect(products.filter({ hasText: 'Mug' })).toHaveCount(1);
+            await expect(products.filter({ hasText: /£\d+\.00/ })).toHaveCount(1); // only the £20.00 shirt
+            await expect(products.filter({ hasNotText: 'Mug' })).toHaveCount(2);
+          });
+
+          test('filter by a child element with has and hasNot', async ({ page }) => {
+            const products = page.getByTestId('product');
+            await products.filter({ hasText: 'Sticker' }).getByRole('button').click();
+            await expect(products.filter({ has: page.getByRole('button', { name: 'Added' }) })).toHaveText([/Sticker/]);
+            await expect(products.filter({ hasNot: page.getByRole('button', { disabled: true }) })).toHaveCount(2);
+          });
+
+          test('chaining scopes the search to one item', async ({ page }) => {
+            const mug = page.getByTestId('product').filter({ hasText: 'Testing Mug' });
+            await mug.getByRole('button', { name: 'Add to cart' }).click();
+            await expect(mug.locator('.price')).toHaveText('£12.50');
+            await expect(page.getByRole('link', { name: /Cart/ }).locator('#cart-count')).toHaveText('1');
+          });
+
+          test('nth, first and last', async ({ page }) => {
+            const names = page.locator('#products .name');
+            await expect(names.first()).toHaveText('Testing Mug');
+            await expect(names.nth(1)).toHaveText('Bug Hunter T-Shirt');
+            await expect(names.last()).toHaveText('Automation Sticker Pack');
+            await expect(names.nth(-1)).toHaveText('Automation Sticker Pack'); // negative counts from the end
+          });
+
+          test('and: both conditions; or: either one', async ({ page }) => {
+            const addMug = page.getByRole('button', { name: 'Add to cart' }).and(page.locator('[data-id="1"]'));
+            await addMug.click();
+            const doneOrError = page.getByRole('button', { name: 'Added' }).or(page.getByRole('alert'));
+            await expect(doneOrError).toBeVisible();
+          });
+
+          test('filter visible copies only', async ({ page }) => {
+            await page.goto('/dynamic');
+            // #loading and #finish exist but are hidden; visible:true drops them
+            await expect(page.locator('#loading, #finish, #start').filter({ visible: true })).toHaveCount(1);
+          });
+
+          test('strict mode: an action on several matches fails and says so', async ({ page }) => {
+            const error = await page.getByRole('button', { name: 'Add to cart' }).click({ timeout: 2000 }).catch((e) => e);
+            expect(error.message).toContain('strict mode violation');
+            expect(error.message).toContain('resolved to 3 elements');
+          });
+      - type: table
+        caption: When a tester uses these
+        headers:
+        - Tool
+        - When a tester uses it
+        - Typical failure
+        rows:
+        - - hasText filter
+          - Pick a row/card by its business key
+          - Key not unique (two products named "Mug") — tighten with a RegExp
+        - - has / hasNot
+          - Rows with a status badge, cards with a disabled button
+          - Inner locator starts from another frame/page
+        - - Chaining
+          - Act inside one card/row/dialog
+          - Chaining from a locator that matches several items — the action still fails strictness
+        - - nth/first/last
+          - Sorting and order checks
+          - Hides duplicates; the wrong item is acted on silently
+        - - or
+          - Either-or outcomes
+          - Both present → strict mode violation on actions
+    common_mistakes:
+      blocks:
+      - type: list
+        items:
+        - Silencing a strict mode violation with `.first()` instead of understanding why there are two matches.
+        - Filtering by text that includes prices or dates that change between environments.
+        - Building the `has` locator from `page` with an absolute path — it is evaluated relative to each item.
+    exercises_beginner:
+      blocks:
+      - type: exercise
+        prompt: On `/shop`, add the T-shirt to the cart using a filter and chaining.
+        solution: '`await page.getByTestId(''product'').filter({ hasText: ''T-Shirt'' }).getByRole(''button'', { name: ''Add
+          to cart'' }).click();`'
+      - type: exercise
+        prompt: Assert the last product name without nth.
+        solution: '`await expect(page.locator(''#products .name'').last()).toHaveText(''Automation Sticker Pack'');`'
+    topic_assessment:
+      blocks:
+      - type: qa
+        items:
+        - q: What does filter({ has }) return — the parent or the child?
+          a: The parent (the item that contains the child).
+        - q: What does nth(-1) select?
+          a: The last match.
+        - q: Why might or() fail on click?
+          a: If both sides are present it matches two elements and the click violates strict mode.
+  intermediate:
+    internals:
+      blocks:
+      - type: paragraph
+        text: 'Each filter adds a selector part evaluated per candidate: `internal:has-text`, `internal:has=`, `internal:has-not=`,
+          `visible=true`. Chaining appends a part that searches inside the previous matches. Nothing runs until an action
+          or assertion; strictness is checked at that moment, so the same locator can be fine in one assertion (`toHaveCount`)
+          and fail an action.'
+    practical_implementation:
+      blocks:
+      - type: steps
+        items:
+        - title: Collection
+          text: '`const rows = page.getByRole(''row'')`'
+        - title: Key
+          text: '`const row = rows.filter({ hasText: ''Clean Code'' })`'
+        - title: Act inside
+          text: '`await row.getByRole(''button'', { name: ''Delete'' }).click()`'
+        - title: Assert on the collection
+          text: '`await expect(rows).toHaveCount(4)`'
+    scenarios:
+      blocks:
+      - type: qa
+        items:
+        - q: A test deletes the wrong book after the default sort changed.
+          a: It used `nth()`. Filter the row by title instead.
+        - q: A Save button is found twice only on small screens.
+          a: 'A hidden mobile copy. Scope to the form or add `filter({ visible: true })`.'
+    common_mistakes:
+      blocks:
+      - type: list
+        items:
+        - Nesting filters so deeply that the locator no longer reads like a sentence — extract a page-object method.
+        - Using `and` with two locators that can never be the same element.
+    exercises_intermediate:
+      blocks:
+      - type: exercise
+        prompt: Count products that are neither added nor named "Mug" in one locator.
+        solution: '`page.getByTestId(''product'').filter({ hasNotText: ''Mug'' }).filter({ hasNot: page.getByRole(''button'',
+          { name: ''Added'' }) })`.'

@@ -1,0 +1,208 @@
+slug: rest-assured-multipart-upload
+title: 'REST Assured: Multipart File Upload'
+summary: 'How to upload files with multipart/form-data: file parts, byte arrays, extra text fields, part content types and file names, plus the negative cases every upload endpoint needs.'
+baseDifficulty: intermediate
+estMinutes: 30
+technologies:
+- api-testing
+- java
+techVersionNote: REST Assured 7.0.0 (json-path-gpath, xml-path-gpath), Jackson 2.23.0, JUnit 6.1.3, Java 17+. Written for the API labs; not yet run (audit pending).
+provenance:
+  authorKind: ai
+  model: claude-opus-5-5
+  promptVersion: deep-api-2
+prerequisites:
+- slug: api-practice-labs-setup
+  strength: required
+- slug: rest-assured-api-testing
+  strength: recommended
+objectives:
+  beginner:
+  - Upload a file with extra form fields.
+  - Set part names, file names and content types.
+  - Test upload validation (missing, empty, too large, wrong type).
+references:
+- url: https://github.com/rest-assured/rest-assured/wiki/Usage
+  title: REST Assured — Usage guide
+  publisher: REST Assured
+  isOfficial: true
+- url: https://www.rfc-editor.org/rfc/rfc7578
+  title: RFC 7578 — multipart/form-data
+  publisher: IETF
+  isOfficial: true
+levels:
+  beginner:
+    what_is:
+      blocks:
+      - type: paragraph
+        text: '**multipart/form-data** is how browsers and APIs upload files. The body is split into **parts** separated by a boundary string; each part has a name, optionally a file name and its own content type. REST Assured''s `multiPart(...)` builds this body for you and sets the `Content-Type` with the boundary.'
+    why_exists:
+      blocks:
+      - type: heading
+        text: When a tester uses this
+      - type: list
+        items:
+        - Profile pictures, documents, CSV imports, invoices.
+        - Checking the stored file equals the uploaded one (size and checksum).
+        - 'Negative tests: missing file, empty file, too large, wrong type, dangerous file names.'
+    simple_explanation:
+      blocks:
+      - type: code
+        language: text
+        caption: What a multipart body looks like
+        code: |+
+          POST /files
+          Content-Type: multipart/form-data; boundary=XyZ
+
+          --XyZ
+          Content-Disposition: form-data; name="file"; filename="notes.txt"
+          Content-Type: text/plain
+
+          hello upload
+          --XyZ
+          Content-Disposition: form-data; name="description"
+
+          test notes
+          --XyZ--
+
+      - type: table
+        caption: multiPart variants
+        headers:
+        - Code
+        - Sends
+        rows:
+        - - '`multiPart(new File("a.pdf"))`'
+          - Part named `file`, file name from disk
+        - - '`multiPart("file", file, "application/pdf")`'
+          - Named part with content type
+        - - '`multiPart("file", "notes.txt", bytes, "text/plain")`'
+          - From memory with a chosen file name
+        - - '`multiPart("description", "text")`'
+          - A plain text field
+        - - '`multiPart(new MultiPartSpecBuilder(...)...build())`'
+          - Full control (charset, headers)
+    practical_implementation:
+      blocks:
+      - type: paragraph
+        text: 'Start the API lab first (`node api-lab.mjs`, port 3461) — see *API Practice Labs: Setup*. `POST /files` expects a part named `file`; the response includes size and a SHA-256 checksum.'
+      - type: code
+        language: java
+        caption: src/test/java/com/example/api/MultipartUploadTest.java
+        code: |
+          package com.example.api;
+
+          import static io.restassured.RestAssured.*;
+          import static org.hamcrest.Matchers.*;
+          import static org.junit.jupiter.api.Assertions.*;
+
+          import java.nio.charset.StandardCharsets;
+          import java.nio.file.Files;
+          import java.nio.file.Path;
+          import java.security.MessageDigest;
+          import java.util.HexFormat;
+          import org.junit.jupiter.api.Test;
+
+          class MultipartUploadTest extends LabTest {
+
+              static String sha256(byte[] data) throws Exception {
+                  return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(data));
+              }
+
+              @Test // Example 1: bytes from memory with a description field
+              void uploadBytes() throws Exception {
+                  byte[] data = "hello upload".getBytes(StandardCharsets.UTF_8);
+                  given().multiPart("file", "notes.txt", data, "text/plain")
+                         .multiPart("description", "test notes")
+                      .when().post("/files")
+                      .then().statusCode(201)
+                      .header("Location", startsWith("/files/"))
+                      .body("filename", equalTo("notes.txt"))
+                      .body("size", equalTo(data.length))
+                      .body("sha256", equalTo(sha256(data)))
+                      .body("description", equalTo("test notes"));
+              }
+
+              @Test // Example 2: a real file from disk
+              void uploadFile() throws Exception {
+                  Path tmp = Files.createTempFile("report", ".csv");
+                  Files.writeString(tmp, "id,name\n1,Desk lamp\n");
+                  given().multiPart("file", tmp.toFile(), "text/csv")
+                      .when().post("/files")
+                      .then().statusCode(201).body("contentType", equalTo("text/csv"));
+              }
+
+              @Test // Example 3: missing file part
+              void missingFile() {
+                  given().multiPart("description", "no file")
+                      .when().post("/files")
+                      .then().statusCode(400).body("title", equalTo("Missing file"));
+              }
+
+              @Test // Example 4: empty file
+              void emptyFile() {
+                  given().multiPart("file", "empty.txt", new byte[0], "text/plain")
+                      .when().post("/files").then().statusCode(400).body("title", equalTo("Empty file"));
+              }
+
+              @Test // Example 5: over the size limit (10 KB in the lab)
+              void tooLarge() {
+                  given().multiPart("file", "big.bin", new byte[20_000], "application/octet-stream")
+                      .when().post("/files").then().statusCode(413);
+              }
+
+              @Test // Example 6: not multipart at all
+              void notMultipart() {
+                  given().contentType("application/json").body("{}")
+                      .when().post("/files").then().statusCode(415);
+              }
+          }
+    common_mistakes:
+      blocks:
+      - type: list
+        items:
+        - '**Setting `Content-Type: multipart/form-data` yourself without a boundary.** Let `multiPart` set it.'
+        - '**Wrong part name.** APIs look for a specific name (`file`, `document`); a wrong one usually gives 400.'
+        - '**Only checking 201.** Download the file afterwards or compare the checksum to prove it was stored intact.'
+        - '**Skipping dangerous file names** such as `../../etc/passwd` or names with script tags — the server must sanitise them.'
+    exercises_beginner:
+      blocks:
+      - type: exercise
+        prompt: Upload a file named `../../evil.txt`. What should a safe API do, and how would you assert it?
+        solution: |
+          It should either refuse it (400) or store it under a sanitised name without path parts:
+          ```java
+          given().multiPart("file", "../../evil.txt", "x".getBytes(), "text/plain")
+              .when().post("/files")
+              .then().statusCode(anyOf(is(400), is(201)))
+              .body("filename", anyOf(nullValue(), not(containsString(".."))));
+          ```
+          The lab stores the name as given — a finding you would report on a real system.
+      - type: exercise
+        prompt: Upload two files in one request with part names `file` and `extra`. Which one does the lab keep?
+        solution: |
+          ```java
+          given().multiPart("file", "a.txt", "A".getBytes(), "text/plain")
+                 .multiPart("extra", "b.txt", "B".getBytes(), "text/plain")
+              .when().post("/files").then().statusCode(201).body("filename", equalTo("a.txt"));
+          ```
+          The lab only reads the part named `file`.
+    interview_questions:
+      blocks:
+      - type: qa
+        items:
+        - q: How is a multipart body structured?
+          a: Parts separated by a boundary declared in the Content-Type; each part has a Content-Disposition with a name and optionally a filename, and its own Content-Type.
+        - q: What negative tests does an upload endpoint need?
+          a: Missing file, empty file, too large, wrong type (by extension and by content), wrong part name, dangerous file names, many files, and slow uploads.
+        - q: How do you prove the file was stored correctly?
+          a: Compare size and a checksum (e.g. SHA-256) of the uploaded bytes with what the server reports or with the downloaded file.
+    topic_assessment:
+      blocks:
+      - type: qa
+        items:
+        - q: Which content type is used for file uploads?
+          a: multipart/form-data.
+        - q: Which method adds a part in REST Assured?
+          a: '`multiPart(...)`.'
+        - q: Status for an upload over the size limit?
+          a: '413.'

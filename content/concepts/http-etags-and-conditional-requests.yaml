@@ -1,0 +1,165 @@
+slug: http-etags-and-conditional-requests
+title: 'HTTP ETags and Conditional Requests: If-None-Match, If-Match, 304 and 412'
+summary: How ETags label versions of a resource, how If-None-Match saves bandwidth with 304, how If-Match prevents lost updates with 412, and how to test both.
+baseDifficulty: intermediate
+estMinutes: 30
+technologies:
+- http
+- api-testing
+- java
+techVersionNote: HTTP/1.1 semantics per RFC 9110. Examples use curl and REST Assured 7.0.0 against the API lab (Node 18+). Not yet run (audit pending).
+provenance:
+  authorKind: ai
+  model: claude-opus-5-5
+  promptVersion: deep-api-2
+prerequisites:
+- slug: api-practice-labs-setup
+  strength: required
+- slug: http-basics
+  strength: required
+objectives:
+  beginner:
+  - Read an ETag and use it in a conditional request.
+  - Test 304 and 412.
+  intermediate:
+  - Test optimistic locking under concurrent updates.
+references:
+- url: https://www.rfc-editor.org/rfc/rfc9110
+  title: RFC 9110 — HTTP Semantics
+  publisher: IETF
+  isOfficial: true
+- url: https://developer.mozilla.org/en-US/docs/Web/HTTP/Headers
+  title: MDN — HTTP headers
+  publisher: Mozilla
+  isOfficial: false
+levels:
+  beginner:
+    what_is:
+      blocks:
+      - type: paragraph
+        text: 'An **ETag** is an opaque label for one version of a resource, such as `"v3"`. The server changes it whenever the resource changes. Clients send it back in **conditional requests**: `If-None-Match` on a GET ("only send it if it changed" → **304** if not) and `If-Match` on PUT, PATCH or DELETE ("only apply this if nobody changed it" → **412** if someone did). The second use is **optimistic locking**, which prevents two users silently overwriting each other.'
+    why_exists:
+      blocks:
+      - type: heading
+        text: When a tester uses this
+      - type: list
+        items:
+        - Mobile and web apps that cache data (304 saves bandwidth).
+        - Edit screens used by several people at once (412 prevents lost updates).
+        - Checking that every change produces a new ETag.
+        - APIs that require If-Match (428 Precondition Required when missing).
+    simple_explanation:
+      blocks:
+      - type: steps
+        items:
+        - title: Read
+          text: 'GET /products/1 → 200, ETag: "v1"'
+        - title: Revalidate
+          text: 'GET with If-None-Match: "v1" → 304, no body, while unchanged'
+        - title: Update safely
+          text: 'PATCH with If-Match: "v1" → 200, ETag: "v2"'
+        - title: Conflict
+          text: 'Another client still holding "v1" sends PATCH with If-Match: "v1" → 412, nothing changed'
+      - type: callout
+        tone: note
+        text: Weak ETags (`W/"..."`) mean 'equivalent', not byte-identical, and must not be used with If-Match. Compare ETags only with values the server sent; never parse them.
+    practical_implementation:
+      blocks:
+      - type: paragraph
+        text: 'Start the API lab first (`node api-lab.mjs`, port 3461) — see *API Practice Labs: Setup*.'
+      - type: code
+        language: java
+        caption: src/test/java/com/example/api/ETagConditionalTest.java
+        code: |+
+          package com.example.api;
+
+          import static io.restassured.RestAssured.given;
+          import static io.restassured.RestAssured.when;
+          import static org.hamcrest.Matchers.*;
+          import static org.junit.jupiter.api.Assertions.assertNotEquals;
+
+          import java.util.Map;
+          import org.junit.jupiter.api.Test;
+
+          class ETagConditionalTest extends LabTest {
+
+              static final String MERGE = "application/merge-patch+json";
+
+              @Test // Example 1: every change produces a new ETag
+              void etagChangesOnUpdate() {
+                  String before = when().get("/products/1").header("ETag");
+                  given().contentType(MERGE).body(Map.of("stock", 1)).patch("/products/1");
+                  String after = when().get("/products/1").header("ETag");
+                  assertNotEquals(before, after);
+              }
+
+              @Test // Example 2: 304 while unchanged, 200 after a change
+              void ifNoneMatch() {
+                  String etag = when().get("/products/1").header("ETag");
+                  given().header("If-None-Match", etag).when().get("/products/1").then().statusCode(304);
+                  given().contentType(MERGE).body(Map.of("stock", 2)).patch("/products/1");
+                  given().header("If-None-Match", etag).when().get("/products/1").then().statusCode(200);
+              }
+
+              @Test // Example 3: If-Match with the current ETag succeeds
+              void ifMatchCurrent() {
+                  String etag = when().get("/products/1").header("ETag");
+                  given().contentType(MERGE).header("If-Match", etag).body(Map.of("stock", 3))
+                      .when().patch("/products/1").then().statusCode(200).header("ETag", not(etag));
+              }
+
+              @Test // Example 4: a stale ETag is refused and nothing changes
+              void ifMatchStale() {
+                  String old = when().get("/products/1").header("ETag");
+                  given().contentType(MERGE).body(Map.of("stock", 4)).patch("/products/1");   // someone else
+                  given().contentType(MERGE).header("If-Match", old).body(Map.of("stock", 50))
+                      .when().patch("/products/1").then().statusCode(412);
+                  when().get("/products/1").then().body("stock", equalTo(4));
+              }
+          }
+
+    common_mistakes:
+      blocks:
+      - type: list
+        items:
+        - '**Not checking that the ETag changes.** An ETag that never changes makes caches serve stale data forever.'
+        - '**Using a weak ETag with If-Match.**'
+        - '**Sequential ''concurrency'' tests** only — also send real parallel requests (see the concurrency lesson).'
+        - '**Forgetting HEAD.** It should return the same ETag as GET.'
+    exercises_beginner:
+      blocks:
+      - type: exercise
+        prompt: 'Show that a DELETE with a stale If-Match... what does the lab do? (Hint: read the lab code.)'
+        solution: |
+          The lab checks If-Match only for PUT and PATCH, so a DELETE with a stale ETag still deletes:
+          ```java
+          given().header("If-Match", "\"v0\"").when().delete("/products/1").then().statusCode(204);
+          ```
+          If the API documents optimistic locking for deletes, this is a defect to report.
+    interview_questions:
+      blocks:
+      - type: qa
+        items:
+        - q: What problem does If-Match solve?
+          a: 'Lost updates: a write is applied only if the resource is still at the version the client read; otherwise 412.'
+        - q: What does 304 mean?
+          a: Not Modified — the client's cached version (identified by If-None-Match or If-Modified-Since) is current; no body is sent.
+        - q: Strong versus weak ETag?
+          a: Strong means byte-identical representations; weak (W/) means semantically equivalent and is only for cache validation.
+    topic_assessment:
+      blocks:
+      - type: qa
+        items:
+        - q: Header for 'only if changed'?
+          a: If-None-Match.
+        - q: Header for 'only if unchanged'?
+          a: If-Match.
+        - q: Status when If-Match fails?
+          a: '412.'
+  intermediate:
+    interview_questions:
+      blocks:
+      - type: qa
+        items:
+        - q: How do you test optimistic locking with real concurrency?
+          a: Two clients read the same ETag, then send their updates in parallel with If-Match; exactly one must get 200 and the other 412, and the stored data must equal the winner's change.

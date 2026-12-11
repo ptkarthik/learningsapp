@@ -1,0 +1,335 @@
+slug: jmeter-config-elements
+title: 'JMeter: Config Elements — Defaults, Headers, Cookies, CSV Data and Variables'
+summary: 'Configure a plan once and reuse it: HTTP Request Defaults, Header Manager, Cookie Manager, CSV Data Set Config,
+  User Defined Variables and properties — plus how scoping decides which samplers see each element.'
+baseDifficulty: intermediate
+estMinutes: 35
+technologies:
+- performance-testing
+- java
+techVersionNote: JMeter 5.6.3 (Java 21, eclipse-temurin:21-jre) in Docker 29.10.1, non-GUI mode against the practice API;
+  plans run on 2026-12-07.
+provenance:
+  authorKind: ai
+  model: claude-opus-5-5
+  promptVersion: deep-devops-1
+prerequisites:
+- slug: load-testing-with-jmeter
+  strength: recommended
+- slug: jmeter-samplers
+  strength: recommended
+objectives:
+  beginner:
+  - Use HTTP Request Defaults, Header and Cookie managers.
+  - Feed users from a CSV file.
+  intermediate:
+  - Explain element scoping.
+  - Choose variables vs properties.
+references:
+- url: https://jmeter.apache.org/usermanual/component_reference.html#config_elements
+  title: Configuration elements
+  publisher: Apache JMeter
+  isOfficial: true
+- url: https://jmeter.apache.org/usermanual/component_reference.html#CSV_Data_Set_Config
+  title: CSV Data Set Config
+  publisher: Apache JMeter
+  isOfficial: true
+- url: https://jmeter.apache.org/usermanual/test_plan.html#scoping_rules
+  title: Scoping rules
+  publisher: Apache JMeter
+  isOfficial: true
+- url: https://jmeter.apache.org/usermanual/functions.html#__P
+  title: __P function
+  publisher: Apache JMeter
+  isOfficial: true
+levels:
+  beginner:
+    what_is:
+      blocks:
+      - type: paragraph
+        text: '**Config elements** set up defaults and data for samplers in their scope: server address, headers, cookies,
+          variables and test data files. They do not send requests themselves.'
+    why_exists:
+      blocks:
+      - type: paragraph
+        text: Without them every sampler repeats the host, port and headers, and every user logs in with the same account
+          — which hides caching and locking problems.
+      - type: callout
+        tone: tip
+        text: Switching a plan between environments with one property, giving each virtual user a different login, and sending
+          JSON headers everywhere.
+        title: When a tester uses this
+    analogy:
+      blocks:
+      - type: paragraph
+        text: 'Config elements are the default settings of a printer: paper size and colour are set once, and every document
+          printed from that printer uses them unless the document says otherwise.'
+    simple_explanation:
+      blocks:
+      - type: table
+        headers:
+        - Element
+        - What it does
+        rows:
+        - - User Defined Variables
+          - Named values at plan start (`apiHost`)
+        - - HTTP Request Defaults
+          - Protocol, server, port, path prefix for all HTTP samplers in scope
+        - - HTTP Header Manager
+          - Headers for samplers in scope; nested managers merge
+        - - HTTP Cookie Manager
+          - Stores and sends cookies per thread like a browser
+        - - HTTP Cache Manager
+          - Simulates browser cache (Cache-Control, ETag)
+        - - CSV Data Set Config
+          - Reads a row per thread iteration into variables
+        - - Counter / Random Variable
+          - Generated numbers
+        - - JDBC Connection Configuration
+          - Database pool for JDBC samplers
+    practical_implementation:
+      blocks:
+      - type: paragraph
+        text: All examples use one test plan, `books-journey.jmx`, against the practice books API from the API testing lessons
+          (running in a container named `ddo-api` on port 3480, on a Docker network `ddo-perf`). JMeter itself runs from a
+          small image so every reader gets the same version.
+      - type: heading
+        text: Worked example 1 — environment from properties
+      - type: paragraph
+        text: User Defined Variables read properties with a default. CI passes `-Jhost=… -Jport=…`; a developer runs without
+          flags and gets localhost:3480.
+      - type: code
+        language: xml
+        caption: Test Plan → User Defined Variables
+        code: |2
+              <TestPlan guiclass="TestPlanGui" testclass="TestPlan" testname="Books API user journey">
+                <elementProp name="TestPlan.user_defined_variables" elementType="Arguments" guiclass="ArgumentsPanel" testclass="Arguments">
+                  <collectionProp name="Arguments.arguments">
+                    <elementProp name="apiHost" elementType="Argument">
+                      <stringProp name="Argument.name">apiHost</stringProp>
+                      <stringProp name="Argument.value">${__P(host,localhost)}</stringProp>
+                    </elementProp>
+                    <elementProp name="apiPort" elementType="Argument">
+                      <stringProp name="Argument.name">apiPort</stringProp>
+                      <stringProp name="Argument.value">${__P(port,3480)}</stringProp>
+                    </elementProp>
+                  </collectionProp>
+                </elementProp>
+              </TestPlan>
+      - type: code
+        language: xml
+        caption: HTTP Request Defaults
+        code: |
+          <ConfigTestElement guiclass="HttpDefaultsGui" testclass="ConfigTestElement" testname="HTTP Request Defaults">
+            <stringProp name="HTTPSampler.protocol">http</stringProp>
+            <stringProp name="HTTPSampler.domain">${apiHost}</stringProp>
+            <stringProp name="HTTPSampler.port">${apiPort}</stringProp>
+            <elementProp name="HTTPsampler.Arguments" elementType="Arguments" guiclass="HTTPArgumentsPanel" testclass="Arguments">
+              <collectionProp name="Arguments.arguments"/>
+            </elementProp>
+          </ConfigTestElement>
+          <hashTree/>
+      - type: heading
+        text: Worked example 2 — headers and cookies
+      - type: code
+        language: xml
+        caption: 'Header Manager at plan level: every sampler sends JSON headers'
+        code: |
+          <HeaderManager guiclass="HeaderPanel" testclass="HeaderManager" testname="JSON headers">
+            <collectionProp name="HeaderManager.headers">
+              <elementProp name="" elementType="Header">
+                <stringProp name="Header.name">Content-Type</stringProp>
+                <stringProp name="Header.value">application/json</stringProp>
+              </elementProp>
+              <elementProp name="" elementType="Header">
+                <stringProp name="Header.name">Accept</stringProp>
+                <stringProp name="Header.value">application/json</stringProp>
+              </elementProp>
+            </collectionProp>
+          </HeaderManager>
+          <hashTree/>
+      - type: paragraph
+        text: A second Header Manager ("Bearer token") sits inside the admin-only If Controller, so only those samplers send
+          `Authorization`. Managers in scope are merged; for the same header name the one nearer the sampler wins.
+      - type: code
+        language: xml
+        caption: Cookie Manager, cleared each iteration
+        code: |
+          <CookieManager guiclass="CookiePanel" testclass="CookieManager" testname="HTTP Cookie Manager">
+            <collectionProp name="CookieManager.cookies"/>
+            <boolProp name="CookieManager.clearEachIteration">true</boolProp>
+          </CookieManager>
+          <hashTree/>
+      - type: heading
+        text: Worked example 3 — CSV Data Set
+      - type: code
+        language: text
+        caption: users.csv
+        code: |
+          username,password,role,author
+          alice,alice-pass,user,Martin
+          bob,bob-pass,user,Hunt
+          admin,admin-pass,admin,Fowler
+      - type: code
+        language: xml
+        caption: CSV Data Set Config
+        code: |
+          <CSVDataSet guiclass="TestBeanGUI" testclass="CSVDataSet" testname="Users from CSV">
+            <stringProp name="filename">users.csv</stringProp>
+            <stringProp name="fileEncoding">UTF-8</stringProp>
+            <stringProp name="variableNames">username,password,role,author</stringProp>
+            <boolProp name="ignoreFirstLine">true</boolProp>
+            <stringProp name="delimiter">,</stringProp>
+            <boolProp name="quotedData">false</boolProp>
+            <boolProp name="recycle">true</boolProp>
+            <boolProp name="stopThread">false</boolProp>
+            <stringProp name="shareMode">shareMode.all</stringProp>
+          </CSVDataSet>
+          <hashTree/>
+      - type: paragraph
+        text: With 3 threads and `shareMode.all`, thread 1 reads alice, thread 2 bob, thread 3 admin. Each new iteration reads
+          the next row; `recycle=true` wraps to the top at end of file. The run's results show 3 logins (one per user, Once
+          Only Controller) and exactly 4 `POST /books` (only the admin thread, 4 loops).
+      - type: code
+        language: bash
+        caption: Run the plan in non-GUI mode, write results and the HTML dashboard
+        code: |
+          docker build -t ddo-jmeter:5.6.3 .
+          docker run --rm --network ddo-perf -v "$PWD:/work" ddo-jmeter:5.6.3 \
+            -n -t books-journey.jmx -Jhost=ddo-api -Jport=3480 -Jusers=3 -Jloops=4 \
+            -l results.jtl -e -o report
+      - type: code
+        language: text
+        caption: Last summariser line of the run
+        code: |
+          summary =     91 in 00:00:04 =   21.6/s Avg:     3 Min:     1 Max:   105 Err:     0 (0.00%)
+    common_mistakes:
+      blocks:
+      - type: list
+        items:
+        - 'Absolute CSV paths from your laptop: they break on CI. Use a path relative to the .jmx.'
+        - Header in the CSV file without `ignoreFirstLine` — the first user logs in as `username`.
+        - Hard-coding host and port in every sampler.
+        - Expecting a variable set in one thread to be visible in another — use properties for that.
+        - Putting the Cookie Manager inside one sampler so cookies are not shared across the journey.
+    exercises_beginner:
+      blocks:
+      - type: exercise
+        prompt: Make the plan hit `staging-api.example.test:443` over HTTPS without editing the .jmx.
+        solution: 'Read protocol too: add `apiScheme=${__P(scheme,http)}` and use it in HTTP Request Defaults; run with `-Jscheme=https
+          -Jhost=staging-api.example.test -Jport=443`.'
+      - type: exercise
+        prompt: Each user must use a unique account and the test must stop when accounts run out. CSV settings?
+        solution: '`recycle=false`, `stopThread=true`, shareMode all threads.'
+    interview_questions:
+      blocks:
+      - type: qa
+        items:
+        - q: Variables vs properties in JMeter?
+          a: Variables (`${x}`, `vars`) are per thread. Properties (`${__P(x)}`, `props`, `-J`) are global to the JVM and
+            shared by all threads; use them for configuration and for passing values between thread groups.
+        - q: What do the CSV sharing modes do?
+          a: 'All threads: one file pointer for everybody (each row used once per cycle). Current thread group: one pointer
+            per group. Current thread: each thread reads the file from the top.'
+        - q: Explain JMeter scoping.
+          a: Config elements, timers, assertions, pre- and post-processors apply to samplers at their level and below in the
+            tree. A Header Manager under a sampler applies to that sampler only; under the thread group to all its samplers.
+    topic_assessment:
+      blocks:
+      - type: qa
+        items:
+        - q: Which element avoids repeating host and port?
+          a: HTTP Request Defaults.
+        - q: What does `${__P(port,3480)}` return when run without `-Jport`?
+          a: 3480 — the default.
+        - q: Why give each virtual user a different account?
+          a: Same-account load hides per-user locking and caching issues and may trigger session limits.
+  intermediate:
+    internals:
+      blocks:
+      - type: paragraph
+        text: 'At thread start, JMeter evaluates User Defined Variables once (top to bottom, so a UDV can reference an earlier
+          one). Config elements of the same type in scope are merged: an outer HTTP Request Defaults and an inner one combine,
+          with inner values winning. The CSV Data Set reads a line at the start of each iteration of the scope it is in, before
+          pre-processors run.'
+      - type: paragraph
+        text: Functions (`__P`, `__groovy`, `__time`, `__UUID`, `__Random`) are evaluated when the field is used. Prefer `__groovy`
+          over the older `__javaScript`, which is slower.
+    practical_implementation:
+      blocks:
+      - type: heading
+        text: Useful functions in config
+      - type: table
+        headers:
+        - Function
+        - Example
+        - Result
+        rows:
+        - - '`__P`'
+          - '`${__P(users,1)}`'
+          - Property with default
+        - - '`__UUID`'
+          - '`${__UUID()}`'
+          - Random UUID for idempotency keys
+        - - '`__time`'
+          - '`${__time(yyyyMMddHHmmss,)}`'
+          - Timestamp
+        - - '`__Random`'
+          - '`${__Random(1,100,)}`'
+          - Random integer
+        - - '`__groovy`'
+          - '`${__groovy(vars.get(''role'') == ''admin'')}`'
+          - Any expression
+        - - '`__threadNum`'
+          - '`${__threadNum}`'
+          - Thread number
+      - type: heading
+        text: Property files
+      - type: code
+        language: properties
+        caption: env/staging.properties (not run)
+        code: |
+          host=staging-api.example.test
+          port=443
+          users=50
+          loops=20
+      - type: code
+        language: bash
+        caption: Load a property file
+        code: |
+          jmeter -n -t books-journey.jmx -q env/staging.properties -l results.jtl
+    scenarios:
+      blocks:
+      - type: steps
+        items:
+        - title: Two users get each other's carts
+          text: Cookie Manager missing or in the wrong scope, or the app keys carts by a shared header. Check one Cookie Manager
+            at thread-group level.
+        - title: CSV has more rows than iterations
+          text: Fine; only the first rows are used. Fewer rows with recycle off and stopThread on ends threads early — check
+            the thread count in the log.
+        - title: Same test, different results in CI
+          text: A property default differs from CI flags; print properties with a Debug Sampler in a smoke run.
+    common_mistakes:
+      blocks:
+      - type: list
+        items:
+        - Commas inside CSV values without `quotedData=true`.
+        - Large CSV files loaded per thread ("Current thread" mode) wasting memory.
+        - Secrets in .jmx or CSV committed to git — pass them as properties from the CI secret store.
+    exercises_intermediate:
+      blocks:
+      - type: exercise
+        prompt: Pass a token from the setUp thread group to the main thread group.
+        solution: In setUp, a JSR223 PostProcessor does `props.put('adminToken', vars.get('token'))`; in the main group read
+          `${__P(adminToken)}`. Variables are per thread and would not carry over.
+    interview_questions:
+      blocks:
+      - type: qa
+        items:
+        - q: How do you parameterise environments in JMeter for CI?
+          a: Use `__P` properties with defaults in User Defined Variables, feed them from `-J` flags or a `-q` property file
+            per environment, and keep secrets in the CI secret store passed as properties.
+        - q: How does the Cookie Manager behave per thread?
+          a: Each thread has its own cookie store; with clearEachIteration each iteration starts with no cookies, like a fresh
+            browser.

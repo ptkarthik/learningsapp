@@ -1,0 +1,201 @@
+slug: rest-assured-given-when-then-anatomy
+title: 'REST Assured: The given / when / then Anatomy'
+summary: 'How a REST Assured test is built: what belongs in given(), when() and then(), how extract() hands values to the next step, and how static imports and base settings keep tests short.'
+baseDifficulty: intermediate
+estMinutes: 30
+technologies:
+- api-testing
+- java
+techVersionNote: REST Assured 7.0.0 (json-path-gpath, xml-path-gpath), Jackson 2.23.0, JUnit 6.1.3, Java 17+. Written for the API labs; not yet run (audit pending).
+provenance:
+  authorKind: ai
+  model: claude-opus-5-5
+  promptVersion: deep-api-2
+prerequisites:
+- slug: api-practice-labs-setup
+  strength: required
+- slug: rest-assured-api-testing
+  strength: recommended
+objectives:
+  beginner:
+  - Write a test using given/when/then correctly.
+  - Extract values from a response for later steps.
+  - Configure base URI, port and logging once.
+references:
+- url: https://github.com/rest-assured/rest-assured/wiki/Usage
+  title: REST Assured — Usage guide
+  publisher: REST Assured
+  isOfficial: true
+- url: https://rest-assured.io/docs/getting-started/
+  title: REST Assured — Getting started
+  publisher: REST Assured
+  isOfficial: true
+- url: https://docs.junit.org/current/user-guide/
+  title: JUnit User Guide
+  publisher: JUnit
+  isOfficial: true
+levels:
+  beginner:
+    what_is:
+      blocks:
+      - type: paragraph
+        text: 'REST Assured is a Java library for testing HTTP APIs. Its tests read like a sentence: **given** this request setup (headers, parameters, body, auth), **when** I call this method and path, **then** the response should have this status, these headers and this body. Each part returns an object that lets you continue the chain, so the whole test is one readable statement.'
+    why_exists:
+      blocks:
+      - type: heading
+        text: When a tester uses this
+      - type: list
+        items:
+        - Every REST Assured test you write — this is the basic shape.
+        - 'Reading other people''s tests in a framework: knowing which part does what speeds you up.'
+        - Splitting a long test into request, call, and checks when debugging.
+    simple_explanation:
+      blocks:
+      - type: table
+        caption: The three parts
+        headers:
+        - Part
+        - Returns
+        - Contains
+        rows:
+        - - '`given()`'
+          - '`RequestSpecification`'
+          - Headers, cookies, params, body, auth, content type, filters, config
+        - - '`when()`'
+          - '`RequestSender`'
+          - Nothing else — it marks the switch to sending
+        - - '`.get(path)` / `.post(...)` ...'
+          - '`Response`'
+          - The HTTP call itself
+        - - '`then()`'
+          - '`ValidatableResponse`'
+          - Status, header, cookie, body and time assertions
+        - - '`extract()`'
+          - '`ExtractableResponse`'
+          - Values you need afterwards (`path`, `header`, `as`, `response`)
+      - type: paragraph
+        text: '`given()` and `when()` are optional: `get("/products")` alone sends a request with the default settings. The base settings (`RestAssured.baseURI`, `port`, `basePath`) are static and apply to every request, which is why `LabTest` sets them once in `@BeforeAll`.'
+      - type: callout
+        tone: note
+        text: '`then()` assertions run in order and the first failure stops the test, but all `body(...)` checks passed in one call are reported together.'
+    practical_implementation:
+      blocks:
+      - type: paragraph
+        text: 'Start the API lab first (`node api-lab.mjs`, port 3461) — see *API Practice Labs: Setup*.'
+      - type: code
+        language: java
+        caption: src/test/java/com/example/api/AnatomyTest.java
+        code: |
+          package com.example.api;
+
+          import static io.restassured.RestAssured.*;
+          import static org.hamcrest.Matchers.*;
+          import static org.junit.jupiter.api.Assertions.*;
+
+          import io.restassured.response.Response;
+          import org.junit.jupiter.api.Test;
+
+          class AnatomyTest extends LabTest {
+
+              @Test // Example 1: the full chain
+              void fullChain() {
+                  given()
+                      .accept("application/json")
+                      .queryParam("category", "office")
+                  .when()
+                      .get("/products")
+                  .then()
+                      .statusCode(200)
+                      .contentType("application/json")
+                      .body("items.name", hasItems("Notebook", "Stapler"))
+                      .body("total", equalTo(2));
+              }
+
+              @Test // Example 2: the shortest form
+              void shortest() {
+                  get("/products/1").then().statusCode(200).body("name", equalTo("Desk lamp"));
+              }
+
+              @Test // Example 3: extract() hands a value to the next request
+              void extractAndChain() {
+                  int id = given().contentType("application/json")
+                          .body("{\"name\":\"Mug\",\"category\":\"home\",\"price\":4.5,\"stock\":3}")
+                      .when().post("/products")
+                      .then().statusCode(201)
+                      .extract().path("id");
+
+                  when().get("/products/{id}", id).then().body("name", equalTo("Mug"));
+              }
+
+              @Test // Example 4: keep the Response when you need several values
+              void keepTheResponse() {
+                  Response r = get("/products/1");
+                  assertEquals(200, r.statusCode());
+                  assertEquals("\"v1\"", r.header("ETag"));
+                  assertEquals("Desk lamp", r.path("name"));
+                  assertTrue(r.time() < 2000, "took " + r.time() + " ms");
+              }
+
+              @Test // Example 5: log only when something fails (set globally in LabTest too)
+              void logOnFailure() {
+                  given().log().ifValidationFails()
+                      .when().get("/products/2")
+                      .then().log().ifValidationFails()
+                      .statusCode(200);
+              }
+          }
+    common_mistakes:
+      blocks:
+      - type: list
+        items:
+        - '**Assertions in `given()`.** `given()` builds the request; checks go after `then()`.'
+        - '**Forgetting `then()` entirely.** `get("/x")` alone sends the request but checks nothing — the test always passes.'
+        - '**Building URLs by string concatenation.** Use path parameters `get("/products/{id}", id)` so values are encoded.'
+        - '**Calling `extract()` and then asserting on the extracted value with no status check.** Check the status first, so failures are clear.'
+        - '**Setting `RestAssured.baseURI` inside individual tests.** It is global state; set it once in a base class or use a specification.'
+    exercises_beginner:
+      blocks:
+      - type: exercise
+        prompt: Write a test that creates a product, extracts its `Location` header and checks that GET on that location returns the same name.
+        solution: |
+          ```java
+          @Test
+          void createThenFollowLocation() {
+              String location = given().contentType("application/json")
+                      .body("{\"name\":\"Lamp shade\",\"category\":\"home\",\"price\":8,\"stock\":1}")
+                  .when().post("/products")
+                  .then().statusCode(201).extract().header("Location");
+              get(location).then().statusCode(200).body("name", equalTo("Lamp shade"));
+          }
+          ```
+      - type: exercise
+        prompt: This test passes even when the API is down. Why, and how do you fix it? `@Test void t() { get("/products"); }`
+        solution: |
+          It has no `then()` assertions, and if the server is down REST Assured throws a connection error — but with the server up and returning 500, nothing is checked. Add `.then().statusCode(200)` and body checks.
+    interview_questions:
+      blocks:
+      - type: qa
+        items:
+        - q: What do given, when and then each hold?
+          a: 'given: request setup (headers, params, body, auth, filters). when: marks sending; followed by the HTTP method call. then: assertions on status, headers, cookies, body and time.'
+        - q: How do you pass a value from one response to the next request?
+          a: With `extract()` — `extract().path("id")`, `.header("Location")`, `.as(Product.class)` or `.response()` — stored in a variable and used in the next request.
+        - q: Where should base URI and port be configured?
+          a: Once — in a base class `@BeforeAll`, a RequestSpecification, or a configuration file read by the framework — not in each test.
+    topic_assessment:
+      blocks:
+      - type: qa
+        items:
+        - q: Which type does given() return?
+          a: RequestSpecification.
+        - q: Which method starts the assertion part?
+          a: '`then()`.'
+        - q: How do you get a JSON value out of a response?
+          a: '`extract().path("field")` or `response.path("field")`.'
+  intermediate:
+    interview_questions:
+      blocks:
+      - type: qa
+        items:
+        - q: Why can REST Assured static configuration be a problem with parallel tests?
+          a: Static fields such as `RestAssured.baseURI` or global filters are shared by all threads; tests that change them interfere. Use per-request specifications instead.

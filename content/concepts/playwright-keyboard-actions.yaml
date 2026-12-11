@@ -1,0 +1,323 @@
+slug: playwright-keyboard-actions
+title: Keyboard Actions in Playwright
+summary: Press keys and shortcuts with locator.press, submit with Enter, copy and paste with ControlOrMeta, drive focus with
+  Tab, and use page.keyboard for type, down/up and insertText — with what the page actually receives.
+baseDifficulty: intermediate
+estMinutes: 30
+technologies:
+- playwright
+- typescript
+techVersionNote: '@playwright/test 1.65.2 with bundled Chromium, Node.js 24, Windows 11; practice web (port 3450) and practice
+  widgets (port 3453) started by webServer. Examples run.'
+provenance:
+  authorKind: ai
+  model: claude-opus-5-5
+  promptVersion: deep-playwright-2
+prerequisites:
+- slug: playwright-role-locators
+  strength: recommended
+objectives:
+  beginner:
+  - Press keys and chords on an element.
+  - Use Tab and Enter like a keyboard user.
+  intermediate:
+  - Use keyboard.down/up and insertText.
+  - Write cross-platform shortcuts.
+references:
+- url: https://playwright.dev/docs/input
+  title: Actions
+  publisher: Playwright
+  isOfficial: true
+- url: https://playwright.dev/docs/actionability
+  title: Auto-waiting and actionability
+  publisher: Playwright
+  isOfficial: true
+- url: https://playwright.dev/docs/api/class-keyboard
+  title: Keyboard API
+  publisher: Playwright
+  isOfficial: true
+- url: https://playwright.dev/docs/api/class-locator#locator-press
+  title: locator.press
+  publisher: Playwright
+  isOfficial: true
+levels:
+  beginner:
+    what_is:
+      blocks:
+      - type: paragraph
+        text: '`locator.press(key)` focuses an element and presses a key or a chord such as `Shift+KeyA` or `ControlOrMeta+V`.
+          `page.keyboard` sends keys to whatever currently has focus: `press`, `type`, `down`, `up`, `insertText`.'
+    why_exists:
+      blocks:
+      - type: paragraph
+        text: 'Keyboard users, power users and screen-reader users depend on Enter, Escape, Tab and shortcuts. Many bugs live
+          there: a form that does not submit on Enter, a modal that does not close on Escape, a focus trap. Keyboard tests
+          are also accessibility tests.'
+    analogy:
+      blocks:
+      - type: paragraph
+        text: '`locator.press` is walking to a terminal and typing on it; `page.keyboard` is typing on whichever terminal
+          you happen to be standing at.'
+    simple_explanation:
+      blocks:
+      - type: table
+        headers:
+        - Key string
+        - Meaning
+        rows:
+        - - '`Enter`, `Escape`, `Tab`, `Backspace`, `ArrowLeft`, `Home`, `F2`'
+          - Named keys
+        - - '`a`, `KeyA`'
+          - A character / a physical key
+        - - '`Shift+KeyA`, `Alt+F4`'
+          - 'Chords: modifiers held while the last key is pressed'
+        - - '`ControlOrMeta+A`'
+          - Ctrl on Windows/Linux, Cmd on macOS
+    practical_implementation:
+      blocks:
+      - type: paragraph
+        text: 'Setup for every example in this lesson: one npm project with `@playwright/test`, the practice web shop (`practice-web.mjs`,
+          from the Selenium introduction lesson) and the practice widgets site (`practice-widgets.mjs`, published with the
+          Selenium deep-dive lessons) next to this config. `webServer` starts both. Install with `npm install` and `npx playwright
+          install chromium`, run with `npx playwright test`.'
+      - type: code
+        language: json
+        caption: package.json
+        code: |
+          {
+            "name": "playwright-deep-practice",
+            "private": true,
+            "scripts": {
+              "test": "playwright test"
+            },
+            "devDependencies": {
+              "@playwright/test": "1.65.2",
+              "@types/node": "26.6.11"
+            }
+          }
+      - type: code
+        language: typescript
+        caption: playwright.config.ts
+        code: |
+          import { defineConfig, devices } from '@playwright/test';
+
+          export default defineConfig({
+            testDir: './tests',
+            fullyParallel: true,
+            reporter: 'list',
+            use: { baseURL: 'http://localhost:3450', trace: 'retain-on-failure' },
+            webServer: [
+              { command: 'node practice-web.mjs', url: 'http://localhost:3450', env: { PORT: '3450' }, reuseExistingServer: !process.env.CI },
+              { command: 'node practice-widgets.mjs', url: 'http://localhost:3453', env: { PORT: '3453' }, reuseExistingServer: !process.env.CI },
+            ],
+            projects: [{ name: 'chromium', use: { ...devices['Desktop Chrome'] } }],
+          });
+      - type: paragraph
+        text: 'The beforeEach opens the key-logging page. Single keys and chords: the log shows the modifier keydowns on their
+          own ("Shift", "Control") followed by the combined key — exactly what the page''s keydown handler receives.'
+      - type: code
+        language: typescript
+        caption: 'Worked example 1 — locator.press: single keys and chords'
+        code: |
+          test('locator.press: single keys and chords', async ({ page }) => {
+            const input = page.getByLabel('Type here');
+            await input.press('a');
+            await input.press('Shift+KeyB');
+            await input.press('ArrowLeft');
+            await input.press('ControlOrMeta+A');
+            // modifier keys are logged on their own keydown too; Control on Windows/Linux, Meta on macOS
+            await expect(page.locator('#key-log')).toHaveText(/^a Shift Shift\+B ArrowLeft (Control|Meta) (Control|Meta)\+A$/);
+          });
+      - type: paragraph
+        text: Enter submits the search form; the URL and the page both show the query.
+      - type: code
+        language: typescript
+        caption: Worked example 2 — Enter submits a form
+        code: |
+          test('Enter submits a form', async ({ page }) => {
+            await page.getByLabel('Search (Enter submits)').fill('playwright');
+            await page.getByLabel('Search (Enter submits)').press('Enter');
+            await expect(page).toHaveURL(/q=playwright/);
+            await expect(page.locator('#submitted')).toHaveText('playwright');
+          });
+      - type: paragraph
+        text: Copy and paste inside the page with ControlOrMeta+A / C / V — no clipboard permission is needed for this in-page
+          round trip.
+      - type: code
+        language: typescript
+        caption: Worked example 3 — select all, copy and paste between fields
+        code: |
+          test('select all, copy and paste between fields', async ({ page }) => {
+            await page.getByLabel('Source').press('ControlOrMeta+A');
+            await page.getByLabel('Source').press('ControlOrMeta+C');
+            await page.getByLabel('Target').press('ControlOrMeta+V');
+            await expect(page.getByLabel('Target')).toHaveValue('copy me');
+          });
+      - type: paragraph
+        text: 'page.keyboard works on the focused element: `type`, holding Shift with `down`/`up` to select, and `insertText`,
+          which inserts without any key events — the last key logged is still "Shift+Home".'
+      - type: code
+        language: typescript
+        caption: 'Worked example 4 — page.keyboard acts on whatever has focus: type, down/up, insertText'
+        code: |
+          test('page.keyboard acts on whatever has focus: type, down/up, insertText', async ({ page }) => {
+            await page.getByLabel('Type here').focus();
+            await page.keyboard.type('hi');
+            await page.keyboard.down('Shift');
+            await page.keyboard.press('Home'); // Shift held: selects to the start
+            await page.keyboard.up('Shift');
+            await page.keyboard.insertText('replaced'); // input event only, no key events
+            await expect(page.getByLabel('Type here')).toHaveValue('replaced');
+            await expect(page.locator('#last-key')).toHaveText('Shift+Home');
+          });
+      - type: paragraph
+        text: 'Focus order: Tab and Shift+Tab move between fields; `blur()` removes focus. Asserting the focused element after
+          Tab is a cheap accessibility check.'
+      - type: code
+        language: typescript
+        caption: Worked example 5 — Tab order and focus/blur
+        code: |
+          test('Tab order and focus/blur', async ({ page }) => {
+            await page.getByLabel('Source').focus();
+            await page.keyboard.press('Tab');
+            await expect(page.getByLabel('Target')).toBeFocused();
+            await page.keyboard.press('Shift+Tab');
+            await expect(page.getByLabel('Source')).toBeFocused();
+            await page.getByLabel('Source').blur();
+            await expect(page.getByLabel('Source')).not.toBeFocused();
+          });
+      - type: paragraph
+        text: 'The complete file, ready to run:'
+      - type: code
+        language: typescript
+        caption: tests/keyboard.spec.ts
+        code: |
+          import { test, expect } from '@playwright/test';
+
+          const W = 'http://localhost:3453';
+
+          test.beforeEach(async ({ page }) => page.goto(`${W}/keys`));
+
+          test('locator.press: single keys and chords', async ({ page }) => {
+            const input = page.getByLabel('Type here');
+            await input.press('a');
+            await input.press('Shift+KeyB');
+            await input.press('ArrowLeft');
+            await input.press('ControlOrMeta+A');
+            // modifier keys are logged on their own keydown too; Control on Windows/Linux, Meta on macOS
+            await expect(page.locator('#key-log')).toHaveText(/^a Shift Shift\+B ArrowLeft (Control|Meta) (Control|Meta)\+A$/);
+          });
+
+          test('Enter submits a form', async ({ page }) => {
+            await page.getByLabel('Search (Enter submits)').fill('playwright');
+            await page.getByLabel('Search (Enter submits)').press('Enter');
+            await expect(page).toHaveURL(/q=playwright/);
+            await expect(page.locator('#submitted')).toHaveText('playwright');
+          });
+
+          test('select all, copy and paste between fields', async ({ page }) => {
+            await page.getByLabel('Source').press('ControlOrMeta+A');
+            await page.getByLabel('Source').press('ControlOrMeta+C');
+            await page.getByLabel('Target').press('ControlOrMeta+V');
+            await expect(page.getByLabel('Target')).toHaveValue('copy me');
+          });
+
+          test('page.keyboard acts on whatever has focus: type, down/up, insertText', async ({ page }) => {
+            await page.getByLabel('Type here').focus();
+            await page.keyboard.type('hi');
+            await page.keyboard.down('Shift');
+            await page.keyboard.press('Home'); // Shift held: selects to the start
+            await page.keyboard.up('Shift');
+            await page.keyboard.insertText('replaced'); // input event only, no key events
+            await expect(page.getByLabel('Type here')).toHaveValue('replaced');
+            await expect(page.locator('#last-key')).toHaveText('Shift+Home');
+          });
+
+          test('Tab order and focus/blur', async ({ page }) => {
+            await page.getByLabel('Source').focus();
+            await page.keyboard.press('Tab');
+            await expect(page.getByLabel('Target')).toBeFocused();
+            await page.keyboard.press('Shift+Tab');
+            await expect(page.getByLabel('Source')).toBeFocused();
+            await page.getByLabel('Source').blur();
+            await expect(page.getByLabel('Source')).not.toBeFocused();
+          });
+      - type: table
+        caption: When a tester uses these
+        headers:
+        - Technique
+        - When a tester uses it
+        - Typical failure
+        rows:
+        - - press Enter/Escape
+          - Submitting forms, closing dialogs
+          - Pressing on `page.keyboard` when nothing is focused
+        - - Shortcuts
+          - Editors, grids, admin tools
+          - Hard-coded `Control` breaks on macOS
+        - - Tab order
+          - Accessibility and form flow
+          - Pages with hidden focusable elements change the order between builds
+        - - insertText
+          - IME or paste-like input
+          - Expecting keydown handlers to run
+    common_mistakes:
+      blocks:
+      - type: list
+        items:
+        - Using `page.keyboard.type` without focusing the right element first.
+        - Writing `Ctrl+A` — the modifier is called `Control`.
+        - Forgetting `keyboard.up` after `down` — the key stays held for later actions.
+    exercises_beginner:
+      blocks:
+      - type: exercise
+        prompt: On `/keys`, press Escape in the input and assert the last key.
+        solution: '`await page.getByLabel(''Type here'').press(''Escape''); await expect(page.locator(''#last-key'')).toHaveText(''Escape'');`'
+      - type: exercise
+        prompt: Submit the search on `/keys` with Enter and assert the URL.
+        solution: '`fill` then `press(''Enter'')`, then `await expect(page).toHaveURL(/q=/);`'
+    topic_assessment:
+      blocks:
+      - type: qa
+        items:
+        - q: Which key name is Ctrl on Windows and Cmd on macOS?
+          a: '`ControlOrMeta`.'
+        - q: Does insertText fire keydown?
+          a: No, only an input event.
+        - q: Where do page.keyboard keys go?
+          a: To the element that currently has focus.
+  intermediate:
+    internals:
+      blocks:
+      - type: paragraph
+        text: Keys are dispatched through the browser's input pipeline, so default actions happen (Enter submits, Tab moves
+          focus, Ctrl+A selects). Each key name maps to a `key` and `code` pair; chords press modifiers down in order, the
+          key, then release in reverse — which is why a page logs the modifiers separately.
+    practical_implementation:
+      blocks:
+      - type: steps
+        items:
+        - title: Keyboard-only smoke test
+          text: 'Complete the main flow without the mouse: Tab, Space, Enter, arrows.'
+        - title: Shortcuts table
+          text: Data-drive shortcut tests from a list of key + expected effect.
+        - title: Focus assertions
+          text: '`toBeFocused` after each Tab to verify order.'
+    scenarios:
+      blocks:
+      - type: qa
+        items:
+        - q: A modal must close on Escape and return focus to the button that opened it.
+          a: Press Escape, assert the dialog is hidden and the opener `toBeFocused()`.
+        - q: Shortcut tests pass on Windows CI but fail on the macOS runner.
+          a: They use `Control`; switch to `ControlOrMeta`.
+    common_mistakes:
+      blocks:
+      - type: list
+        items:
+        - Testing shortcuts the browser itself owns (Ctrl+T, Ctrl+W) — they do not reach the page.
+    exercises_intermediate:
+      blocks:
+      - type: exercise
+        prompt: Select the word "copy" in the Source field using only the keyboard.
+        solution: Focus Source, press `Home`, hold Shift with `keyboard.down('Shift')`, press `ArrowRight` four times, `keyboard.up('Shift')`.

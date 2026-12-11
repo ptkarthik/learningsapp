@@ -1,0 +1,352 @@
+slug: selenium-file-download
+title: Selenium File Download — Download Folder Preferences, Waiting for the File and Checking Links over HTTP
+summary: Download files in Chrome to a folder you choose, wait until the download has really finished, check the file's content,
+  and when the browser is not the point, verify download links with an HTTP client.
+baseDifficulty: intermediate
+estMinutes: 30
+technologies:
+- selenium
+- java
+- python
+techVersionNote: Selenium 4.54.0 (Java and Python), JUnit 6.1.3, Surefire 3.6.1, Java 21 (release 17), pytest 9.2.0, Chrome
+  158 headless.
+provenance:
+  authorKind: ai
+  model: claude-opus-5-5
+  promptVersion: deep-selenium-1
+prerequisites:
+- slug: selenium-browser-options
+  strength: recommended
+- slug: selenium-practice-widgets-site
+  strength: recommended
+objectives:
+  beginner:
+  - Download a file to a chosen folder and wait for it.
+  intermediate:
+  - Verify downloads over HTTP and on Grid.
+references:
+- url: https://www.selenium.dev/documentation/webdriver/browsers/chrome/
+  title: Chrome specific functionality
+  publisher: Selenium
+  isOfficial: true
+- url: https://www.selenium.dev/documentation/grid/configuration/cli_options/
+  title: Grid CLI options (managed downloads)
+  publisher: Selenium
+  isOfficial: true
+levels:
+  beginner:
+    what_is:
+      blocks:
+      - type: paragraph
+        text: WebDriver has no download command. You configure the browser to save files to a known folder without asking,
+          click the link, then use plain Java or Python file code to wait for the file and read it.
+    why_exists:
+      blocks:
+      - type: paragraph
+        text: Reports, invoices and exports are business-critical. Testers must check that the file arrives, has the right
+          name and type, and contains the right data — not just that the link exists.
+    simple_explanation:
+      blocks:
+      - type: table
+        headers:
+        - Chrome preference
+        - Value
+        - Why
+        rows:
+        - - download.default_directory
+          - absolute folder path
+          - Where files go
+        - - download.prompt_for_download
+          - 'false'
+          - No Save As dialog
+      - type: steps
+        items:
+        - title: Configure
+          text: Set the prefs in ChromeOptions before starting the driver.
+        - title: Click
+          text: Click the download link or button.
+        - title: Wait
+          text: Poll until the file exists and no `.crdownload` (partial) file remains.
+        - title: Check
+          text: Read the file and assert its content.
+    practical_implementation:
+      blocks:
+      - type: callout
+        tone: note
+        text: 'Run the practice widgets site first (`node practice-widgets.mjs`, lesson selenium-practice-widgets-site). The
+          tests read its address from the `WIDGETS_URL` environment variable and default to http://localhost:3335. Java: `mvn
+          test -Dtest=ClassName`. Python: `pip install selenium pytest`, then `pytest tests/` from the project folder.'
+      - type: code
+        language: xml
+        caption: pom.xml
+        code: |
+          <?xml version="1.0" encoding="UTF-8"?>
+          <project xmlns="http://maven.apache.org/POM/4.0.0">
+            <modelVersion>4.0.0</modelVersion>
+            <groupId>com.example</groupId>
+            <artifactId>widget-tests</artifactId>
+            <version>1.0-SNAPSHOT</version>
+
+            <properties>
+              <maven.compiler.release>17</maven.compiler.release>
+              <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
+            </properties>
+
+            <dependencies>
+              <dependency>
+                <groupId>org.seleniumhq.selenium</groupId>
+                <artifactId>selenium-java</artifactId>
+                <version>4.54.0</version>
+                <scope>test</scope>
+              </dependency>
+              <dependency>
+                <groupId>org.junit.jupiter</groupId>
+                <artifactId>junit-jupiter</artifactId>
+                <version>6.1.3</version>
+                <scope>test</scope>
+              </dependency>
+            </dependencies>
+
+            <build>
+              <plugins>
+                <plugin>
+                  <groupId>org.apache.maven.plugins</groupId>
+                  <artifactId>maven-surefire-plugin</artifactId>
+                  <version>3.6.1</version>
+                </plugin>
+              </plugins>
+            </build>
+          </project>
+      - type: code
+        language: java
+        caption: src/test/java/com/example/widgets/WidgetsBase.java
+        code: |
+          package com.example.widgets;
+
+          import java.time.Duration;
+          import org.junit.jupiter.api.AfterEach;
+          import org.junit.jupiter.api.BeforeEach;
+          import org.openqa.selenium.WebDriver;
+          import org.openqa.selenium.chrome.ChromeDriver;
+          import org.openqa.selenium.chrome.ChromeOptions;
+          import org.openqa.selenium.support.ui.WebDriverWait;
+
+          /** Starts a headless Chrome for each test and points it at the practice widgets site. */
+          abstract class WidgetsBase {
+
+              static final String BASE_URL = System.getenv().getOrDefault("WIDGETS_URL", "http://localhost:3335");
+              WebDriver driver;
+              WebDriverWait wait;
+
+              ChromeOptions options() {
+                  return new ChromeOptions().addArguments("--headless=new", "--window-size=1280,900");
+              }
+
+              @BeforeEach
+              void startBrowser() {
+                  driver = new ChromeDriver(options());
+                  wait = new WebDriverWait(driver, Duration.ofSeconds(5));
+              }
+
+              @AfterEach
+              void quitBrowser() {
+                  if (driver != null) {
+                      driver.quit();
+                  }
+              }
+
+              void open(String path) {
+                  driver.get(BASE_URL + path);
+              }
+          }
+      - type: code
+        language: python
+        caption: tests/conftest.py
+        code: |
+          import os
+
+          import pytest
+          from selenium import webdriver
+          from selenium.webdriver.support.ui import WebDriverWait
+
+          BASE_URL = os.environ.get("WIDGETS_URL", "http://localhost:3335")
+
+
+          @pytest.fixture
+          def driver():
+              options = webdriver.ChromeOptions()
+              options.add_argument("--headless=new")
+              options.add_argument("--window-size=1280,900")
+              driver = webdriver.Chrome(options=options)
+              yield driver
+              driver.quit()
+
+
+          @pytest.fixture
+          def wait(driver):
+              return WebDriverWait(driver, 5)
+
+
+          @pytest.fixture
+          def open_page(driver):
+              return lambda path: driver.get(BASE_URL + path)
+      - type: code
+        language: java
+        caption: src/test/java/com/example/widgets/FileDownloadTest.java
+        code: |
+          package com.example.widgets;
+
+          import static org.junit.jupiter.api.Assertions.assertEquals;
+
+          import java.io.IOException;
+          import java.net.URI;
+          import java.net.http.HttpClient;
+          import java.net.http.HttpRequest;
+          import java.net.http.HttpResponse;
+          import java.nio.file.Files;
+          import java.nio.file.Path;
+          import java.time.Duration;
+          import java.util.Map;
+          import java.util.stream.Stream;
+          import org.junit.jupiter.api.Test;
+          import org.junit.jupiter.api.io.TempDir;
+          import org.openqa.selenium.By;
+          import org.openqa.selenium.chrome.ChromeDriver;
+          import org.openqa.selenium.chrome.ChromeOptions;
+          import org.openqa.selenium.support.ui.FluentWait;
+
+          class FileDownloadTest extends WidgetsBase {
+
+              @TempDir
+              Path tempDir;
+
+              @Test
+              void downloadIntoAKnownFolderAndWaitForTheFile() throws IOException {
+                  driver.quit();
+                  ChromeOptions options = options();
+                  options.setExperimentalOption("prefs", Map.of(
+                      "download.default_directory", tempDir.toAbsolutePath().toString(),
+                      "download.prompt_for_download", false));
+                  driver = new ChromeDriver(options);
+                  open("/download");
+
+                  driver.findElement(By.id("slow-link")).click();               // the server takes 2 s
+                  Path file = waitForDownload(tempDir, "slow-report.csv", Duration.ofSeconds(15));
+
+                  assertEquals("id,status\n1,done\n", Files.readString(file));
+              }
+
+              @Test
+              void checkADownloadLinkWithoutTheBrowser() throws Exception {
+                  open("/download");
+                  String href = driver.findElement(By.id("csv-link")).getDomProperty("href");
+
+                  HttpResponse<String> response = HttpClient.newHttpClient().send(
+                      HttpRequest.newBuilder(URI.create(href)).build(), HttpResponse.BodyHandlers.ofString());
+
+                  assertEquals(200, response.statusCode());
+                  assertEquals("attachment; filename=\"report.csv\"", response.headers().firstValue("Content-Disposition").orElseThrow());
+                  assertEquals("id,name\n1,Asha\n2,Ben\n", response.body());
+              }
+
+              /** Waits until the file exists and Chrome has finished writing it (no .crdownload file left). */
+              static Path waitForDownload(Path folder, String name, Duration timeout) {
+                  Path file = folder.resolve(name);
+                  return new FluentWait<>(folder)
+                      .withTimeout(timeout)
+                      .pollingEvery(Duration.ofMillis(200))
+                      .withMessage("download of " + name)
+                      .until(dir -> {
+                          try (Stream<Path> files = Files.list(dir)) {
+                              boolean partial = files.anyMatch(p -> p.toString().endsWith(".crdownload"));
+                              return !partial && Files.exists(file) ? file : null;
+                          } catch (IOException e) {
+                              return null;
+                          }
+                      });
+              }
+          }
+      - type: code
+        language: python
+        caption: tests/test_file_download.py
+        code: |
+          import time
+          import urllib.request
+
+          from selenium import webdriver
+          from selenium.webdriver.common.by import By
+
+          from conftest import BASE_URL
+
+
+          def test_download_into_a_folder(tmp_path):
+              options = webdriver.ChromeOptions()
+              options.add_argument("--headless=new")
+              options.add_experimental_option("prefs", {
+                  "download.default_directory": str(tmp_path),
+                  "download.prompt_for_download": False,
+              })
+              driver = webdriver.Chrome(options=options)
+              try:
+                  driver.get(BASE_URL + "/download")
+                  driver.find_element(By.ID, "csv-link").click()
+                  target = tmp_path / "report.csv"
+                  deadline = time.time() + 10
+                  while time.time() < deadline and (not target.exists() or list(tmp_path.glob("*.crdownload"))):
+                      time.sleep(0.2)
+                  assert target.read_text() == "id,name\n1,Asha\n2,Ben\n"
+              finally:
+                  driver.quit()
+
+
+          def test_check_a_download_link_over_http(driver, open_page):
+              open_page("/download")
+              href = driver.find_element(By.ID, "txt-link").get_property("href")
+              with urllib.request.urlopen(href) as response:
+                  assert response.status == 200
+                  assert response.headers["Content-Disposition"] == 'attachment; filename="notes.txt"'
+      - type: callout
+        tone: tip
+        text: 'When a tester uses this: Use the browser download when the test is about the user''s flow (button state, file
+          name the browser picks, downloads after login). Use an HTTP request to the link''s URL when you only need to check
+          the content — it is faster and works on Grid without extra set-up. Copy the session cookie into the HTTP request
+          when the download needs a login.'
+    common_mistakes:
+      blocks:
+      - type: list
+        items:
+        - '**Asserting right after the click** — the file is not there yet, or is still `report.csv.crdownload`.'
+        - '**Using a relative download folder** — Chrome needs an absolute path.'
+        - '**Sharing one download folder across parallel tests** — files overwrite each other; use a temporary folder per
+          test.'
+        - '**Expecting downloads on Grid to land on your machine** — they are on the node; use Grid managed downloads or HTTP.'
+        - '**A FluentWait that never ends** — always give it a timeout; it throws `TimeoutException` with your message.'
+    exercises_beginner:
+      blocks:
+      - type: exercise
+        prompt: Which link on /download opens in the browser instead of downloading, and why?
+        solution: '`#inline-link` — the server sends `Content-Disposition: inline`.'
+    topic_assessment:
+      blocks:
+      - type: qa
+        items:
+        - q: How do you know a Chrome download has finished?
+          a: The target file exists and there is no .crdownload file left in the folder.
+  intermediate:
+    internals:
+      blocks:
+      - type: paragraph
+        text: 'FluentWait is generic: here it polls a folder (a Path), not the driver. Selenium Grid 4 offers managed downloads:
+          set `se:downloadsEnabled` to true, and RemoteWebDriver can list, download and delete the node''s files with `getDownloadableFiles()`
+          and `downloadFile(name, targetDir)`.'
+    scenarios:
+      blocks:
+      - type: paragraph
+        text: An export button produced a CSV with a header row but no data when the user's filter included an apostrophe.
+          A download test that filtered by "O'Brien" and read the file caught it; the link check alone had always passed.
+    exercises_intermediate:
+      blocks:
+      - type: exercise
+        prompt: Extend the Java test to download notes.txt too and assert both files exist.
+        solution: 'Click #txt-link after the slow file, then call waitForDownload(tempDir, "notes.txt", Duration.ofSeconds(10))
+          and compare its content to `Remember to test the edge cases.\n`.'

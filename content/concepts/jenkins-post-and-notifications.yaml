@@ -1,0 +1,235 @@
+slug: jenkins-post-and-notifications
+title: 'Jenkins: post Conditions, Build Results and Notifications'
+summary: Use post always, success, failure, unstable, changed, fixed, regression, aborted and cleanup; understand SUCCESS
+  vs UNSTABLE vs FAILURE for test results; archive evidence and notify Slack, Teams or email only when it matters.
+baseDifficulty: intermediate
+estMinutes: 30
+technologies:
+- ci-cd
+techVersionNote: Examples not yet run. Written for Jenkins 2.580.3 LTS with declarative Pipeline, JUnit, Credentials Binding,
+  Timestamper, HTML Publisher and Allure plugins.
+provenance:
+  authorKind: ai
+  model: claude-opus-5-5
+  promptVersion: deep-devops-1
+prerequisites:
+- slug: jenkins-pipelines-for-testers
+  strength: recommended
+- slug: jenkins-pipeline-syntax
+  strength: recommended
+objectives:
+  beginner:
+  - Use post conditions to always publish results and clean up.
+  - Explain unstable vs failure.
+  intermediate:
+  - Notify on state changes only.
+  - Mark builds with catchError and unstable.
+references:
+- url: https://www.jenkins.io/doc/book/pipeline/syntax/
+  title: Pipeline Syntax
+  publisher: Jenkins
+  isOfficial: true
+- url: https://www.jenkins.io/doc/book/pipeline/syntax/#post
+  title: post section
+  publisher: Jenkins
+  isOfficial: true
+- url: https://www.jenkins.io/doc/pipeline/steps/workflow-basic-steps/
+  title: Basic steps (catchError, unstable, archiveArtifacts)
+  publisher: Jenkins
+  isOfficial: true
+levels:
+  beginner:
+    what_is:
+      blocks:
+      - type: paragraph
+        text: '`post` runs steps after a stage or the whole pipeline depending on the result. The result is SUCCESS (green),
+          UNSTABLE (yellow — usually test failures recorded by `junit`), FAILURE (red — a step failed), ABORTED or NOT_BUILT.'
+    why_exists:
+      blocks:
+      - type: paragraph
+        text: Reports, evidence and cleanup must happen even (especially) when tests fail, and notifications should tell people
+          about changes, not spam them every night.
+      - type: callout
+        tone: tip
+        text: Publish JUnit and screenshots always, tear down the environment in cleanup, notify the channel when the nightly
+          goes from green to red and again when it is fixed.
+        title: When a tester uses this
+    analogy:
+      blocks:
+      - type: paragraph
+        text: 'The end-of-shift routine: always fill in the log book, call the supervisor only if something broke or was repaired,
+          and always lock up.'
+    simple_explanation:
+      blocks:
+      - type: table
+        headers:
+        - Condition
+        - Runs when
+        rows:
+        - - '`always`'
+          - Every time
+        - - '`success` / `failure` / `unstable` / `aborted`'
+          - Result is that
+        - - '`changed`'
+          - Result differs from the previous build
+        - - '`fixed`'
+          - Now SUCCESS, previous was FAILURE/UNSTABLE
+        - - '`regression`'
+          - Now worse than the previous result
+        - - '`unsuccessful`'
+          - Anything but SUCCESS
+        - - '`cleanup`'
+          - Last, after all other post conditions
+    practical_implementation:
+      blocks:
+      - type: heading
+        text: Worked example — evidence, notifications, cleanup
+      - type: code
+        language: groovy
+        caption: Jenkinsfile (post section and helpers)
+        code: |
+          pipeline {
+              agent { label 'linux && docker' }
+              stages {
+                  stage('Start environment') {
+                      steps { sh 'docker compose up -d --wait' }
+                  }
+                  stage('API tests') {
+                      steps {
+                          // test failures make the build UNSTABLE via junit, not FAILURE
+                          sh 'mvn -B verify -Papi -Dmaven.test.failure.ignore=true'
+                      }
+                  }
+                  stage('Lint test code') {
+                      steps {
+                          // a lint failure should not stop the pipeline, but should be visible
+                          catchError(buildResult: 'SUCCESS', stageResult: 'UNSTABLE') {
+                              sh 'mvn -B checkstyle:check'
+                          }
+                      }
+                  }
+              }
+              post {
+                  always {
+                      junit testResults: 'target/failsafe-reports/*.xml', allowEmptyResults: true
+                      archiveArtifacts artifacts: 'target/screenshots/**, target/logs/**', allowEmptyArchive: true
+                      sh 'docker compose logs --no-color > compose.log || true'
+                      archiveArtifacts artifacts: 'compose.log', allowEmptyArchive: true
+                  }
+                  regression {
+                      slackSend channel: '#qa-alerts', color: 'danger',
+                          message: "Tests got worse: ${env.JOB_NAME} #${env.BUILD_NUMBER} is ${currentBuild.currentResult} (${env.BUILD_URL})"
+                  }
+                  fixed {
+                      slackSend channel: '#qa-alerts', color: 'good',
+                          message: "Back to green: ${env.JOB_NAME} #${env.BUILD_NUMBER}"
+                  }
+                  failure {
+                      emailext to: 'qa-team@example.test', subject: "FAILED: ${env.JOB_NAME} #${env.BUILD_NUMBER}",
+                          body: "Console: ${env.BUILD_URL}console", attachLog: true
+                  }
+                  cleanup {
+                      sh 'docker compose down -v || true'
+                      cleanWs()                                  // Workspace Cleanup plugin
+                  }
+              }
+          }
+      - type: callout
+        tone: note
+        text: '`slackSend` needs the Slack Notification plugin, `emailext` the Email Extension plugin, `cleanWs` the Workspace
+          Cleanup plugin. Without them use `deleteDir()` and the core `mail` step.'
+      - type: table
+        headers:
+        - Result
+        - Typical cause in a test pipeline
+        rows:
+        - - SUCCESS
+          - All steps passed, all tests passed
+        - - UNSTABLE
+          - '`junit` recorded failed tests, or `unstable(''msg'')` was called'
+        - - FAILURE
+          - A step exited non-zero (compile error, environment down)
+        - - ABORTED
+          - Timeout or a user stopped it
+    common_mistakes:
+      blocks:
+      - type: list
+        items:
+        - Publishing JUnit only in `success` — the report is missing exactly when you need it.
+        - Notifying on every failure of a nightly that has been red for a week — people mute the channel.
+        - Cleaning the workspace in `always` before `archiveArtifacts` has run (put cleanup in `cleanup`).
+        - Letting `mvn test` fail the step so the build is red (FAILURE) instead of yellow (UNSTABLE), mixing test failures
+          with infrastructure failures.
+    exercises_beginner:
+      blocks:
+      - type: exercise
+        prompt: Send a message only when the build turns red after being green.
+        solution: '`post { regression { … } }` (or `changed` combined with a result check).'
+      - type: exercise
+        prompt: Always tear down the Docker environment.
+        solution: '`post { cleanup { sh ''docker compose down -v || true'' } }`.'
+    interview_questions:
+      blocks:
+      - type: qa
+        items:
+        - q: Unstable vs failed build?
+          a: 'Unstable: the pipeline ran but tests failed (recorded by junit). Failed: a step itself failed — usually build
+            or environment problems.'
+    topic_assessment:
+      blocks:
+      - type: qa
+        items:
+        - q: Which post condition runs last?
+          a: '`cleanup`.'
+        - q: What does `fixed` mean?
+          a: This build succeeded and the previous one was failed or unstable.
+  intermediate:
+    internals:
+      blocks:
+      - type: paragraph
+        text: '`currentBuild.currentResult` is the result so far; it can only get worse during a build (SUCCESS → UNSTABLE
+          → FAILURE). `junit` sets UNSTABLE when it finds failures. `catchError` and `warnError` catch a step''s failure and
+          set build/stage results you choose; `unstable(''reason'')` marks the stage yellow with a message shown in the UI.'
+    practical_implementation:
+      blocks:
+      - type: code
+        language: groovy
+        caption: Fail the build if more than 5% of tests failed
+        code: |
+          post {
+              always {
+                  script {
+                      def r = junit testResults: 'target/failsafe-reports/*.xml'
+                      def failRate = r.totalCount ? (r.failCount * 100.0 / r.totalCount) : 0
+                      echo "Pass ${r.passCount}, fail ${r.failCount}, skip ${r.skipCount}"
+                      if (failRate > 5) {
+                          error "Failure rate ${failRate.round(1)}% is above 5%"
+                      }
+                  }
+              }
+          }
+    scenarios:
+      blocks:
+      - type: qa
+        items:
+        - q: Nightly is red every day because of one known flaky test and nobody looks any more.
+          a: Quarantine the test with a ticket, notify only on regression/fixed, and show the quarantined count in the build
+            description.
+    common_mistakes:
+      blocks:
+      - type: list
+        items:
+        - '`error` inside `post always` before archiving evidence — order matters.'
+    exercises_intermediate:
+      blocks:
+      - type: exercise
+        prompt: Mark a stage yellow with a message if the response-time budget file reports breaches, without failing the
+          build.
+        solution: In `script`, read the file and call `unstable("${n} endpoints over budget")`.
+    interview_questions:
+      blocks:
+      - type: qa
+        items:
+        - q: How do you avoid notification fatigue from CI?
+          a: Notify on state change (regression/fixed), route to the owning team, include the failing tests and a link to
+            evidence.

@@ -1,0 +1,221 @@
+slug: http-get-and-head-methods
+title: 'HTTP GET and HEAD: Reading Resources Safely'
+summary: What GET and HEAD mean, why they must never change data, and how to test single resources, lists with query parameters, HEAD responses and caching-related headers.
+baseDifficulty: intermediate
+estMinutes: 30
+technologies:
+- http
+- api-testing
+- java
+techVersionNote: HTTP/1.1 semantics per RFC 9110. Examples use curl and REST Assured 7.0.0 against the API lab (Node 18+). Not yet run (audit pending).
+provenance:
+  authorKind: ai
+  model: claude-opus-5-5
+  promptVersion: deep-api-2
+prerequisites:
+- slug: api-practice-labs-setup
+  strength: required
+- slug: http-basics
+  strength: required
+objectives:
+  beginner:
+  - Explain safe and idempotent for GET and HEAD.
+  - Test GET for one resource, a list and a missing resource.
+  - Test that HEAD returns GET's headers without a body.
+  intermediate:
+  - Prove a GET has no side effects.
+  - Use HEAD to check existence and size cheaply.
+references:
+- url: https://www.rfc-editor.org/rfc/rfc9110
+  title: RFC 9110 — HTTP Semantics
+  publisher: IETF
+  isOfficial: true
+- url: https://developer.mozilla.org/en-US/docs/Web/HTTP
+  title: MDN — HTTP reference
+  publisher: Mozilla
+  isOfficial: false
+levels:
+  beginner:
+    what_is:
+      blocks:
+      - type: paragraph
+        text: '**GET** asks the server for a representation of a resource: one product, a list of orders, a file. **HEAD** is identical, except the server sends only the status line and headers, never the body. Both are **safe** (they must not change anything on the server) and **idempotent** (asking twice is the same as asking once). Clients, caches, browsers and crawlers rely on this: they prefetch, retry and cache GET requests freely.'
+    why_exists:
+      blocks:
+      - type: heading
+        text: When a tester uses this
+      - type: list
+        items:
+        - 'Every read endpoint: single resource, lists, search, reports, downloads.'
+        - Checking a 404 for missing ids and a 400 for invalid query parameters.
+        - 'HEAD: checking that a file exists or how large it is without downloading it, and checking headers such as ETag or Content-Length.'
+        - 'Security reviews: a GET that changes state (for example `GET /orders/5/cancel`) is a defect — any crawler or prefetch can trigger it.'
+    simple_explanation:
+      blocks:
+      - type: table
+        caption: GET versus HEAD
+        headers:
+        - ''
+        - GET
+        - HEAD
+        rows:
+        - - Body in response
+          - 'Yes'
+          - No (never)
+        - - Headers
+          - All
+          - The same as GET would send
+        - - Safe / idempotent
+          - Yes / Yes
+          - Yes / Yes
+        - - Request body
+          - Not used; avoid it
+          - Not used
+        - - Typical status
+          - 200, 304, 404
+          - 200, 304, 404
+      - type: paragraph
+        text: 'Query parameters filter, sort and page a GET: `GET /products?category=office&sort=-price&page=1&size=5`. They are part of the URL, so they appear in logs and browser history — never put secrets in them.'
+      - type: code
+        language: text
+        caption: 'Raw HTTP: GET and HEAD of the same product'
+        code: |+
+          GET /products/1 HTTP/1.1            HEAD /products/1 HTTP/1.1
+          Host: localhost:3461                Host: localhost:3461
+
+          HTTP/1.1 200 OK                     HTTP/1.1 200 OK
+          ETag: "v1"                          ETag: "v1"
+          Content-Type: application/json      Content-Type: application/json
+          Content-Length: 69                  Content-Length: 69
+
+          {"id":1,"name":"Desk lamp",...}     (no body)
+
+    practical_implementation:
+      blocks:
+      - type: paragraph
+        text: 'Start the API lab first (`node api-lab.mjs`, port 3461) — see *API Practice Labs: Setup*.'
+      - type: code
+        language: java
+        caption: src/test/java/com/example/api/GetAndHeadTest.java
+        code: |+
+          package com.example.api;
+
+          import static io.restassured.RestAssured.given;
+          import static io.restassured.RestAssured.when;
+          import static org.hamcrest.Matchers.*;
+
+          import io.restassured.response.Response;
+          import org.junit.jupiter.api.Test;
+
+          class GetAndHeadTest extends LabTest {
+
+              @Test // Example 1: one resource
+              void getOneProduct() {
+                  when().get("/products/1")
+                      .then().statusCode(200)
+                      .contentType("application/json")
+                      .body("id", equalTo(1))
+                      .body("name", equalTo("Desk lamp"));
+              }
+
+              @Test // Example 2: a list with query parameters
+              void getFilteredSortedList() {
+                  given().queryParam("category", "electronics").queryParam("sort", "-price")
+                      .when().get("/products")
+                      .then().statusCode(200)
+                      .body("items.name", contains("Headphones", "USB-C cable"))
+                      .body("total", equalTo(2));
+              }
+
+              @Test // Example 3: a missing resource
+              void getUnknownIdIs404() {
+                  when().get("/products/999")
+                      .then().statusCode(404)
+                      .contentType("application/problem+json")
+                      .body("title", equalTo("Product not found"));
+              }
+
+              @Test // Example 4: HEAD has GET's headers and no body
+              void headMatchesGetWithoutBody() {
+                  Response get = when().get("/products/1");
+                  when().head("/products/1")
+                      .then().statusCode(200)
+                      .header("ETag", get.header("ETag"))
+                      .header("Content-Length", get.header("Content-Length"))
+                      .body(emptyString());
+              }
+
+              @Test // Example 5: GET is safe — reading twice changes nothing
+              void getHasNoSideEffects() {
+                  String first = when().get("/products").asString();
+                  when().get("/products/1");
+                  when().head("/products/2");
+                  String second = when().get("/products").asString();
+                  org.junit.jupiter.api.Assertions.assertEquals(first, second);
+              }
+          }
+
+    common_mistakes:
+      blocks:
+      - type: list
+        items:
+        - '**Only testing that GET returns 200.** Check the body, the content type and at least one header.'
+        - '**Ignoring HEAD.** Frameworks sometimes return a body or wrong headers for HEAD; proxies and download managers use it.'
+        - '**Sending a body with GET.** Many servers and proxies drop it; APIs must not depend on it.'
+        - '**GET endpoints that change data.** Report them — prefetching browsers and link checkers will trigger them.'
+    exercises_beginner:
+      blocks:
+      - type: exercise
+        prompt: Write a test that `GET /products?size=2&page=3` returns exactly two items and `page` equals 3.
+        solution: |
+          ```java
+          @Test
+          void thirdPageOfTwo() {
+              given().queryParam("size", 2).queryParam("page", 3)
+                  .when().get("/products")
+                  .then().statusCode(200)
+                  .body("items", hasSize(2))
+                  .body("page", equalTo(3));
+          }
+          ```
+      - type: exercise
+        prompt: Use HEAD to check that product 3 exists and product 300 does not.
+        solution: |
+          ```java
+          @Test
+          void headForExistence() {
+              when().head("/products/3").then().statusCode(200);
+              when().head("/products/300").then().statusCode(404);
+          }
+          ```
+    interview_questions:
+      blocks:
+      - type: qa
+        items:
+        - q: What does it mean that GET is safe?
+          a: It must not change server state. Clients and intermediaries may repeat, prefetch or cache it, so any side effect would happen unexpectedly.
+        - q: What is the difference between GET and HEAD?
+          a: HEAD returns the same status and headers as GET but no body. It is used to check existence, size or freshness cheaply.
+        - q: Where should filters for a list endpoint go?
+          a: In query parameters, e.g. `?category=office&sort=-price`, not in a request body.
+    topic_assessment:
+      blocks:
+      - type: qa
+        items:
+        - q: Is HEAD idempotent?
+          a: Yes, like GET.
+        - q: What should HEAD's body be?
+          a: Empty.
+        - q: Which status for a GET of an id that does not exist?
+          a: 404 Not Found.
+  intermediate:
+    scenarios:
+      blocks:
+      - type: paragraph
+        text: A product page in a mobile app showed old prices. The tester compared GET and HEAD and found HEAD returned an old ETag from a cache layer, so the app thought its copy was fresh. The fix aligned the cache keys; a test now compares HEAD and GET headers.
+    interview_questions:
+      blocks:
+      - type: qa
+        items:
+        - q: How would you prove a GET endpoint has no side effects?
+          a: Snapshot the relevant state (lists, counts, audit logs), call the GET several times, and compare the state afterwards; also check no write events or emails were produced.

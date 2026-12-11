@@ -1,0 +1,265 @@
+slug: jmeter-jsr223-groovy
+title: 'JMeter: JSR223 Elements and Groovy Scripting'
+summary: 'Script what built-in elements cannot do: JSR223 PreProcessors to build request bodies, PostProcessors for paging
+  logic, Assertions for complex checks, the `vars`, `props`, `prev`, `ctx` and `log` objects, and the performance rules for
+  Groovy in JMeter.'
+baseDifficulty: intermediate
+estMinutes: 30
+technologies:
+- performance-testing
+- java
+techVersionNote: JMeter 5.6.3 (Java 21, eclipse-temurin:21-jre) in Docker 29.10.1, non-GUI mode against the practice API;
+  plans run on 2026-12-07.
+provenance:
+  authorKind: ai
+  model: claude-opus-5-5
+  promptVersion: deep-devops-1
+prerequisites:
+- slug: load-testing-with-jmeter
+  strength: recommended
+- slug: jmeter-controllers
+  strength: recommended
+objectives:
+  beginner:
+  - Use JSR223 pre/post-processors and assertions.
+  - Use vars, props, prev, ctx and log.
+  intermediate:
+  - Write efficient cached Groovy.
+  - Choose script vs built-in element.
+references:
+- url: https://jmeter.apache.org/usermanual/component_reference.html#JSR223_PreProcessor
+  title: JSR223 PreProcessor
+  publisher: Apache JMeter
+  isOfficial: true
+- url: https://jmeter.apache.org/usermanual/best-practices.html#jsr223
+  title: 'Best practices: JSR223 and Groovy'
+  publisher: Apache JMeter
+  isOfficial: true
+- url: https://groovy-lang.org/documentation.html
+  title: Groovy documentation
+  publisher: Apache Groovy
+  isOfficial: true
+levels:
+  beginner:
+    what_is:
+      blocks:
+      - type: paragraph
+        text: '**JSR223 elements** run scripts (Groovy by default) at a point in the test: before a sampler (PreProcessor),
+          after it (PostProcessor), as an assertion, a timer, a sampler or a listener. They see the test through bound objects.'
+    why_exists:
+      blocks:
+      - type: paragraph
+        text: 'Some logic is clumsy with GUI elements: building JSON, computing the next page, checking nested structures,
+          picking data by rules.'
+      - type: callout
+        tone: tip
+        text: Building request bodies from data, paging, custom assertions and passing values between thread groups.
+        title: When a tester uses this
+    analogy:
+      blocks:
+      - type: paragraph
+        text: Built-in elements are kitchen appliances; a JSR223 element is a knife — you can do anything with it, but you
+          should use the blender when a blender exists.
+    simple_explanation:
+      blocks:
+      - type: table
+        headers:
+        - Object
+        - What
+        - Example
+        rows:
+        - - '`vars`'
+          - Thread variables
+          - '`vars.put(''offset'',''0'')`, `vars.get(''token'')`'
+        - - '`props`'
+          - JMeter properties (global)
+          - '`props.put(''adminToken'', t)`'
+        - - '`prev`'
+          - Previous SampleResult
+          - '`prev.getResponseCode()`, `prev.getResponseDataAsString()`'
+        - - '`sampler`'
+          - Current sampler (pre-processor)
+          - '`sampler.addArgument(...)`'
+        - - '`ctx`'
+          - JMeterContext
+          - '`ctx.getThreadNum()`'
+        - - '`log`'
+          - Logger to jmeter.log
+          - '`log.info(''x'')`'
+        - - '`AssertionResult`'
+          - In assertions
+          - '`setFailure(true)`'
+    practical_implementation:
+      blocks:
+      - type: paragraph
+        text: All examples use one test plan, `books-journey.jmx`, against the practice books API from the API testing lessons
+          (running in a container named `ddo-api` on port 3480, on a Docker network `ddo-perf`). JMeter itself runs from a
+          small image so every reader gets the same version.
+      - type: heading
+        text: Worked example 1 — build a JSON body (PreProcessor)
+      - type: code
+        language: xml
+        caption: JSR223 PreProcessor under POST /books
+        code: |
+          <JSR223PreProcessor guiclass="TestBeanGUI" testclass="JSR223PreProcessor" testname="JSR223 PreProcessor: build body">
+            <stringProp name="scriptLanguage">groovy</stringProp>
+            <stringProp name="cacheKey">true</stringProp>
+            <stringProp name="script">def body = [title: "Load book ${ctx.getThreadNum()}-${vars.getIteration()}", author: 'JMeter', year: 2026]
+          vars.put('bookJson', groovy.json.JsonOutput.toJson(body))</stringProp>
+          </JSR223PreProcessor>
+          <hashTree/>
+      - type: paragraph
+        text: '`JsonOutput.toJson` escapes quotes and special characters correctly — string concatenation does not. The sampler''s
+          body is just `${bookJson}`.'
+      - type: heading
+        text: Worked example 2 — paging logic (PostProcessor)
+      - type: code
+        language: xml
+        caption: JSR223 PostProcessor under GET /books page
+        code: |
+          <JSR223PostProcessor guiclass="TestBeanGUI" testclass="JSR223PostProcessor" testname="JSR223 PostProcessor: next offset">
+            <stringProp name="scriptLanguage">groovy</stringProp>
+            <stringProp name="cacheKey">true</stringProp>
+            <stringProp name="script">def page = new groovy.json.JsonSlurper().parseText(prev.getResponseDataAsString())
+          int next = page.offset + page.limit
+          vars.put('offset', next &gt;= page.total ? 'done' : next.toString())</stringProp>
+          </JSR223PostProcessor>
+          <hashTree/>
+      - type: heading
+        text: Worked example 3 — assertion
+      - type: code
+        language: xml
+        caption: JSR223 Assertion
+        code: |
+          <JSR223Assertion guiclass="TestBeanGUI" testclass="JSR223Assertion" testname="JSR223 Assertion: id matches">
+            <stringProp name="scriptLanguage">groovy</stringProp>
+            <stringProp name="cacheKey">true</stringProp>
+            <stringProp name="script">def book = new groovy.json.JsonSlurper().parseText(prev.getResponseDataAsString())
+          if (prev.getResponseCode() != '200' || book.id.toString() != vars.get('bookId')) {
+              AssertionResult.setFailure(true)
+              AssertionResult.setFailureMessage("expected book ${vars.get('bookId')}, got ${prev.getResponseCode()} ${book}")
+          }</stringProp>
+          </JSR223Assertion>
+          <hashTree/>
+      - type: code
+        language: bash
+        caption: Run the plan in non-GUI mode, write results and the HTML dashboard
+        code: |
+          docker build -t ddo-jmeter:5.6.3 .
+          docker run --rm --network ddo-perf -v "$PWD:/work" ddo-jmeter:5.6.3 \
+            -n -t books-journey.jmx -Jhost=ddo-api -Jport=3480 -Jusers=3 -Jloops=4 \
+            -l results.jtl -e -o report
+      - type: code
+        language: text
+        caption: Last summariser line of the run
+        code: |
+          summary =     91 in 00:00:04 =   21.6/s Avg:     3 Min:     1 Max:   105 Err:     0 (0.00%)
+      - type: paragraph
+        text: 4 books created with titles like `Load book 3-1` (thread 3, iteration 1) and deleted again; 24 page requests
+          — the paging logic stopped correctly every time.
+      - type: callout
+        tone: warning
+        text: 'Inside a JSR223 script never write `${var}` in the code to read JMeter variables: JMeter substitutes it before
+          compiling, so every value creates a new script to compile and the cache is useless. Use `vars.get(''var'')`. (Our
+          Groovy strings such as `"${vars.get(''bookId'')}"` are Groovy interpolation inside the script, not JMeter syntax.)'
+    common_mistakes:
+      blocks:
+      - type: list
+        items:
+        - Using BeanShell or JavaScript — much slower than Groovy.
+        - Writing `${var}` into script code (breaks caching).
+        - '"Cache compiled script" unticked.'
+        - Heavy work (file IO, big parsing) per sample on the load generator.
+        - Using JSR223 Sampler for setup logic so it shows up as a measured request.
+    exercises_beginner:
+      blocks:
+      - type: exercise
+        prompt: Create a unique email per iteration in a PreProcessor.
+        solution: '`vars.put(''email'', "user_${ctx.getThreadNum()}_${vars.getIteration()}_${System.currentTimeMillis()}@example.test")`'
+      - type: exercise
+        prompt: Log the response code of a failed sample.
+        solution: 'JSR223 PostProcessor: `if (!prev.isSuccessful()) log.warn("${prev.getSampleLabel()} -> ${prev.getResponseCode()}")`'
+    interview_questions:
+      blocks:
+      - type: qa
+        items:
+        - q: Why Groovy instead of BeanShell?
+          a: Groovy in JSR223 is compiled and cached, so it is many times faster; BeanShell is interpreted on every call and
+            is deprecated for performance work.
+        - q: vars vs props in a script?
+          a: vars are per thread; props are global and shared across threads and thread groups.
+        - q: What is `prev`?
+          a: The SampleResult of the sampler that just ran (in post-processors and assertions).
+    topic_assessment:
+      blocks:
+      - type: qa
+        items:
+        - q: How do you read a JMeter variable in Groovy correctly?
+          a: '`vars.get(''name'')`, not `${name}` in the script text.'
+        - q: Which class safely builds JSON in Groovy?
+          a: '`groovy.json.JsonOutput` (and JsonSlurper to parse).'
+        - q: Where do `log.info` messages go?
+          a: To jmeter.log (and the GUI log panel).
+  intermediate:
+    internals:
+      blocks:
+      - type: paragraph
+        text: JSR223 uses the javax.script API. With a cache key ("Cache compiled script if available"), JMeter compiles Groovy
+          once into a Java class and reuses it for every thread and iteration — so the script text must be constant. Bound
+          objects are injected as script variables per execution.
+      - type: paragraph
+        text: '`__groovy()` functions in fields are also compiled and cached when the expression text is constant.'
+    practical_implementation:
+      blocks:
+      - type: heading
+        text: Share data between thread groups
+      - type: code
+        language: groovy
+        caption: setUp group PostProcessor (not run)
+        code: |
+          props.put('adminToken', vars.get('token'))
+      - type: code
+        language: text
+        caption: Main group header
+        code: |
+          Authorization: Bearer ${__P(adminToken)}
+      - type: heading
+        text: Load a JSON file once (not run)
+      - type: code
+        language: groovy
+        caption: 'JSR223 in setUp: parse once, share read-only'
+        code: |
+          def products = new groovy.json.JsonSlurper().parse(new File('products.json'))
+          props.put('products', products)   // object property, read with props.get('products')
+      - type: paragraph
+        text: Objects in properties are shared by all threads — only read them, never modify, or you get race conditions.
+    scenarios:
+      blocks:
+      - type: steps
+        items:
+        - title: Load generator CPU at 100% with only 50 threads
+          text: A JSR223 element with `${...}` in code or caching off recompiles every sample. Fix and rerun.
+        - title: Random NullPointerException under load
+          text: Script assumes a field exists; extraction failed for some responses. Check `prev.isSuccessful()` and nulls
+            first.
+    common_mistakes:
+      blocks:
+      - type: list
+        items:
+        - Static mutable state in scripts shared by threads.
+        - Calling `Thread.sleep` in scripts instead of timers (not shown as idle time).
+    exercises_intermediate:
+      blocks:
+      - type: exercise
+        prompt: Rewrite `vars.put('url', '/books/${bookId}')` correctly.
+        solution: '`vars.put(''url'', "/books/${vars.get(''bookId'')}")` — Groovy GString interpolation of a vars lookup,
+          constant script text.'
+    interview_questions:
+      blocks:
+      - type: qa
+        items:
+        - q: How do you keep JSR223 scripts fast?
+          a: Groovy, caching on, no `${}` JMeter substitution in code, parse once, avoid IO per sample, and prefer built-in
+            elements where they exist.
+        - q: When is a JSR223 element the wrong choice?
+          a: When an extractor, assertion or controller does the job — they are faster and easier for others to read.

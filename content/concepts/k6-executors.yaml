@@ -1,0 +1,279 @@
+slug: k6-executors
+title: 'k6: Executors — Iterations, VUs and Arrival Rates'
+summary: The executor decides how k6 schedules virtual users and iterations. Learn all six built-in executors with a script
+  that runs each one, when to use closed (VU-based) vs open (arrival-rate) models, and how preAllocatedVUs and maxVUs work.
+baseDifficulty: intermediate
+estMinutes: 35
+technologies:
+- performance-testing
+- javascript
+techVersionNote: k6 2.4.0 (grafana/k6 image) in Docker 29.10.1 against the practice API; scripts run on 2026-12-07.
+provenance:
+  authorKind: ai
+  model: claude-opus-5-5
+  promptVersion: deep-devops-1
+prerequisites:
+- slug: load-testing-with-k6
+  strength: recommended
+objectives:
+  beginner:
+  - Name the k6 executors and what each controls.
+  - Pick an executor for a test goal.
+  intermediate:
+  - Size preAllocatedVUs/maxVUs.
+  - Explain dropped iterations.
+references:
+- url: https://grafana.com/docs/k6/latest/using-k6/scenarios/executors/
+  title: Executors
+  publisher: Grafana k6 docs
+  isOfficial: true
+- url: https://grafana.com/docs/k6/latest/using-k6/scenarios/concepts/open-vs-closed/
+  title: Open and closed models
+  publisher: Grafana k6 docs
+  isOfficial: true
+- url: https://grafana.com/docs/k6/latest/using-k6/scenarios/concepts/dropped-iterations/
+  title: Dropped iterations
+  publisher: Grafana k6 docs
+  isOfficial: true
+levels:
+  beginner:
+    what_is:
+      blocks:
+      - type: paragraph
+        text: 'A k6 **executor** is the scheduling engine of a scenario: it decides how many **virtual users (VUs)** run,
+          how many **iterations** of your function they do, or how many iterations **start per second**. `vus` + `duration`
+          in options is just shorthand for the `constant-vus` executor.'
+    why_exists:
+      blocks:
+      - type: paragraph
+        text: '"50 users for 10 minutes", "exactly 1000 orders" and "20 requests per second whatever happens" are different
+          tests. Executors express each precisely.'
+      - type: callout
+        tone: tip
+        text: Choosing the right shape for smoke (fixed iterations), load (ramping VUs or arrival rate), stress (ramping arrival
+          rate) and soak (constant for hours) tests.
+        title: When a tester uses this
+    analogy:
+      blocks:
+      - type: paragraph
+        text: VU executors are a fixed team of workers who each pick up the next job when they finish one; arrival-rate executors
+          are jobs arriving on a conveyor belt at a set speed — if workers are slow, the belt keeps going and work piles up.
+    simple_explanation:
+      blocks:
+      - type: table
+        headers:
+        - Executor
+        - You set
+        - Model
+        rows:
+        - - '`shared-iterations`'
+          - Total iterations shared by VUs
+          - Closed
+        - - '`per-vu-iterations`'
+          - Iterations each VU runs
+          - Closed
+        - - '`constant-vus`'
+          - VUs for a duration
+          - Closed
+        - - '`ramping-vus`'
+          - Stages of VU targets
+          - Closed
+        - - '`constant-arrival-rate`'
+          - Iterations started per time unit
+          - Open
+        - - '`ramping-arrival-rate`'
+          - Stages of rate targets
+          - Open
+      - type: callout
+        tone: warning
+        text: '`externally-controlled` (scale VUs from outside while running) is gone in k6 v2: our run with k6 2.4.0 failed
+          with `unknown executor type ''externally-controlled''`. Older articles still show it.'
+        title: Removed in k6 v2
+    practical_implementation:
+      blocks:
+      - type: paragraph
+        text: Examples run k6 from the official image against the practice books API (`ddo-api:3480` on the Docker network
+          `ddo-perf`; `localhost:3480` when run directly). `BASE_URL` is passed as an environment variable so the scripts
+          work in both places.
+      - type: heading
+        text: Worked example — every executor in one script
+      - type: paragraph
+        text: Each executor runs as its own **scenario**. k6 tags every metric with the scenario name, so thresholds on `iterations{scenario:…}`
+          prove what each executor did.
+      - type: code
+        language: javascript
+        caption: executors.js
+        code: |
+          // executors.js — every executor once, each as its own scenario, all against GET /health
+          import http from 'k6/http';
+
+          const BASE = __ENV.BASE_URL || 'http://localhost:3480';
+
+          export const options = {
+            scenarios: {
+              shared:   { executor: 'shared-iterations', vus: 5, iterations: 50, maxDuration: '10s' },
+              per_vu:   { executor: 'per-vu-iterations', vus: 5, iterations: 10, maxDuration: '10s' },
+              constant: { executor: 'constant-vus', vus: 3, duration: '3s' },
+              ramping:  { executor: 'ramping-vus', startVUs: 0, stages: [{ duration: '2s', target: 4 }, { duration: '1s', target: 0 }] },
+              arrival:  { executor: 'constant-arrival-rate', rate: 20, timeUnit: '1s', duration: '3s', preAllocatedVUs: 5, maxVUs: 10 },
+              ramp_arr: { executor: 'ramping-arrival-rate', startRate: 5, timeUnit: '1s', preAllocatedVUs: 5, maxVUs: 10,
+                          stages: [{ duration: '2s', target: 20 }, { duration: '1s', target: 20 }] },
+            },
+            thresholds: {
+              // one threshold per scenario: k6 tags every request with its scenario name
+              'iterations{scenario:shared}': ['count==50'],
+              'iterations{scenario:per_vu}': ['count==50'],
+              'iterations{scenario:arrival}': ['count>=58'],          // 20 per second for 3 s, whatever the response time
+              'http_req_failed': ['rate==0'],
+            },
+          };
+
+          export default function () {
+            http.get(`${BASE}/health`);
+          }
+      - type: code
+        language: bash
+        caption: Run with Docker
+        code: |
+          docker run --rm --network ddo-perf -v "$PWD:/scripts" -w /scripts \
+            -e BASE_URL=http://ddo-api:3480 grafana/k6:2.4.0 run executors.js
+      - type: table
+        headers:
+        - Scenario
+        - Result
+        rows:
+        - - shared (5 VUs, 50 iterations)
+          - exactly 50 iterations — threshold count==50 ok
+        - - per_vu (5 VUs × 10)
+          - exactly 50 iterations — threshold count==50 ok
+        - - arrival (20/s for 3 s)
+          - 61 iterations started — threshold count>=58 ok
+        - - all
+          - 13 079 requests, http_req_failed 0%
+        caption: Observed results
+      - type: paragraph
+        text: The VU-based scenarios ran as fast as the API allowed (thousands of iterations in seconds with no `sleep`).
+          The arrival-rate scenario started about 20 per second no matter how fast responses were — that is the open model.
+      - type: heading
+        text: Choosing
+      - type: table
+        headers:
+        - Goal
+        - Executor
+        rows:
+        - - Run the journey exactly N times (data setup, smoke)
+          - shared-iterations / per-vu-iterations
+        - - Typical load test with users and think time
+          - ramping-vus
+        - - Hit an SLA rate ("200 req/s at p95 < 300 ms")
+          - constant-arrival-rate
+        - - Find the breaking point
+          - ramping-arrival-rate
+        - - Soak
+          - constant-vus or constant-arrival-rate for hours
+    common_mistakes:
+      blocks:
+      - type: list
+        items:
+        - Using shared-iterations and expecting each VU to do the same number — fast VUs take more.
+        - No `sleep` in VU-based tests, so a few VUs produce stress-level traffic.
+        - 'Arrival-rate with too few `preAllocatedVUs`/`maxVUs`: k6 cannot start iterations and reports `dropped_iterations`.'
+        - Comparing a closed-model throughput number with production request rates.
+        - Copying `externally-controlled` examples into k6 v2.
+    exercises_beginner:
+      blocks:
+      - type: exercise
+        prompt: Run the login journey exactly 100 times with 10 VUs as fast as possible.
+        solution: '`{ executor: ''shared-iterations'', vus: 10, iterations: 100, maxDuration: ''5m'' }`.'
+      - type: exercise
+        prompt: Ramp from 0 to 50 VUs in 2 minutes, hold 10 minutes, ramp down 1 minute.
+        solution: '`ramping-vus` with `startVUs: 0, stages: [{duration:''2m'',target:50},{duration:''10m'',target:50},{duration:''1m'',target:0}]`.'
+    interview_questions:
+      blocks:
+      - type: qa
+        items:
+        - q: What is an executor in k6?
+          a: 'The scheduler of a scenario: it controls VUs and iterations. Six built-in types cover iteration counts, VU counts
+            and arrival rates.'
+        - q: Closed vs open model in k6?
+          a: 'VU executors are closed: a VU starts the next iteration only after finishing the last, so slow responses reduce
+            load. Arrival-rate executors are open: iterations start at the set rate regardless, which shows queueing under
+            slow responses.'
+        - q: What are dropped iterations?
+          a: In arrival-rate executors, iterations k6 should have started but could not because all VUs (up to maxVUs) were
+            busy. They mean the test did not reach the target rate.
+    topic_assessment:
+      blocks:
+      - type: qa
+        items:
+        - q: Which executor guarantees a request rate?
+          a: constant-arrival-rate (or ramping-arrival-rate).
+        - q: '`vus: 10, duration: ''1m''` uses which executor?'
+          a: constant-vus.
+        - q: Why did the arrival scenario do 61 iterations in 3 s at 20/s?
+          a: Start/end boundaries — about 20 per second plus one at the start; the rate is per time unit, not exact per window.
+  intermediate:
+    internals:
+      blocks:
+      - type: paragraph
+        text: Arrival-rate executors pre-create `preAllocatedVUs` and add VUs up to `maxVUs` when all are busy. Each iteration
+          needs a free VU; if none, the iteration is dropped and counted in `dropped_iterations`. VUs are independent JavaScript
+          runtimes (no shared memory), which is why data is shared with SharedArray and setup().
+      - type: paragraph
+        text: '`gracefulStop` (default 30 s) lets running iterations finish when a scenario ends; `ramping-vus` also has `gracefulRampDown`.'
+    practical_implementation:
+      blocks:
+      - type: heading
+        text: Sizing VUs for an arrival rate
+      - type: paragraph
+        text: 'VUs needed ≈ rate × iteration duration. For 50 iterations/s and iterations taking 1.2 s (requests + sleep):
+          ≈ 60 VUs; set `preAllocatedVUs: 60, maxVUs: 120` and add a threshold on dropped iterations.'
+      - type: code
+        language: javascript
+        caption: Breaking-point test (not run)
+        code: |
+          export const options = {
+            scenarios: {
+              stress: {
+                executor: 'ramping-arrival-rate', startRate: 10, timeUnit: '1s',
+                preAllocatedVUs: 50, maxVUs: 500,
+                stages: [{ duration: '5m', target: 200 }, { duration: '2m', target: 200 }],
+              },
+            },
+            thresholds: {
+              dropped_iterations: ['count<1'],
+              http_req_duration: [{ threshold: 'p(95)<500', abortOnFail: true, delayAbortEval: '30s' }],
+            },
+          };
+    scenarios:
+      blocks:
+      - type: steps
+        items:
+        - title: Target 100 req/s, actual 70 req/s, many dropped iterations
+          text: maxVUs too low for the response time. Raise maxVUs or reduce per-iteration time; check the load generator
+            CPU.
+        - title: Test ran 30 s longer than the duration
+          text: gracefulStop waiting for long iterations. Lower it or shorten iterations.
+        - title: Throughput flat while latency doubles
+          text: Closed-model executor; rerun with an arrival-rate executor to see the real queueing effect.
+    common_mistakes:
+      blocks:
+      - type: list
+        items:
+        - maxDuration too short for iteration-based executors — the test stops before all iterations complete.
+        - Huge maxVUs on a small load generator.
+    exercises_intermediate:
+      blocks:
+      - type: exercise
+        prompt: Model 30 checkouts per second with each checkout taking ~2 s including think time.
+        solution: '`constant-arrival-rate`, `rate: 30, timeUnit: ''1s''`, `preAllocatedVUs: 60`, `maxVUs: 120`, threshold
+          `dropped_iterations: [''count<1'']`.'
+    interview_questions:
+      blocks:
+      - type: qa
+        items:
+        - q: How do you convert production analytics into a k6 test?
+          a: Take peak requests or sessions per second, pick an arrival-rate executor at that rate, model think time inside
+            the iteration, and size VUs with rate × iteration time.
+        - q: Why might you still use ramping-vus?
+          a: When the goal is concurrent users (e.g. license or connection limits) or when matching a user-centric SLA.

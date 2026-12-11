@@ -1,0 +1,200 @@
+slug: git-stash
+title: 'Git: Stash — Parking Unfinished Work'
+summary: Save uncommitted changes with git stash push, list, apply, pop, drop and stash untracked files; what happens when
+  a pop conflicts and how to recover.
+baseDifficulty: beginner
+estMinutes: 25
+technologies:
+- git
+techVersionNote: Git 2.45.2. Every command was run in a scratch repository on 2026-12-07; commit hashes will differ on your
+  machine.
+provenance:
+  authorKind: ai
+  model: claude-opus-5-5
+  promptVersion: deep-devops-1
+prerequisites:
+- slug: git-basics
+  strength: recommended
+objectives:
+  beginner:
+  - Stash and restore work in progress, including untracked files.
+  - Name stashes and pick one from the list.
+  intermediate:
+  - Handle a conflicting stash pop.
+  - Turn a stash into a branch.
+references:
+- url: https://git-scm.com/docs/git-stash
+  title: git-stash
+  publisher: git-scm.com
+  isOfficial: true
+- url: https://git-scm.com/book/en/v2/Git-Tools-Stashing-and-Cleaning
+  title: 'Pro Git: Stashing and Cleaning'
+  publisher: git-scm.com
+  isOfficial: true
+levels:
+  beginner:
+    what_is:
+      blocks:
+      - type: paragraph
+        text: '`git stash` saves your uncommitted changes as a hidden commit and cleans the working tree, so you can switch
+          branches. `git stash pop` brings them back.'
+    why_exists:
+      blocks:
+      - type: paragraph
+        text: 'Testers are interrupted constantly: "can you verify the hotfix on release now?". Stash lets you leave half-written
+          tests without committing them.'
+      - type: callout
+        tone: tip
+        text: Switching to a release branch to verify a hotfix; pulling the latest `main` when you have local edits; testing
+          whether a failure is caused by your local changes.
+        title: When a tester uses this
+    analogy:
+      blocks:
+      - type: paragraph
+        text: Sweeping everything on your desk into a labelled drawer so a colleague can use the desk, then tipping the drawer
+          back out later.
+    simple_explanation:
+      blocks:
+      - type: table
+        headers:
+        - Command
+        - Effect
+        rows:
+        - - '`git stash push -m "msg"`'
+          - Stash tracked changes with a name
+        - - '`git stash push -u`'
+          - Also stash untracked files
+        - - '`git stash push -- path`'
+          - Stash only some paths
+        - - '`git stash list`'
+          - 'Show stashes: `stash@{0}` is newest'
+        - - '`git stash show -p stash@{1}`'
+          - See what a stash contains
+        - - '`git stash apply stash@{1}`'
+          - Restore, keep the stash
+        - - '`git stash pop`'
+          - Restore newest and delete it (kept if it conflicts)
+        - - '`git stash drop stash@{0}`'
+          - Delete one
+        - - '`git stash branch name`'
+          - New branch from where the stash was made, with the stash applied
+    practical_implementation:
+      blocks:
+      - type: heading
+        text: Worked example 1 — park, check, restore
+      - type: code
+        language: bash
+        caption: Stash tracked and untracked work
+        code: |
+          sed -i 's/TIMEOUT = 10/TIMEOUT = 12/' config.py; echo 'draft' > notes.txt
+          git stash push -u -m "retries wip"
+          git stash list; git status --short; echo "(clean after stash)"
+          git stash pop -q; git status --short
+      - type: code
+        language: text
+        caption: Output
+        code: |
+          Saved working directory and index state On main: retries wip
+          stash@{0}: On main: retries wip
+          (clean after stash)
+           M config.py
+          ?? notes.txt
+      - type: heading
+        text: Worked example 2 — a pop that conflicts
+      - type: paragraph
+        text: The stash changed the TIMEOUT line; meanwhile `main` changed the same line in a merge.
+      - type: code
+        language: bash
+        caption: Pop fails, stash is kept
+        code: |
+          git stash push -q -u -m "retries wip"
+          # ... main changes TIMEOUT in a merge ...
+          git stash pop 2>&1 | grep -i conflict; git status --short
+          git reset -q --hard; rm -f notes.txt     # give up on the pop
+          git stash list                           # the stash is still there
+      - type: code
+        language: text
+        caption: Output
+        code: |
+          CONFLICT (content): Merge conflict in config.py
+          UU config.py
+          ?? notes.txt
+          stash@{0}: On main: retries wip
+      - type: callout
+        tone: tip
+        text: Instead of giving up you can resolve the markers like any merge conflict, `git add` the file, then `git stash
+          drop` — a conflicting pop never drops the stash for you.
+    common_mistakes:
+      blocks:
+      - type: list
+        items:
+        - 'Forgetting `-u`: new test files are not stashed and travel with you to the other branch.'
+        - Keeping ten unnamed stashes for weeks — you will not remember what `stash@{7}` was. Name them, or commit to a WIP
+          branch.
+        - Running `git stash drop` after a conflicted pop that you did not finish resolving.
+    exercises_beginner:
+      blocks:
+      - type: exercise
+        prompt: Stash only `pages/LoginPage.java` and keep your other edits.
+        solution: '`git stash push -m "login wip" -- pages/LoginPage.java`.'
+      - type: exercise
+        prompt: Look inside the second-newest stash without applying it.
+        solution: '`git stash show -p stash@{1}`.'
+      - type: exercise
+        prompt: Prove a test failure comes from your local edits.
+        solution: '`git stash -u`, run the test (passes?), `git stash pop`, run again.'
+    interview_questions:
+      blocks:
+      - type: qa
+        items:
+        - q: '`stash apply` vs `stash pop`?'
+          a: Both restore; pop also deletes the stash when it applies cleanly.
+    topic_assessment:
+      blocks:
+      - type: qa
+        items:
+        - q: Which option includes untracked files?
+          a: '`-u` / `--include-untracked` (`-a` also includes ignored files).'
+        - q: Where does the newest stash appear in the list?
+          a: '`stash@{0}`.'
+  intermediate:
+    internals:
+      blocks:
+      - type: paragraph
+        text: A stash is a merge commit stored at `refs/stash`; its parents are the HEAD commit, a commit of the index and,
+          with `-u`, a commit of untracked files. The list is the reflog of `refs/stash`. Dropped stashes become unreachable
+          commits and can be found with `git fsck --unreachable | grep commit` until garbage collection removes them.
+    practical_implementation:
+      blocks:
+      - type: steps
+        items:
+        - title: Short interruptions
+          text: Stash with a name, switch, come back, pop.
+        - title: Long interruptions
+          text: Commit to a `wip/` branch instead; a commit is pushed, backed up and visible to CI.
+        - title: Stash is stale and conflicts
+          text: '`git stash branch wip/old-idea stash@{0}` applies it on the commit it was made from — no conflicts.'
+    scenarios:
+      blocks:
+      - type: qa
+        items:
+        - q: You dropped the wrong stash a minute ago.
+          a: '`git fsck --no-reflog | grep ''dangling commit''`, inspect with `git show`, then `git stash apply <hash>`.'
+    common_mistakes:
+      blocks:
+      - type: list
+        items:
+        - Using stash as long-term storage.
+        - Stashing with staged and unstaged changes to the same file and expecting `pop` to restore the staged split — use
+          `pop --index`.
+    exercises_intermediate:
+      blocks:
+      - type: exercise
+        prompt: Your stash no longer applies on the current main. Recover the work without resolving conflicts now.
+        solution: '`git stash branch wip/recovered` — creates a branch at the stash''s base commit and applies it cleanly.'
+    interview_questions:
+      blocks:
+      - type: qa
+        items:
+        - q: Is a stash pushed to the remote?
+          a: No. Stashes are local only; commit to a branch if you need a backup or a colleague needs the work.

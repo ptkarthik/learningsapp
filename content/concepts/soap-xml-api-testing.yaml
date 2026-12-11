@@ -1,0 +1,214 @@
+slug: soap-xml-api-testing
+title: 'SOAP API Testing: Envelopes, SOAPAction, Faults and XML Assertions'
+summary: How SOAP 1.1 services work, how to send a SOAP envelope with REST Assured, assert values with XmlPath and namespaces, and test faults, missing elements and wrong SOAPAction headers.
+baseDifficulty: intermediate
+estMinutes: 30
+technologies:
+- api-testing
+- java
+techVersionNote: SOAP 1.1 (W3C note) over HTTP; REST Assured 7.0.0 with xml-path-gpath on Java 17+. Not yet run (audit pending).
+provenance:
+  authorKind: ai
+  model: claude-opus-5-5
+  promptVersion: deep-api-2
+prerequisites:
+- slug: api-practice-labs-setup
+  strength: required
+- slug: rest-assured-xml-and-xmlpath
+  strength: recommended
+objectives:
+  beginner:
+  - Send a SOAP request with REST Assured.
+  - Assert SOAP responses with XmlPath.
+  - Test SOAP faults and bad requests.
+references:
+- url: https://www.w3.org/TR/2000/NOTE-SOAP-20000508/
+  title: Simple Object Access Protocol (SOAP) 1.1
+  publisher: W3C
+  isOfficial: true
+- url: https://www.w3.org/TR/soap12-part1/
+  title: SOAP Version 1.2 Part 1
+  publisher: W3C
+  isOfficial: true
+- url: https://github.com/rest-assured/rest-assured/wiki/Usage
+  title: REST Assured — Usage guide
+  publisher: REST Assured
+  isOfficial: true
+levels:
+  beginner:
+    what_is:
+      blocks:
+      - type: paragraph
+        text: '**SOAP** is an XML messaging protocol used by many banks, insurers, airlines and government systems. Every message is an **Envelope** with an optional Header and a **Body**. In SOAP 1.1 over HTTP, the request is a POST with `Content-Type: text/xml` and a **SOAPAction** header naming the operation. Errors are returned as a **Fault** element in the body, with HTTP status 500. A **WSDL** file describes the operations and message types.'
+    why_exists:
+      blocks:
+      - type: heading
+        text: When a tester uses this
+      - type: list
+        items:
+        - Enterprise integrations (payments, policies, bookings).
+        - Regression tests while a SOAP service is being replaced by REST.
+        - Checking faults are returned correctly for invalid requests.
+    simple_explanation:
+      blocks:
+      - type: code
+        language: xml
+        caption: GetStock request (SOAP 1.1)
+        code: |+
+          <?xml version="1.0" encoding="UTF-8"?>
+          <soap:Envelope xmlns:soap="http://schemas.xmlsoap.org/soap/envelope/" xmlns:inv="http://example.com/inventory">
+            <soap:Body>
+              <inv:GetStock>
+                <inv:sku>LAMP-1</inv:sku>
+              </inv:GetStock>
+            </soap:Body>
+          </soap:Envelope>
+
+      - type: table
+        caption: SOAP 1.1 versus 1.2
+        headers:
+        - ''
+        - SOAP 1.1
+        - SOAP 1.2
+        rows:
+        - - Content-Type
+          - '`text/xml`'
+          - '`application/soap+xml`'
+        - - Operation
+          - '`SOAPAction` header'
+          - '`action` parameter in Content-Type'
+        - - Envelope namespace
+          - '`http://schemas.xmlsoap.org/soap/envelope/`'
+          - '`http://www.w3.org/2003/05/soap-envelope`'
+        - - Fault codes
+          - '`soap:Client`, `soap:Server`'
+          - '`env:Sender`, `env:Receiver`'
+      - type: callout
+        tone: note
+        text: Tools such as SoapUI generate requests from a WSDL. In code-based suites you keep request templates as files and fill in values, as below.
+    practical_implementation:
+      blocks:
+      - type: paragraph
+        text: 'Start the protocols lab (`npm install` once, then `node protocols-lab.mjs`, port 3464) from API Practice Labs: Setup. Test classes extend `ProtocolsLabTest`, which resets the lab before each test. The SOAP endpoint is `POST /soap/inventory` with `SOAPAction: http://example.com/inventory/GetStock`; known SKUs are LAMP-1 and CABLE-2.'
+      - type: code
+        language: java
+        caption: src/test/java/com/example/api/SoapTest.java
+        code: |
+          package com.example.api;
+
+          import static io.restassured.RestAssured.*;
+          import static org.hamcrest.Matchers.*;
+          import static org.junit.jupiter.api.Assertions.*;
+
+          import org.junit.jupiter.api.Test;
+
+          class SoapTest extends ProtocolsLabTest {
+
+              static final String ACTION = "http://example.com/inventory/GetStock";
+
+              static String envelope(String inner) {
+                  return """
+                      <?xml version="1.0" encoding="UTF-8"?>
+                      <soap:Envelope xmlns:soap="http://schemas.xmlsoap.org/soap/envelope/" xmlns:inv="http://example.com/inventory">
+                        <soap:Body>%s</soap:Body>
+                      </soap:Envelope>""".formatted(inner);
+              }
+
+              static io.restassured.response.Response call(String action, String inner) {
+                  return given().contentType("text/xml; charset=utf-8").header("SOAPAction", action)
+                      .body(envelope(inner)).post("/soap/inventory");
+              }
+
+              @Test // Example 1: a successful call
+              void getStock() {
+                  call(ACTION, "<inv:GetStock><inv:sku>LAMP-1</inv:sku></inv:GetStock>").then()
+                      .statusCode(200)
+                      .contentType(startsWith("text/xml"))
+                      .body("Envelope.Body.GetStockResponse.sku", equalTo("LAMP-1"))
+                      .body("Envelope.Body.GetStockResponse.quantity", equalTo("12"));
+              }
+
+              @Test // Example 2: extract a number with XmlPath
+              void quantityAsNumber() {
+                  int qty = call(ACTION, "<inv:GetStock><inv:sku>CABLE-2</inv:sku></inv:GetStock>")
+                      .xmlPath().getInt("Envelope.Body.GetStockResponse.quantity");
+                  assertEquals(140, qty);
+              }
+
+              @Test // Example 3: unknown SKU is a Client fault with HTTP 500
+              void unknownSku() {
+                  call(ACTION, "<inv:GetStock><inv:sku>NOPE</inv:sku></inv:GetStock>").then()
+                      .statusCode(500)
+                      .body("Envelope.Body.Fault.faultcode", equalTo("soap:Client"))
+                      .body("Envelope.Body.Fault.faultstring", equalTo("Unknown sku NOPE"));
+              }
+
+              @Test // Example 4: missing element
+              void missingSku() {
+                  call(ACTION, "<inv:GetStock/>").then().statusCode(500)
+                      .body("Envelope.Body.Fault.faultstring", equalTo("sku is required"));
+              }
+
+              @Test // Example 5: wrong SOAPAction
+              void wrongAction() {
+                  call("http://example.com/inventory/DeleteEverything", "<inv:GetStock><inv:sku>LAMP-1</inv:sku></inv:GetStock>")
+                      .then().statusCode(500).body("Envelope.Body.Fault.faultstring", equalTo("Unknown SOAPAction"));
+              }
+
+              @Test // Example 6: request template from a file with a placeholder
+              void fromTemplate() throws Exception {
+                  String template = new String(getClass().getResourceAsStream("/soap/get-stock.xml").readAllBytes());
+                  given().contentType("text/xml; charset=utf-8").header("SOAPAction", ACTION)
+                      .body(template.replace("${sku}", "CABLE-2")).post("/soap/inventory")
+                      .then().statusCode(200).body("Envelope.Body.GetStockResponse.quantity", equalTo("140"));
+              }
+          }
+      - type: code
+        language: xml
+        caption: src/test/resources/soap/get-stock.xml
+        code: |+
+          <?xml version="1.0" encoding="UTF-8"?>
+          <soap:Envelope xmlns:soap="http://schemas.xmlsoap.org/soap/envelope/" xmlns:inv="http://example.com/inventory">
+            <soap:Body>
+              <inv:GetStock><inv:sku>${sku}</inv:sku></inv:GetStock>
+            </soap:Body>
+          </soap:Envelope>
+
+    common_mistakes:
+      blocks:
+      - type: list
+        items:
+        - '**Forgetting the SOAPAction header** (SOAP 1.1) — many servers return a fault or 500 without it.'
+        - '**Treating HTTP 500 as an automatic failure.** In SOAP 1.1, faults use 500 — assert the fault content.'
+        - '**Ignoring namespaces.** XmlPath matches local names by default, but XSD validation and some servers care about namespaces.'
+        - '**Hand-editing huge envelopes in tests.** Keep templates in files and replace placeholders.'
+    exercises_beginner:
+      blocks:
+      - type: exercise
+        prompt: Write a test for SKU `lamp-1` (lower case). What should a SOAP service do, and how do you decide?
+        solution: |
+          Check the WSDL/XSD and requirements: if SKUs are case-sensitive, expect a `soap:Client` fault "Unknown sku lamp-1" (what the lab does). If the spec says case-insensitive, expect quantity 12 and report the lab behaviour as a defect.
+      - type: exercise
+        prompt: 'Send the request with `Content-Type: application/json`. What does the lab do, and what would a stricter server do?'
+        solution: |
+          The lab only checks the SOAPAction and the XML text, so it still answers. A stricter server returns HTTP 415 or a fault; a test that sends the wrong content type documents which behaviour is expected.
+    interview_questions:
+      blocks:
+      - type: qa
+        items:
+        - q: What are the parts of a SOAP message?
+          a: Envelope (root), optional Header (metadata such as security), and Body (the request, response or Fault).
+        - q: How are errors reported in SOAP 1.1?
+          a: As a Fault element in the Body with faultcode and faultstring, normally with HTTP status 500.
+        - q: What is a WSDL?
+          a: An XML document describing a SOAP service's operations, messages, types and endpoint addresses; tools generate clients and requests from it.
+    topic_assessment:
+      blocks:
+      - type: qa
+        items:
+        - q: Header that names the operation in SOAP 1.1?
+          a: SOAPAction.
+        - q: Content-Type for SOAP 1.1?
+          a: text/xml.
+        - q: Element that carries errors?
+          a: Fault.

@@ -1,0 +1,186 @@
+slug: postman-variables-and-scopes
+title: 'Postman: Variables and Scopes (Global, Collection, Environment, Data, Local)'
+summary: How Postman resolves {{variables}}, the five scopes and their priority, initial versus current values, setting and reading variables in scripts, and keeping secrets out of shared collections.
+baseDifficulty: intermediate
+estMinutes: 30
+technologies:
+- api-testing
+- javascript
+techVersionNote: Postman v11 app, Newman 6.2.3 on Node.js 18+, collection format v2.1, practice books API. Not yet run (audit pending).
+provenance:
+  authorKind: ai
+  model: claude-opus-5-5
+  promptVersion: deep-api-2
+prerequisites:
+- slug: api-practice-labs-setup
+  strength: required
+- slug: postman-and-newman
+  strength: recommended
+objectives:
+  beginner:
+  - Use each variable scope for the right purpose.
+  - Predict which value wins when names clash.
+  - Set and read variables from scripts.
+references:
+- url: https://learning.postman.com/docs/sending-requests/variables/variables/
+  title: Postman — Variables
+  publisher: Postman
+  isOfficial: true
+- url: https://learning.postman.com/docs/tests-and-scripts/write-scripts/postman-sandbox-reference/overview/
+  title: Postman — Sandbox (pm) API reference
+  publisher: Postman
+  isOfficial: true
+levels:
+  beginner:
+    what_is:
+      blocks:
+      - type: paragraph
+        text: 'A **variable** is a named value written as `{{name}}` in URLs, headers and bodies, or read in scripts. Postman has five scopes. From **highest to lowest priority**: **local** (one request run, set in scripts), **data** (the current row of a CSV/JSON data file), **environment** (one target system such as local, staging), **collection** (shared by the collection), and **global** (the whole workspace). When the same name exists in several scopes, the highest-priority one wins.'
+    why_exists:
+      blocks:
+      - type: heading
+        text: When a tester uses this
+      - type: list
+        items:
+        - Switching the same collection between local, test and staging (environment variables).
+        - Passing ids and tokens between requests (collection or environment variables set in scripts).
+        - Data-driven runs (data variables).
+        - Temporary values for one request (local variables).
+    simple_explanation:
+      blocks:
+      - type: table
+        caption: Scopes
+        headers:
+        - Scope
+        - Lives in
+        - Set in a script
+        - Typical use
+        rows:
+        - - Local
+          - One request run
+          - '`pm.variables.set`'
+          - Temporary values, overriding others
+        - - Data
+          - Current data-file row
+          - 'read-only: `pm.iterationData.get`'
+          - Test inputs and expected results
+        - - Environment
+          - Selected environment
+          - '`pm.environment.set`'
+          - Base URLs, test users per system
+        - - Collection
+          - The collection
+          - '`pm.collectionVariables.set`'
+          - Ids and tokens shared by requests
+        - - Global
+          - Workspace
+          - '`pm.globals.set`'
+          - Rarely — values for every collection
+      - type: callout
+        tone: note
+        text: Each variable has an **initial value** (shared and exported with the collection or environment) and a **current value** (local to your Postman, not shared). Put secrets only in current values or a secret type variable, and never in initial values.
+      - type: code
+        language: text
+        caption: 'Resolution example: `{{baseUrl}}` defined in three scopes'
+        code: |+
+          global       baseUrl = http://localhost:9999
+          collection   baseUrl = http://localhost:3000
+          environment  baseUrl = http://localhost:3333    <- wins (higher than collection and global)
+          (a local or data variable called baseUrl would win over all three)
+
+    practical_implementation:
+      blocks:
+      - type: paragraph
+        text: Start the practice books API first (`node practice-api.mjs`, port 3333) — see API Testing Fundamentals. In Postman, create an environment `local` with `baseUrl` = `http://localhost:3333`, and use `{{baseUrl}}` in every request URL.
+      - type: code
+        language: javascript
+        caption: 'Pre-request script of a request: set and read variables'
+        code: |+
+          // Example 1: set values in different scopes
+          pm.globals.set("who", "global");
+          pm.collectionVariables.set("who", "collection");
+          pm.environment.set("who", "environment");
+
+          // pm.variables.get resolves using the priority rules
+          console.log(pm.variables.get("who"));        // environment
+
+          // Example 2: a local variable overrides everything, for this run only
+          pm.variables.set("who", "local");
+          console.log(pm.variables.get("who"));        // local
+
+      - type: code
+        language: javascript
+        caption: 'Tests tab of POST /auth/login: store the token for later requests'
+        code: |+
+          // Example 3: save a value from a response
+          pm.test("login works", () => pm.response.to.have.status(200));
+          const token = pm.response.json().token;
+          pm.collectionVariables.set("token", token);   // later requests use {{token}}
+
+      - type: code
+        language: text
+        caption: 'Example 4: using variables in a request'
+        code: |+
+          GET {{baseUrl}}/books?limit={{pageSize}}
+          Authorization: Bearer {{token}}
+
+      - type: code
+        language: javascript
+        caption: 'Example 5: clean up variables at the end of a run (last request''s Tests)'
+        code: |+
+          pm.collectionVariables.unset("token");
+          pm.environment.unset("createdBookId");
+
+      - type: code
+        language: javascript
+        caption: 'Example 6: a dynamic built-in variable and a unique name'
+        code: |+
+          // {{$guid}}, {{$timestamp}} and {{$randomInt}} are built-in dynamic variables usable in requests.
+          // In scripts, use pm.variables.replaceIn to resolve them:
+          const unique = pm.variables.replaceIn("book-{{$timestamp}}-{{$randomInt}}");
+          pm.variables.set("bookTitle", unique);
+
+    common_mistakes:
+      blocks:
+      - type: list
+        items:
+        - '**Secrets in initial values.** They are shared when you export or sync the collection.'
+        - '**Globals for everything.** Collisions between collections; prefer collection and environment scopes.'
+        - '**Forgetting the environment is not selected** (in the app or with Newman `-e`), so `{{baseUrl}}` stays unresolved.'
+        - '**Expecting `pm.environment.get` to return a data-file value.** Use `pm.iterationData.get` or `pm.variables.get`.'
+    exercises_beginner:
+      blocks:
+      - type: exercise
+        prompt: A request uses `{{limit}}`. The environment says 5, the data file row says 2, and a pre-request script does `pm.variables.set("limit", 1)`. Which value is sent?
+        solution: |
+          1 — the local variable has the highest priority, then data (2), then environment (5).
+      - type: exercise
+        prompt: Write a Tests script that stores the id of a created book in a collection variable and checks the Location header matches it.
+        solution: |
+          ```javascript
+          pm.test("201 created", () => pm.response.to.have.status(201));
+          const id = pm.response.json().id;
+          pm.collectionVariables.set("bookId", id);
+          pm.test("Location points to the new book", () =>
+            pm.expect(pm.response.headers.get("Location")).to.eql(`/books/${id}`));
+          ```
+    interview_questions:
+      blocks:
+      - type: qa
+        items:
+        - q: What is the order of variable priority in Postman?
+          a: Local, data, environment, collection, global (highest to lowest).
+        - q: Initial value versus current value?
+          a: The initial value is saved and shared with the collection/environment; the current value stays in your local Postman and is what requests use.
+        - q: Where would you keep the base URL?
+          a: In environment variables, one environment per target system.
+    topic_assessment:
+      blocks:
+      - type: qa
+        items:
+        - q: Which scope has the highest priority?
+          a: Local.
+        - q: How do you set a collection variable in a script?
+          a: '`pm.collectionVariables.set(name, value)`.'
+        - q: How do you resolve `{{$guid}}` inside a script?
+          a: '`pm.variables.replaceIn("{{$guid}}")`.'

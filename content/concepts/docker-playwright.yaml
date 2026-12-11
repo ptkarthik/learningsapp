@@ -1,0 +1,247 @@
+slug: docker-playwright
+title: Playwright in Docker
+summary: 'Run Playwright tests in the official mcr.microsoft.com/playwright image: matching versions, ipc host and init, bind-mounting
+  the project with a container-only node_modules, reaching the app by service name, and collecting reports.'
+baseDifficulty: intermediate
+estMinutes: 30
+technologies:
+- playwright
+- docker
+- typescript
+techVersionNote: 'Playwright 1.65.2 (image v1.65.2-noble), Node 24; Docker Engine 29.10.1, Compose v5.8.1. Run on 2026-12-07:
+  2 passed (chromium, firefox).'
+provenance:
+  authorKind: ai
+  model: claude-opus-5-5
+  promptVersion: deep-devops-1
+prerequisites:
+- slug: docker-compose
+  strength: recommended
+objectives:
+  beginner:
+  - Run a Playwright suite inside the official image.
+  - Point tests at an app in another container.
+  intermediate:
+  - Keep image and package versions in sync.
+  - Collect reports and traces from the container.
+references:
+- url: https://playwright.dev/docs/docker
+  title: Docker
+  publisher: playwright.dev
+  isOfficial: true
+- url: https://playwright.dev/docs/ci
+  title: Continuous Integration
+  publisher: playwright.dev
+  isOfficial: true
+- url: https://mcr.microsoft.com/en-us/artifact/mar/playwright/about
+  title: Playwright image on MCR
+  publisher: Microsoft
+  isOfficial: true
+levels:
+  beginner:
+    what_is:
+      blocks:
+      - type: paragraph
+        text: '`mcr.microsoft.com/playwright:v<version>-noble` is an Ubuntu image with Node, the browsers for that Playwright
+          version and all their OS libraries. You mount or copy your project in and run `npx playwright test`.'
+    why_exists:
+      blocks:
+      - type: paragraph
+        text: Browser OS dependencies are the most common reason a UI suite fails on a new CI agent. The image removes that,
+          and screenshots render identically everywhere — important for visual comparisons.
+      - type: callout
+        tone: tip
+        text: Running the suite in CI or reproducing a CI failure locally in exactly the same environment; generating visual
+          baselines that match CI.
+        title: When a tester uses this
+    analogy:
+      blocks:
+      - type: paragraph
+        text: A fully equipped test lab in a box, matched to the exact version of your test tools.
+    simple_explanation:
+      blocks:
+      - type: table
+        headers:
+        - Setting
+        - Why
+        rows:
+        - - Image tag = @playwright/test version
+          - Browsers must match the library version
+        - - '`ipc: host` / `--ipc=host`'
+          - Chromium uses shared memory; avoids crashes
+        - - '`init: true` / `--init`'
+          - Clean shutdown, no zombie processes
+        - - Anonymous volume for node_modules
+          - Linux dependencies stay in the container
+        - - '`BASE_URL=http://web:3480`'
+          - Service name of the app
+    practical_implementation:
+      blocks:
+      - type: code
+        language: json
+        caption: pw-tests/package.json
+        code: |
+          {
+            "name": "pw-docker-demo",
+            "private": true,
+            "scripts": { "test": "playwright test" },
+            "devDependencies": { "@playwright/test": "1.65.2" }
+          }
+      - type: code
+        language: typescript
+        caption: pw-tests/playwright.config.ts
+        code: |
+          import { defineConfig, devices } from '@playwright/test';
+
+          export default defineConfig({
+            testDir: './tests',
+            reporter: [['list'], ['junit', { outputFile: 'results/playwright-junit.xml' }]],
+            use: {
+              baseURL: process.env.BASE_URL ?? 'http://localhost:3486',
+              trace: 'retain-on-failure',
+            },
+            projects: [
+              { name: 'chromium', use: { ...devices['Desktop Chrome'] } },
+              { name: 'firefox', use: { ...devices['Desktop Firefox'] } },
+            ],
+          });
+      - type: code
+        language: typescript
+        caption: pw-tests/tests/login.spec.ts
+        code: |
+          import { test, expect } from '@playwright/test';
+
+          test('valid login shows welcome', async ({ page }) => {
+            await page.goto('/login');
+            await page.getByLabel('Username').fill('alice');
+            await page.getByLabel('Password').fill('alice-pass');
+            await page.getByTestId('login-button').click();
+            await expect(page.getByRole('status')).toHaveText('Welcome, alice!');
+          });
+      - type: heading
+        text: Worked example — the pw-tests service
+      - type: paragraph
+        text: 'The compose file from the Selenium Grid lesson also defines the Playwright runner:'
+      - type: code
+        language: yaml
+        caption: compose.yaml (pw-tests service)
+        code: |2
+            pw-tests:
+              image: mcr.microsoft.com/playwright:v1.65.2-noble   # browsers + OS libraries already installed
+              profiles: [tests]
+              working_dir: /work
+              ipc: host                                 # recommended for Chromium
+              init: true
+              environment:
+                BASE_URL: http://web:3480
+                CI: "true"
+              volumes:
+                - ./pw-tests:/work
+                - /work/node_modules                    # keep Linux node_modules inside the container
+              command: sh -c "npm install --no-audit --no-fund && npx playwright test"
+              depends_on:
+                web: { condition: service_healthy }
+      - type: code
+        language: bash
+        caption: Run
+        code: |
+          docker compose up -d --build --wait web
+          docker compose --profile tests run --rm pw-tests
+      - type: code
+        language: text
+        caption: Output
+        code: |
+          added 3 packages in 4s
+
+          Running 2 tests using 2 workers
+
+            ✓  1 [chromium] › tests/login.spec.ts:3:1 › valid login shows welcome (619ms)
+            ✓  2 [firefox] › tests/login.spec.ts:3:1 › valid login shows welcome (3.1s)
+
+            2 passed (6.5s)
+      - type: paragraph
+        text: The JUnit report lands in `pw-tests/results/playwright-junit.xml` on the host because the project folder is
+          bind-mounted.
+      - type: heading
+        text: Without compose
+      - type: code
+        language: bash
+        caption: docker run one-liner (app running on the host)
+        code: |
+          docker run --rm --init --ipc=host -v "$PWD:/work" -v /work/node_modules -w /work \
+            -e BASE_URL=http://host.docker.internal:3486 \
+            mcr.microsoft.com/playwright:v1.65.2-noble sh -c "npm ci && npx playwright test"
+    common_mistakes:
+      blocks:
+      - type: list
+        items:
+        - 'Image v1.65.2 with @playwright/test 1.66 in package.json: "Executable doesn''t exist" — keep them equal.'
+        - Sharing host `node_modules` (Windows binaries) with the Linux container.
+        - Visual baselines generated on Windows and compared in the Linux container — generate snapshots in the container.
+        - '`webServer` in the config starting the app on localhost inside the test container while the browser expects another
+          host.'
+    exercises_beginner:
+      blocks:
+      - type: exercise
+        prompt: Run only the firefox project in the container.
+        solution: Change the command to `npx playwright test --project=firefox`.
+      - type: exercise
+        prompt: Update the Playwright version everywhere.
+        solution: Change `@playwright/test` in package.json and the image tag together.
+    interview_questions:
+      blocks:
+      - type: qa
+        items:
+        - q: Why run Playwright in its Docker image in CI?
+          a: Pinned browsers and OS dependencies, identical rendering for screenshots, no agent setup.
+    topic_assessment:
+      blocks:
+      - type: qa
+        items:
+        - q: 'Why `ipc: host`?'
+          a: Chromium needs more shared memory than the container default.
+        - q: Where do reports end up?
+          a: In the mounted project folder on the host (or copy them out / upload as CI artifacts).
+  intermediate:
+    internals:
+      blocks:
+      - type: paragraph
+        text: The image contains browsers under `/ms-playwright` (`PLAYWRIGHT_BROWSERS_PATH`) for exactly one Playwright release;
+          the library looks up browser builds by revision number, which is why versions must match. The image runs as root
+          by default; for untrusted sites use `--user pwuser` with the seccomp profile documented by Playwright. Alternatively
+          run only the browser in Docker with `npx playwright run-server` and connect with `connectOptions.wsEndpoint`.
+    practical_implementation:
+      blocks:
+      - type: code
+        language: dockerfile
+        caption: Dockerfile — baking the suite into an image for CI
+        code: |
+          FROM mcr.microsoft.com/playwright:v1.65.2-noble
+          WORKDIR /suite
+          COPY package.json package-lock.json ./
+          RUN npm ci
+          COPY . .
+          CMD ["npx", "playwright", "test"]
+    scenarios:
+      blocks:
+      - type: qa
+        items:
+        - q: Screenshot comparisons fail only in CI by a few pixels.
+          a: Baselines were created on a developer laptop. Regenerate them in the same Docker image CI uses (`--update-snapshots`
+            inside the container).
+    common_mistakes:
+      blocks:
+      - type: list
+        items:
+        - Running a heavy parallel suite with the default worker count on a small container; set `workers` explicitly.
+    exercises_intermediate:
+      blocks:
+      - type: exercise
+        prompt: Make the container write traces only for failed tests and copy them to the host.
+        solution: '`trace: ''retain-on-failure''` in the config; `test-results/` is in the bind-mounted folder.'
+    interview_questions:
+      blocks:
+      - type: qa
+        items:
+        - q: How do you avoid flaky visual tests across machines?
+          a: Generate and compare snapshots in the same pinned Docker image, disable animations, mask dynamic areas.

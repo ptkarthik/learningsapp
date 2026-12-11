@@ -1,0 +1,214 @@
+slug: docker-containers-and-run-options
+title: 'Docker: Containers and docker run Options'
+summary: 'Start and manage containers with the docker run options testers use every day: -d, -p, -e, --name, --rm, --label,
+  --init, --network, -v, --entrypoint; plus ps, stop, start, restart and rm, and why a stop can take 10 seconds.'
+baseDifficulty: beginner
+estMinutes: 30
+technologies:
+- docker
+techVersionNote: Docker Engine 29.10.1, Compose v5.8.1 on Windows (Git Bash); node:24-alpine, python:3.13-slim, postgres:18.
+  All commands run on 2026-12-07.
+provenance:
+  authorKind: ai
+  model: claude-opus-5-5
+  promptVersion: deep-devops-1
+prerequisites:
+- slug: docker-for-testers
+  strength: recommended
+objectives:
+  beginner:
+  - Run a container detached with a port, env vars and a name.
+  - List, stop, start and remove containers.
+  intermediate:
+  - Understand exit codes 0, 1, 137 and 143.
+  - Use --init and --rm correctly.
+references:
+- url: https://docs.docker.com/reference/cli/docker/container/run/
+  title: docker container run
+  publisher: Docker Docs
+  isOfficial: true
+- url: https://docs.docker.com/reference/cli/docker/container/ls/
+  title: docker container ls
+  publisher: Docker Docs
+  isOfficial: true
+- url: https://docs.docker.com/engine/containers/run/
+  title: Running containers
+  publisher: Docker Docs
+  isOfficial: true
+levels:
+  beginner:
+    what_is:
+      blocks:
+      - type: paragraph
+        text: '`docker run` creates a container from an image and starts it. Options decide how it runs: in the background,
+          which ports are published, which environment variables and volumes it gets, and what happens when it stops.'
+    why_exists:
+      blocks:
+      - type: paragraph
+        text: Testers start databases, browsers, mock servers and the app under test in seconds, with exactly the settings
+          a test needs, and throw them away afterwards.
+      - type: callout
+        tone: tip
+        text: A throw-away Postgres for a database test, a Selenium standalone browser, WireMock for a third-party API, or
+          the app at a specific version for a regression check.
+        title: When a tester uses this
+    analogy:
+      blocks:
+      - type: paragraph
+        text: 'Booking a hotel room (container) from a room type (image): you choose which door number faces the street (port),
+          what is in the minibar (env vars) and whether housekeeping clears it when you leave (`--rm`).'
+    simple_explanation:
+      blocks:
+      - type: table
+        headers:
+        - Option
+        - Meaning
+        rows:
+        - - '`-d`'
+          - 'Detached: run in the background'
+        - - '`-p 3483:3480`'
+          - Publish container port 3480 on host port 3483
+        - - '`-e PORT=3480` / `--env-file f`'
+          - Environment variables
+        - - '`--name ref-api`'
+          - Fixed name instead of a random one
+        - - '`--rm`'
+          - Delete the container when it exits
+        - - '`--label k=v`'
+          - Metadata for filtering and cleanup
+        - - '`--init`'
+          - 'Small init process: forwards stop signals, reaps zombies'
+        - - '`--network net`'
+          - Attach to a network
+        - - '`-v src:dst[:ro]`'
+          - Volume or bind mount
+        - - '`--entrypoint sh`'
+          - Override the image's entrypoint
+        - - '`--shm-size=2g`'
+          - Bigger /dev/shm (browsers)
+        - - '`--memory 512m --cpus 1`'
+          - Resource limits
+    practical_implementation:
+      blocks:
+      - type: heading
+        text: Worked example 1 — run the API detached
+      - type: code
+        language: bash
+        caption: Run, check, call
+        code: |
+          docker run -d --name ref-api -p 3483:3480 -e PORT=3480 --label lesson=dcref practice-api:1.0 > /dev/null
+          sleep 4
+          docker ps --filter name=ref-api --format '{{.Names}} {{.Status}} {{.Ports}}'
+          curl -s localhost:3483/health; echo
+      - type: code
+        language: text
+        caption: Output
+        code: |
+          ref-api Up 5 seconds (healthy) 0.0.0.0:3483->3480/tcp, [::]:3483->3480/tcp
+          {"status":"ok"}
+      - type: heading
+        text: Worked example 2 — stop, start, remove
+      - type: code
+        language: bash
+        caption: Lifecycle
+        code: |
+          docker stop ref-api > /dev/null && docker ps -a --filter name=ref-api --format '{{.Names}} {{.Status}}'
+          docker start ref-api > /dev/null && docker restart -t 1 ref-api > /dev/null
+          docker rm -f ref-api > /dev/null
+          docker container prune -f --filter label=lesson=dcref
+      - type: code
+        language: text
+        caption: Output
+        code: |
+          ref-api Exited (137) 1 second ago
+          Total reclaimed space: 0B
+      - type: paragraph
+        text: 'Exit code **137** = killed (128 + SIGKILL 9). Node was PID 1 and ignored SIGTERM, so `docker stop` waited 10
+          seconds and killed it. Running with `--init` (or `init: true` in compose) passes SIGTERM on and the API stops at
+          once with a clean exit.'
+      - type: heading
+        text: Worked example 3 — one-shot containers
+      - type: code
+        language: bash
+        caption: Run a command and remove the container
+        code: |
+          docker run --rm alpine:3.25 sh -c 'echo hello from $(cat /etc/alpine-release)'
+          docker run --rm --network ref-net curlimages/curl:8.23.0 -s http://ref-api:3480/health
+    common_mistakes:
+      blocks:
+      - type: list
+        items:
+        - Publishing to a host port that is already used ("port is already allocated") — pick a free port or stop the other
+          container.
+        - Forgetting `--rm` for one-shot tools, leaving hundreds of exited containers.
+        - Passing secrets with `-e` on a shared machine — they show in `docker inspect`; use env files with restricted permissions
+          or secrets.
+        - Using `-p 3480` (random host port) and then hard-coding 3480 in tests.
+    exercises_beginner:
+      blocks:
+      - type: exercise
+        prompt: Start Postgres 18 for a test on host port 55481 with password qa-pass, named test-db.
+        solution: '`docker run -d --name test-db -p 55481:5432 -e POSTGRES_PASSWORD=qa-pass postgres:18`.'
+      - type: exercise
+        prompt: List only containers with label lesson=dcref, including stopped ones.
+        solution: '`docker ps -a --filter label=lesson=dcref`.'
+    interview_questions:
+      blocks:
+      - type: qa
+        items:
+        - q: What does exit code 137 mean?
+          a: The process was killed with SIGKILL — after a stop timeout or by the OOM killer. Check `OOMKilled` in `docker
+            inspect`.
+        - q: '`-p 8080:80` — which side is the host?'
+          a: Left is the host port, right is the container port.
+    topic_assessment:
+      blocks:
+      - type: qa
+        items:
+        - q: What does `--rm` do?
+          a: Removes the container automatically when it exits.
+        - q: How do you see stopped containers?
+          a: '`docker ps -a`.'
+  intermediate:
+    internals:
+      blocks:
+      - type: paragraph
+        text: A container is a process tree isolated with Linux namespaces (pid, net, mount, uts, ipc, user) and limited with
+          cgroups, running on the image layers plus a thin writable layer. On Windows and macOS, Docker Desktop runs these
+          in a small Linux VM, which is why bind mounts are slower and paths need care. `docker stop` sends SIGTERM, waits
+          (`-t`, default 10 s), then SIGKILL.
+    practical_implementation:
+      blocks:
+      - type: steps
+        items:
+        - title: Name and label
+          text: Every container a test starts gets a predictable name and a label, so cleanup can target only it.
+        - title: Bind ports to localhost
+          text: '`-p 127.0.0.1:3483:3480` when the service should not be reachable from the network.'
+        - title: Use --init
+          text: For Node/Python servers that do not handle SIGTERM themselves.
+        - title: Clean up in teardown
+          text: '`docker rm -f name` in an always-run step.'
+    scenarios:
+      blocks:
+      - type: qa
+        items:
+        - q: Tests intermittently fail with connection refused right after `docker run -d`.
+          a: The container is started but the service is not ready. Wait for a health check or poll the port before running
+            tests.
+    common_mistakes:
+      blocks:
+      - type: list
+        items:
+        - Assuming `docker restart` resets data — it keeps the writable layer; only a new container is clean.
+    exercises_intermediate:
+      blocks:
+      - type: exercise
+        prompt: Limit the API container to 128 MB and 0.5 CPU and check it.
+        solution: '`docker run -d --memory 128m --cpus 0.5 ...`, then `docker stats --no-stream`.'
+    interview_questions:
+      blocks:
+      - type: qa
+        items:
+        - q: Why is PID 1 special in a container?
+          a: It receives signals and must reap child processes; many apps do neither, so use `--init` or a proper entrypoint.

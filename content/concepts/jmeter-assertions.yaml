@@ -1,0 +1,299 @@
+slug: jmeter-assertions
+title: 'JMeter: Assertions — Response, JSON, Duration, Size and JSR223'
+summary: Assertions decide whether a sample passed. Use Response Assertion for codes and text, JSON Assertion for fields,
+  Duration Assertion for per-request limits, and JSR223 Assertions for anything else, while keeping the load generator light.
+baseDifficulty: intermediate
+estMinutes: 30
+technologies:
+- performance-testing
+- java
+techVersionNote: JMeter 5.6.3 (Java 21, eclipse-temurin:21-jre) in Docker 29.10.1, non-GUI mode against the practice API;
+  plans run on 2026-12-07.
+provenance:
+  authorKind: ai
+  model: claude-opus-5-5
+  promptVersion: deep-devops-1
+prerequisites:
+- slug: load-testing-with-jmeter
+  strength: recommended
+- slug: jmeter-extractors-and-correlation
+  strength: recommended
+objectives:
+  beginner:
+  - Add response code, text and JSON assertions.
+  - Read assertion failures in results.
+  intermediate:
+  - Write JSR223 assertions.
+  - Balance assertion cost and value.
+references:
+- url: https://jmeter.apache.org/usermanual/component_reference.html#assertions
+  title: Assertions
+  publisher: Apache JMeter
+  isOfficial: true
+- url: https://jmeter.apache.org/usermanual/component_reference.html#JSON_Assertion
+  title: JSON Assertion
+  publisher: Apache JMeter
+  isOfficial: true
+- url: https://jmeter.apache.org/usermanual/component_reference.html#JSR223_Assertion
+  title: JSR223 Assertion
+  publisher: Apache JMeter
+  isOfficial: true
+levels:
+  beginner:
+    what_is:
+      blocks:
+      - type: paragraph
+        text: An **assertion** checks a sample's response and marks it failed with a message. JMeter only checks HTTP status
+          < 400 by default — a 200 page that says "Error" counts as success unless you assert content.
+    why_exists:
+      blocks:
+      - type: paragraph
+        text: Fast wrong answers are not success. Under load, systems often return error pages, empty lists or cached fallbacks
+          with status 200.
+      - type: callout
+        tone: tip
+        text: Every important sampler in a load test gets at least a status and a content check, so the error rate in the
+          report is real.
+        title: When a tester uses this
+    analogy:
+      blocks:
+      - type: paragraph
+        text: Timing a waiter is pointless if you do not check that the plate has what you ordered.
+    simple_explanation:
+      blocks:
+      - type: table
+        headers:
+        - Assertion
+        - Checks
+        - Example
+        rows:
+        - - Response Assertion
+          - 'Code, message, headers, body, URL: contains/matches/equals/substring, NOT, OR'
+          - code equals 201
+        - - JSON Assertion
+          - JSONPath exists or equals a value/regex
+          - '`$.tokenType` = Bearer'
+        - - Duration Assertion
+          - Elapsed ≤ N ms
+          - '500'
+        - - Size Assertion
+          - Response size
+          - '> 0 bytes'
+        - - JSR223 Assertion
+          - Any Groovy logic
+          - id equals extracted id
+        - - XPath / HTML / XML Schema
+          - XML/HTML structure
+          - valid against XSD
+    practical_implementation:
+      blocks:
+      - type: paragraph
+        text: All examples use one test plan, `books-journey.jmx`, against the practice books API from the API testing lessons
+          (running in a container named `ddo-api` on port 3480, on a Docker network `ddo-perf`). JMeter itself runs from a
+          small image so every reader gets the same version.
+      - type: heading
+        text: Worked example 1 — status codes
+      - type: code
+        language: xml
+        caption: 'Response Assertion: code equals 201 (test_type 8 = Equals)'
+        code: |
+          <ResponseAssertion guiclass="AssertionGui" testclass="ResponseAssertion" testname="Status 201">
+            <collectionProp name="Asserion.test_strings">
+              <stringProp name="0">201</stringProp>
+            </collectionProp>
+            <stringProp name="Assertion.test_field">Assertion.response_code</stringProp>
+            <intProp name="Assertion.test_type">8</intProp>
+          </ResponseAssertion>
+          <hashTree/>
+      - type: paragraph
+        text: 'Test types are bit flags: 1 Matches, 2 Contains, 8 Equals, 16 Substring; add 4 for NOT and 32 for OR. In the
+          GUI you just tick the boxes.'
+      - type: heading
+        text: Worked example 2 — body content and JSON
+      - type: code
+        language: xml
+        caption: 'Response Assertion: body contains the author from CSV'
+        code: |
+          <ResponseAssertion guiclass="AssertionGui" testclass="ResponseAssertion" testname="Body contains the author">
+            <collectionProp name="Asserion.test_strings">
+              <stringProp name="0">${author}</stringProp>
+            </collectionProp>
+            <stringProp name="Assertion.test_field">Assertion.response_data</stringProp>
+            <intProp name="Assertion.test_type">2</intProp>
+          </ResponseAssertion>
+          <hashTree/>
+      - type: code
+        language: xml
+        caption: 'JSON Assertion: field equals value'
+        code: |
+          <JSONPathAssertion guiclass="JSONPathAssertionGui" testclass="JSONPathAssertion" testname="JSON Assertion: tokenType is Bearer">
+            <stringProp name="JSON_PATH">$.tokenType</stringProp>
+            <stringProp name="EXPECTED_VALUE">Bearer</stringProp>
+            <boolProp name="JSONVALIDATION">true</boolProp>
+            <boolProp name="EXPECT_NULL">false</boolProp>
+            <boolProp name="INVERT">false</boolProp>
+            <boolProp name="ISREGEX">false</boolProp>
+          </JSONPathAssertion>
+          <hashTree/>
+      - type: code
+        language: xml
+        caption: 'JSON Assertion: field exists (no value check)'
+        code: |
+          <JSONPathAssertion guiclass="JSONPathAssertionGui" testclass="JSONPathAssertion" testname="JSON Assertion: total exists">
+            <stringProp name="JSON_PATH">$.total</stringProp>
+            <stringProp name="EXPECTED_VALUE"></stringProp>
+            <boolProp name="JSONVALIDATION">false</boolProp>
+            <boolProp name="EXPECT_NULL">false</boolProp>
+            <boolProp name="INVERT">false</boolProp>
+            <boolProp name="ISREGEX">false</boolProp>
+          </JSONPathAssertion>
+          <hashTree/>
+      - type: heading
+        text: Worked example 3 — duration and custom logic
+      - type: code
+        language: xml
+        caption: Duration Assertion
+        code: |
+          <DurationAssertion guiclass="DurationAssertionGui" testclass="DurationAssertion" testname="Duration Assertion: under 500 ms">
+            <stringProp name="DurationAssertion.duration">500</stringProp>
+          </DurationAssertion>
+          <hashTree/>
+      - type: code
+        language: xml
+        caption: JSR223 Assertion (Groovy)
+        code: |
+          <JSR223Assertion guiclass="TestBeanGUI" testclass="JSR223Assertion" testname="JSR223 Assertion: id matches">
+            <stringProp name="scriptLanguage">groovy</stringProp>
+            <stringProp name="cacheKey">true</stringProp>
+            <stringProp name="script">def book = new groovy.json.JsonSlurper().parseText(prev.getResponseDataAsString())
+          if (prev.getResponseCode() != '200' || book.id.toString() != vars.get('bookId')) {
+              AssertionResult.setFailure(true)
+              AssertionResult.setFailureMessage("expected book ${vars.get('bookId')}, got ${prev.getResponseCode()} ${book}")
+          }</stringProp>
+          </JSR223Assertion>
+          <hashTree/>
+      - type: code
+        language: bash
+        caption: Run the plan in non-GUI mode, write results and the HTML dashboard
+        code: |
+          docker build -t ddo-jmeter:5.6.3 .
+          docker run --rm --network ddo-perf -v "$PWD:/work" ddo-jmeter:5.6.3 \
+            -n -t books-journey.jmx -Jhost=ddo-api -Jport=3480 -Jusers=3 -Jloops=4 \
+            -l results.jtl -e -o report
+      - type: code
+        language: text
+        caption: Last summariser line of the run
+        code: |
+          summary =     91 in 00:00:04 =   21.6/s Avg:     3 Min:     1 Max:   105 Err:     0 (0.00%)
+      - type: paragraph
+        text: Every assertion passed (Err 0). Assertion failures would appear in `results.jtl` with `success=false` and the
+          message in `failureMessage`, and in the dashboard's Errors table.
+    common_mistakes:
+      blocks:
+      - type: list
+        items:
+        - No content assertions — 200 error pages counted as success.
+        - 'Duration Assertion as the SLA check: it fails individual samples, inflating the error rate; percentile SLAs belong
+          in the report/CI gate.'
+        - Heavy assertions (big regex on megabyte bodies, XML Schema) on every sample, slowing the load generator.
+        - Asserting on data that changes (exact totals) in a shared environment.
+        - Assertion placed at a higher level unintentionally checking every sampler.
+    exercises_beginner:
+      blocks:
+      - type: exercise
+        prompt: Assert that a search returns a non-empty items array.
+        solution: 'JSON Assertion `$.items[0]` exists (no expected value), or JSR223: `if (new groovy.json.JsonSlurper().parseText(prev.getResponseDataAsString()).items.isEmpty())
+          { AssertionResult.setFailure(true); AssertionResult.setFailureMessage(''no items'') }`.'
+      - type: exercise
+        prompt: Assert 200 or 304.
+        solution: Response Assertion on response code, pattern type Equals + OR, patterns `200` and `304`.
+    interview_questions:
+      blocks:
+      - type: qa
+        items:
+        - q: Does JMeter fail a sample on HTTP 500 by default?
+          a: 'Yes: codes ≥ 400 mark the sample unsuccessful. It does not fail 200 responses with wrong content — that needs
+            assertions.'
+        - q: How do you accept a 404 as success (negative test)?
+          a: Response Assertion on response code with "Ignore Status" ticked and pattern 404; otherwise JMeter already marked
+            it failed.
+        - q: Do assertions affect response time?
+          a: Not the measured elapsed time, but they cost CPU on the load generator, which can limit throughput.
+    topic_assessment:
+      blocks:
+      - type: qa
+        items:
+        - q: Which assertion compares a JSON field to a value?
+          a: JSON Assertion with an expected value.
+        - q: Where do failure messages appear?
+          a: In results (failureMessage column), View Results Tree and the dashboard Errors table.
+        - q: Why avoid Duration Assertion for percentile SLAs?
+          a: It judges single requests; SLAs are about distributions and belong in report analysis or CI gates.
+  intermediate:
+    internals:
+      blocks:
+      - type: paragraph
+        text: Assertions run after post-processors (so they can check extracted variables) and in tree order. Each attaches
+          an AssertionResult to the sample; any failure marks the sample unsuccessful. In a JSR223 Assertion, `prev` is the
+          SampleResult and `AssertionResult` the result object; `SampleResult.setSuccessful(false)` is also possible but the
+          assertion API gives better messages.
+      - type: paragraph
+        text: Assertion results are only kept in the JTL when `jmeter.save.saveservice.assertion_results_failure_message=true`
+          (the default for CSV) — the failure message column.
+    practical_implementation:
+      blocks:
+      - type: heading
+        text: A reusable JSR223 schema check (not run)
+      - type: code
+        language: groovy
+        caption: 'JSR223 Assertion: every item has id, title, author'
+        code: |
+          def page = new groovy.json.JsonSlurper().parseText(prev.getResponseDataAsString())
+          def bad = page.items.findAll { !(it.id && it.title && it.author) }
+          if (bad) {
+              AssertionResult.setFailure(true)
+              AssertionResult.setFailureMessage("items missing fields: ${bad}")
+          }
+      - type: callout
+        tone: tip
+        text: Tick "Cache compiled script if available" (cacheKey true) and write the script in the element, not in a file
+          read every time; Groovy then compiles once.
+      - type: heading
+        text: Negative tests under load
+      - type: code
+        language: text
+        caption: Expecting 409 on a duplicate create
+        code: |
+          Response Assertion: Field = Response Code, Ignore Status = on, Equals 409
+    scenarios:
+      blocks:
+      - type: steps
+        items:
+        - title: Error rate 0% but users report failures
+          text: No content assertions; the API returned 200 with `{"error":"timeout"}` from a fallback. Add JSON assertions
+            on success fields.
+        - title: Error rate spikes to 30% at 500 users, all Duration Assertion failures
+          text: That is a latency problem reported as errors; remove the Duration Assertion and analyse percentiles instead.
+    common_mistakes:
+      blocks:
+      - type: list
+        items:
+        - Using BeanShell or JavaScript assertions — slower; use Groovy JSR223.
+        - Parsing the same JSON in five assertions — do it once in one JSR223 Assertion.
+        - Forgetting Ignore Status when expecting 4xx.
+    exercises_intermediate:
+      blocks:
+      - type: exercise
+        prompt: Write a Groovy assertion that the response time header `X-Response-Time` is below 200 ms.
+        solution: '`def h = prev.getResponseHeaders().find(/X-Response-Time: (\d+)/) { m, v -> v as int }; if (h == null ||
+          h > 200) { AssertionResult.setFailure(true); AssertionResult.setFailureMessage("server time ${h}") }`'
+    interview_questions:
+      blocks:
+      - type: qa
+        items:
+        - q: How do you keep assertions from limiting throughput?
+          a: Use cheap ones (code, Contains, Boundary), parse JSON once, avoid XML Schema on every sample, and run non-GUI
+            without View Results Tree.
+        - q: How do you verify data integrity after a load test?
+          a: 'tearDown thread group or a follow-up SQL query: counts, duplicates, orphan rows — our plan''s tearDown asserts
+            the total is back to 3 books.'

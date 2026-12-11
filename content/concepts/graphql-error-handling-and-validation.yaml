@@ -1,0 +1,224 @@
+slug: graphql-error-handling-and-validation
+title: 'GraphQL API Testing: Errors, Validation, Partial Data and Query Limits'
+summary: How GraphQL reports problems — syntax and validation errors (400), variable errors, field errors with partial data (200) — how to assert errors with paths and codes, and the security tests for introspection, depth and cost.
+baseDifficulty: intermediate
+estMinutes: 30
+technologies:
+- api-testing
+- java
+techVersionNote: graphql 17.1.0 on Node 18+ (protocols lab); REST Assured 7.0.0 and JUnit 6.1.3 on Java 17+. Not yet run (audit pending).
+provenance:
+  authorKind: ai
+  model: claude-opus-5-5
+  promptVersion: deep-api-2
+prerequisites:
+- slug: api-practice-labs-setup
+  strength: required
+- slug: api-testing-fundamentals
+  strength: required
+objectives:
+  beginner:
+  - Tell syntax, validation, variable and field errors apart.
+  - Assert errors with message, path and extensions.
+  - 'Plan abuse tests: depth, aliases, batching, introspection.'
+references:
+- url: https://graphql.org/learn/
+  title: Learn GraphQL
+  publisher: GraphQL Foundation
+  isOfficial: true
+- url: https://spec.graphql.org/
+  title: GraphQL Specification
+  publisher: GraphQL Foundation
+  isOfficial: true
+- url: https://graphql.github.io/graphql-over-http/draft/
+  title: GraphQL over HTTP (draft)
+  publisher: GraphQL Foundation
+  isOfficial: true
+levels:
+  beginner:
+    what_is:
+      blocks:
+      - type: paragraph
+        text: GraphQL has several kinds of errors. **Request errors** — invalid syntax, unknown fields, wrong variable types — stop the operation before it runs; with the GraphQL-over-HTTP rules and `application/json`, they get **400** and no `data`. **Field errors** happen while resolving; the rest of the query still runs, the failing field becomes null, and the response has **both `data` and `errors`** with status 200. Each error can carry `locations`, `path` and `extensions` (with a `code`).
+    why_exists:
+      blocks:
+      - type: heading
+        text: When a tester uses this
+      - type: list
+        items:
+        - Every GraphQL negative test.
+        - Clients that must show partial results.
+        - 'Security testing: deep queries, alias abuse, introspection in production.'
+    simple_explanation:
+      blocks:
+      - type: table
+        caption: Error kinds
+        headers:
+        - Kind
+        - Example
+        - HTTP (lab)
+        - data
+        rows:
+        - - Syntax
+          - '`{ products { name }`'
+          - '400'
+          - absent
+        - - Validation
+          - Unknown field `colour`
+          - '400'
+          - absent
+        - - Variable
+          - '`$id` missing or wrong type'
+          - '400'
+          - absent
+        - - Field (resolver)
+          - '`first: 0` → resolver throws'
+          - '200'
+          - present (null where it failed)
+      - type: code
+        language: json
+        caption: A field error with partial data
+        code: |+
+          {
+            "errors": [ { "message": "first must be 1 to 50", "locations": [ { "line": 1, "column": 3 } ],
+                          "path": [ "products" ], "extensions": { "code": "BAD_USER_INPUT" } } ],
+            "data": null
+          }
+
+      - type: callout
+        tone: note
+        text: When the failing field is non-null (`[Product!]!`), the null propagates to the nearest nullable parent — here the whole `data`. With a nullable field, only that field becomes null and other fields keep their values.
+    practical_implementation:
+      blocks:
+      - type: paragraph
+        text: 'Start the protocols lab (`npm install` once, then `node protocols-lab.mjs`, port 3464) from API Practice Labs: Setup. Test classes extend `ProtocolsLabTest`, which resets the lab before each test.'
+      - type: code
+        language: java
+        caption: src/test/java/com/example/api/GraphQlErrorsTest.java
+        code: |
+          package com.example.api;
+
+          import static io.restassured.RestAssured.*;
+          import static org.hamcrest.Matchers.*;
+          import static org.junit.jupiter.api.Assertions.*;
+
+          import java.util.HashMap;
+          import java.util.Map;
+          import org.junit.jupiter.api.Test;
+
+          class GraphQlErrorsTest extends ProtocolsLabTest {
+
+              /** Sends a GraphQL request as JSON over HTTP POST. */
+              static io.restassured.response.Response gql(String query, Map<String, Object> variables) {
+                  Map<String, Object> body = new HashMap<>();
+                  body.put("query", query);
+                  if (variables != null) body.put("variables", variables);
+                  return given().contentType("application/json").body(body).post("/graphql");
+              }
+
+              @Test // Example 1: syntax error
+              void syntaxError() {
+                  gql("{ products { name }", null).then().statusCode(400)
+                      .body("data", nullValue()).body("errors[0].message", containsString("Syntax Error"));
+              }
+
+              @Test // Example 2: validation error with location
+              void unknownField() {
+                  gql("{ products { colour } }", null).then().statusCode(400)
+                      .body("errors[0].message", containsString("colour"))
+                      .body("errors[0].locations[0].line", equalTo(1));
+              }
+
+              @Test // Example 3: missing required variable
+              void missingVariable() {
+                  gql("query($id: ID!) { product(id: $id) { name } }", null).then().statusCode(400)
+                      .body("errors[0].message", containsString("$id"));
+              }
+
+              @Test // Example 4: field error with path and code
+              void fieldError() {
+                  gql("{ products(first: 0) { name } }", null).then().statusCode(200)
+                      .body("errors[0].path", contains("products"))
+                      .body("errors[0].extensions.code", equalTo("BAD_USER_INPUT"));
+              }
+
+              @Test // Example 5: partial data — one field fails, another succeeds
+              void partialData() {
+                  gql("{ ok: product(id: \"1\") { name } broken: products(first: 99) { name } }", null).then()
+                      .statusCode(200)
+                      .body("errors[0].path", contains("broken"))
+                      .body("data", nullValue());   // products is non-null, so the null bubbles to data
+                  gql("{ a: product(id: \"1\") { name } b: product(id: \"999\") { name } }", null).then()
+                      .body("data.a.name", equalTo("Desk lamp")).body("data.b", nullValue()).body("errors", nullValue());
+              }
+
+              @Test // Example 6: body that is not JSON
+              void notJson() {
+                  given().contentType("application/json").body("query=1").post("/graphql").then().statusCode(400);
+              }
+
+              @Test // Example 7: introspection — allowed in the lab; report if enabled in production
+              void introspection() {
+                  gql("{ __schema { types { name } } }", null).then().statusCode(200)
+                      .body("data.__schema.types.name", hasItem("Product"));
+              }
+          }
+      - type: table
+        caption: Abuse tests for GraphQL APIs
+        headers:
+        - Attack
+        - Test
+        - Expected protection
+        rows:
+        - - Deep nesting
+          - Query nested 20 levels (where the schema allows cycles)
+          - Depth limit error
+        - - Alias flooding
+          - The same expensive field 500 times with aliases
+          - Cost or alias limit
+        - - Batching
+          - An array of 1,000 operations in one request
+          - Batch size limit
+        - - Introspection
+          - '`__schema` in production'
+          - Disabled or restricted
+        - - Field suggestions
+          - 'Typos reveal names: ''Did you mean...'''
+          - Disabled in production
+    common_mistakes:
+      blocks:
+      - type: list
+        items:
+        - '**Treating every GraphQL error as 200** — servers following GraphQL over HTTP return 400 for request errors.'
+        - '**Ignoring `errors` when `data` is present.** Partial results are still failures for that field.'
+        - '**Asserting full error messages.** Assert codes and paths; messages change.'
+        - '**No abuse tests.** GraphQL''s flexibility is its biggest attack surface.'
+    exercises_beginner:
+      blocks:
+      - type: exercise
+        prompt: Write a query using aliases to request product 1 three times. Should the API accept it? What limit would you suggest?
+        solution: |
+          ```graphql
+          { a: product(id: "1") { name } b: product(id: "1") { name } c: product(id: "1") { name } }
+          ```
+          Three aliases are harmless and the lab accepts them. Hundreds of aliases on an expensive field are an attack; suggest a query-cost or alias limit and test that a query over the limit gets a clear error.
+    interview_questions:
+      blocks:
+      - type: qa
+        items:
+        - q: What is partial data in GraphQL?
+          a: 'A response with both data and errors: fields that resolved keep values, failing nullable fields become null.'
+        - q: What do path and extensions in an error mean?
+          a: '`path` shows which field failed (e.g. ["products", 0, "reviews"]); `extensions` carries machine-readable details like an error code.'
+        - q: Which security tests are specific to GraphQL?
+          a: Query depth, complexity/cost, alias and batch abuse, introspection and field suggestions in production, and field-level authorization.
+    topic_assessment:
+      blocks:
+      - type: qa
+        items:
+        - q: Status for a syntax error in the lab?
+          a: '400.'
+        - q: Key in an error that names the failing field?
+          a: '`path`.'
+        - q: Does a field error stop the whole query?
+          a: No — other fields still resolve; nulls propagate up to the nearest nullable parent.

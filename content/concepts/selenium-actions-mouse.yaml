@@ -1,0 +1,397 @@
+slug: selenium-actions-mouse
+title: 'Selenium Actions API: Mouse — Hover Menus, Drag and Drop, Click and Hold, Double-click, Right-click and Pen Input'
+summary: 'Build mouse gestures with the Actions API: hover through menus, drag and drop (mouse-event and HTML5), reorder a
+  sortable list step by step, double-click, right-click, and send pen input with pressure.'
+baseDifficulty: intermediate
+estMinutes: 40
+technologies:
+- selenium
+- java
+- python
+techVersionNote: Selenium 4.54.0 (Java and Python), JUnit 6.1.3, Surefire 3.6.1, Java 21 (release 17), pytest 9.2.0, Chrome
+  158 headless.
+provenance:
+  authorKind: ai
+  model: claude-opus-5-5
+  promptVersion: deep-selenium-1
+prerequisites:
+- slug: selenium-element-properties
+  strength: recommended
+- slug: selenium-practice-widgets-site
+  strength: recommended
+objectives:
+  beginner:
+  - Hover, double-click, right-click and drag and drop with Actions.
+  intermediate:
+  - Build custom pointer sequences, including pen input.
+references:
+- url: https://www.selenium.dev/documentation/webdriver/actions_api/mouse/
+  title: Mouse actions
+  publisher: Selenium
+  isOfficial: true
+- url: https://www.selenium.dev/documentation/webdriver/actions_api/pen/
+  title: Pen actions
+  publisher: Selenium
+  isOfficial: true
+levels:
+  beginner:
+    what_is:
+      blocks:
+      - type: paragraph
+        text: '`new Actions(driver)` (Python `ActionChains(driver)`) records a list of low-level input steps — move, press,
+          release, pause — and sends them to the browser in one go when you call `perform()`. The browser receives real mouse
+          events, exactly as if a person used the mouse.'
+    why_exists:
+      blocks:
+      - type: paragraph
+        text: '`element.click()` covers simple clicks. Menus that open on hover, drag and drop, sliders, double-click to edit
+          and custom right-click menus need movement and button presses at specific places. Without the Actions API these
+          features cannot be tested through the UI.'
+    simple_explanation:
+      blocks:
+      - type: table
+        headers:
+        - Java
+        - Python
+        - Gesture
+        - Typical page
+        rows:
+        - - '`moveToElement(el)`'
+          - '`move_to_element(el)`'
+          - Hover
+          - Menus, tooltips
+        - - '`moveToElement(el, x, y)`'
+          - '`move_to_element_with_offset(el, x, y)`'
+          - Hover at an offset from the centre
+          - Lower half of a list item
+        - - '`moveByOffset(x, y)`'
+          - '`move_by_offset(x, y)`'
+          - Move from the current position
+          - Move away to close a hover
+        - - '`click()`, `click(el)`'
+          - '`click()`'
+          - Click (at the pointer or on el)
+          - —
+        - - '`clickAndHold(el)`, `release()`'
+          - '`click_and_hold(el)`, `release()`'
+          - Press and release separately
+          - Custom drags, long press
+        - - '`dragAndDrop(src, target)`'
+          - '`drag_and_drop(src, target)`'
+          - Drag to another element
+          - Kanban boards, file trees
+        - - '`dragAndDropBy(el, x, y)`'
+          - '`drag_and_drop_by_offset(el, x, y)`'
+          - Drag by pixels
+          - Sliders, resizers
+        - - '`doubleClick(el)`'
+          - '`double_click(el)`'
+          - Double-click
+          - Inline edit
+        - - '`contextClick(el)`'
+          - '`context_click(el)`'
+          - Right-click
+          - Custom context menus
+        - - '`pause(Duration)`'
+          - '`pause(seconds)`'
+          - Wait between steps
+          - Drags that need time to start
+        - - '`perform()`'
+          - '`perform()`'
+          - Send the whole sequence
+          - Always last
+    practical_implementation:
+      blocks:
+      - type: callout
+        tone: note
+        text: 'Run the practice widgets site first (`node practice-widgets.mjs`, lesson selenium-practice-widgets-site). The
+          tests read its address from the `WIDGETS_URL` environment variable and default to http://localhost:3335. Java: `mvn
+          test -Dtest=ClassName`. Python: `pip install selenium pytest`, then `pytest tests/` from the project folder.'
+      - type: code
+        language: xml
+        caption: pom.xml
+        code: |
+          <?xml version="1.0" encoding="UTF-8"?>
+          <project xmlns="http://maven.apache.org/POM/4.0.0">
+            <modelVersion>4.0.0</modelVersion>
+            <groupId>com.example</groupId>
+            <artifactId>widget-tests</artifactId>
+            <version>1.0-SNAPSHOT</version>
+
+            <properties>
+              <maven.compiler.release>17</maven.compiler.release>
+              <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
+            </properties>
+
+            <dependencies>
+              <dependency>
+                <groupId>org.seleniumhq.selenium</groupId>
+                <artifactId>selenium-java</artifactId>
+                <version>4.54.0</version>
+                <scope>test</scope>
+              </dependency>
+              <dependency>
+                <groupId>org.junit.jupiter</groupId>
+                <artifactId>junit-jupiter</artifactId>
+                <version>6.1.3</version>
+                <scope>test</scope>
+              </dependency>
+            </dependencies>
+
+            <build>
+              <plugins>
+                <plugin>
+                  <groupId>org.apache.maven.plugins</groupId>
+                  <artifactId>maven-surefire-plugin</artifactId>
+                  <version>3.6.1</version>
+                </plugin>
+              </plugins>
+            </build>
+          </project>
+      - type: code
+        language: java
+        caption: src/test/java/com/example/widgets/WidgetsBase.java
+        code: |
+          package com.example.widgets;
+
+          import java.time.Duration;
+          import org.junit.jupiter.api.AfterEach;
+          import org.junit.jupiter.api.BeforeEach;
+          import org.openqa.selenium.WebDriver;
+          import org.openqa.selenium.chrome.ChromeDriver;
+          import org.openqa.selenium.chrome.ChromeOptions;
+          import org.openqa.selenium.support.ui.WebDriverWait;
+
+          /** Starts a headless Chrome for each test and points it at the practice widgets site. */
+          abstract class WidgetsBase {
+
+              static final String BASE_URL = System.getenv().getOrDefault("WIDGETS_URL", "http://localhost:3335");
+              WebDriver driver;
+              WebDriverWait wait;
+
+              ChromeOptions options() {
+                  return new ChromeOptions().addArguments("--headless=new", "--window-size=1280,900");
+              }
+
+              @BeforeEach
+              void startBrowser() {
+                  driver = new ChromeDriver(options());
+                  wait = new WebDriverWait(driver, Duration.ofSeconds(5));
+              }
+
+              @AfterEach
+              void quitBrowser() {
+                  if (driver != null) {
+                      driver.quit();
+                  }
+              }
+
+              void open(String path) {
+                  driver.get(BASE_URL + path);
+              }
+          }
+      - type: code
+        language: python
+        caption: tests/conftest.py
+        code: |
+          import os
+
+          import pytest
+          from selenium import webdriver
+          from selenium.webdriver.support.ui import WebDriverWait
+
+          BASE_URL = os.environ.get("WIDGETS_URL", "http://localhost:3335")
+
+
+          @pytest.fixture
+          def driver():
+              options = webdriver.ChromeOptions()
+              options.add_argument("--headless=new")
+              options.add_argument("--window-size=1280,900")
+              driver = webdriver.Chrome(options=options)
+              yield driver
+              driver.quit()
+
+
+          @pytest.fixture
+          def wait(driver):
+              return WebDriverWait(driver, 5)
+
+
+          @pytest.fixture
+          def open_page(driver):
+              return lambda path: driver.get(BASE_URL + path)
+      - type: code
+        language: java
+        caption: src/test/java/com/example/widgets/MouseActionsTest.java
+        code: |
+          package com.example.widgets;
+
+          import static org.junit.jupiter.api.Assertions.assertEquals;
+          import static org.junit.jupiter.api.Assertions.assertTrue;
+
+          import java.time.Duration;
+          import java.util.List;
+          import org.junit.jupiter.api.Test;
+          import org.openqa.selenium.By;
+          import org.openqa.selenium.Keys;
+          import org.openqa.selenium.WebElement;
+          import org.openqa.selenium.interactions.Actions;
+          import org.openqa.selenium.interactions.PointerInput;
+          import org.openqa.selenium.interactions.Sequence;
+          import org.openqa.selenium.support.ui.ExpectedConditions;
+
+          class MouseActionsTest extends WidgetsBase {
+
+              @Test
+              void hoverThroughATwoLevelMenu() {
+                  open("/hover");
+                  WebElement menu = driver.findElement(By.id("menu"));
+                  new Actions(driver).moveToElement(menu).perform();
+                  WebElement accessories = wait.until(ExpectedConditions.visibilityOfElementLocated(By.id("accessories")));
+                  new Actions(driver).moveToElement(accessories).perform();
+
+                  wait.until(ExpectedConditions.elementToBeClickable(By.id("keyboards"))).click();
+                  wait.until(ExpectedConditions.urlContains("chosen=keyboards"));
+              }
+
+              @Test
+              void dragAndDropWithMouseEvents() {
+                  open("/drag-drop");
+                  new Actions(driver).dragAndDrop(driver.findElement(By.id("draggable")), driver.findElement(By.id("droppable"))).perform();
+                  assertEquals("Dropped!", driver.findElement(By.id("drop-result")).getText());
+              }
+
+              @Test
+              void dragStepByStepToReorderAList() {
+                  open("/drag-drop");
+                  List<WebElement> items = driver.findElements(By.cssSelector("#sortable li"));
+                  new Actions(driver)
+                      .clickAndHold(items.get(0))                     // Alpha
+                      .pause(Duration.ofMillis(100))
+                      .moveToElement(items.get(2), 0, 10)             // lower half of Charlie
+                      .release()
+                      .perform();
+                  assertEquals("Bravo,Charlie,Alpha,Delta", driver.findElement(By.id("sort-order")).getText());
+              }
+
+              @Test
+              void html5DragAndDropWorksInCurrentChrome() {
+                  open("/drag-drop");
+                  new Actions(driver).dragAndDrop(driver.findElement(By.id("html5-source")), driver.findElement(By.id("html5-target"))).perform();
+                  assertEquals("Dropped: html5-source", driver.findElement(By.id("html5-result")).getText()); // older drivers failed here
+              }
+
+              @Test
+              void doubleClickToEditAndRightClickMenu() {
+                  open("/double-click");
+                  new Actions(driver).doubleClick(driver.findElement(By.id("editable"))).perform();
+                  WebElement editor = wait.until(ExpectedConditions.visibilityOfElementLocated(By.id("inline-editor")));
+                  editor.sendKeys(Keys.chord(Keys.CONTROL, "a"), "Renamed", Keys.ENTER);
+                  assertEquals("Saved: Renamed", driver.findElement(By.id("result")).getText());
+
+                  open("/context-menu");
+                  new Actions(driver).contextClick(driver.findElement(By.id("file"))).perform();
+                  driver.findElement(By.cssSelector("#context-menu [data-action='rename']")).click();
+                  assertEquals("rename", driver.findElement(By.id("result")).getText());
+              }
+
+              @Test
+              void penInputWithPressure() {
+                  open("/pointer");
+                  WebElement pad = driver.findElement(By.id("pad"));
+                  PointerInput pen = new PointerInput(PointerInput.Kind.PEN, "pen");
+                  Sequence stroke = new Sequence(pen, 0)
+                      .addAction(pen.createPointerMove(Duration.ZERO, PointerInput.Origin.fromElement(pad), -50, 0))
+                      .addAction(pen.createPointerDown(PointerInput.MouseButton.LEFT.asArg()))
+                      .addAction(pen.createPointerMove(Duration.ofMillis(200), PointerInput.Origin.fromElement(pad), 50, 20,
+                          new PointerInput.PointerEventProperties().setPressure(0.8f)))
+                      .addAction(pen.createPointerUp(PointerInput.MouseButton.LEFT.asArg()));
+
+                  ((org.openqa.selenium.interactions.Interactive) driver).perform(List.of(stroke));
+
+                  assertEquals("pointerdown:pen pointerup:pen", driver.findElement(By.id("pointer-log")).getText());
+                  String last = driver.findElement(By.id("pointer")).getText();
+                  assertTrue(last.startsWith("pointerup pen"), last);
+              }
+          }
+      - type: code
+        language: python
+        caption: tests/test_mouse_actions.py
+        code: |
+          from selenium.webdriver.common.action_chains import ActionChains
+          from selenium.webdriver.common.by import By
+          from selenium.webdriver.support import expected_conditions as EC
+
+
+          def test_hover_drag_slider_double_and_right_click(driver, wait, open_page):
+              open_page("/hover")
+              ActionChains(driver).move_to_element(driver.find_element(By.ID, "menu")).perform()
+              ActionChains(driver).move_to_element(wait.until(EC.visibility_of_element_located((By.ID, "accessories")))).perform()
+              wait.until(EC.element_to_be_clickable((By.ID, "mice"))).click()
+              wait.until(EC.url_contains("chosen=mice"))
+
+              open_page("/drag-drop")
+              ActionChains(driver).drag_and_drop(driver.find_element(By.ID, "draggable"), driver.find_element(By.ID, "droppable")).perform()
+              assert driver.find_element(By.ID, "drop-result").text == "Dropped!"
+
+              open_page("/slider")
+              ActionChains(driver).drag_and_drop_by_offset(driver.find_element(By.ID, "slider-thumb"), 100, 0).perform()
+              assert driver.find_element(By.ID, "slider-value").text == "50"
+
+              open_page("/context-menu")
+              ActionChains(driver).context_click(driver.find_element(By.ID, "file")).perform()
+              driver.find_element(By.CSS_SELECTOR, "#context-menu [data-action='delete']").click()
+              assert driver.find_element(By.ID, "result").text == "delete"
+      - type: callout
+        tone: tip
+        text: 'When a tester uses this: Use dragAndDrop first; when a drag library needs intermediate moves, build it yourself
+          with clickAndHold, pause, moveToElement and release. For hover menus, wait for each level to become visible before
+          moving to the next. Use the pen sequence when an app treats stylus input differently (signature pads, drawing tools).'
+      - type: callout
+        tone: note
+        text: HTML5 drag and drop (draggable="true" with dragstart/drop events) did not work with WebDriver actions for many
+          years. In our run with Chrome 158 and Selenium 4.54 it worked. If it fails in your browser, test the drop handler
+          with a JavaScript-dispatched DragEvent and keep one manual check.
+    common_mistakes:
+      blocks:
+      - type: list
+        items:
+        - '**Forgetting perform()** — nothing happens and no error is raised.'
+        - '**Moving to a menu item before it is visible** → `MoveTargetOutOfBoundsException` or `ElementNotInteractableException`.'
+        - '**Reusing an Actions object after the page changed** — build a new chain for each gesture.'
+        - '**Offsets measured from the corner.** In Selenium 4, element offsets are from the element''s centre.'
+        - '**Huge offsets** that leave the viewport → `MoveTargetOutOfBoundsException`.'
+    exercises_beginner:
+      blocks:
+      - type: exercise
+        prompt: 'Right-click #file on /context-menu and choose Open. What does #result show?'
+        solution: '`open`. Use `new Actions(driver).contextClick(file).perform()` then click `[data-action=''open'']`.'
+      - type: exercise
+        prompt: 'Hover #menu, then #accessories, then click Mice. Which URL do you land on?'
+        solution: '`/hover?chosen=mice`.'
+    topic_assessment:
+      blocks:
+      - type: qa
+        items:
+        - q: Where does `moveToElement(el, 0, 10)` point in Selenium 4?
+          a: 10 pixels below the centre of the element.
+  intermediate:
+    internals:
+      blocks:
+      - type: paragraph
+        text: 'Actions become W3C `Perform Actions` input sources: a pointer source (mouse, pen or touch), a key source and
+          a wheel source, each with a list of ticks. Pointer moves can take a duration, so a drag sends several mousemove
+          events in between. The pen example sets `pointerType=pen` and pressure, which the /pointer page prints back.'
+    scenarios:
+      blocks:
+      - type: paragraph
+        text: A sortable task list allowed dropping a task only after the pointer had moved a few pixels (a drag threshold).
+          dragAndDrop jumped straight to the target, so the library never started the drag. Splitting it into clickAndHold
+          → pause → moveToElement → release fixed the test and documented the threshold.
+    exercises_intermediate:
+      blocks:
+      - type: exercise
+        prompt: Write a JUnit test that drags Delta to the top of the sortable list on /drag-drop.
+        solution: '`clickAndHold(items.get(3)).pause(Duration.ofMillis(100)).moveToElement(items.get(0), 0, -10).release().perform()`,
+          then assert `#sort-order` is `Delta,Alpha,Bravo,Charlie`.'

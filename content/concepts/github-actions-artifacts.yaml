@@ -1,0 +1,219 @@
+slug: github-actions-artifacts
+title: 'GitHub Actions: Artifacts and Test Reports on Pull Requests'
+summary: Upload HTML reports, JUnit XML, screenshots and traces as artifacts, pass files between jobs, write a job summary,
+  and publish test results to the PR checks with a reporter action.
+baseDifficulty: intermediate
+estMinutes: 30
+technologies:
+- ci-cd
+techVersionNote: Examples not yet run end to end on GitHub; checked with actionlint. checkout v7, setup-python v7, setup-java
+  v6, cache v6, upload-artifact v7.
+provenance:
+  authorKind: ai
+  model: claude-opus-5-5
+  promptVersion: deep-devops-1
+prerequisites:
+- slug: github-actions-for-test-automation
+  strength: recommended
+objectives:
+  beginner:
+  - Upload reports and failure evidence with upload-artifact.
+  - Write a markdown job summary.
+  intermediate:
+  - Pass build outputs between jobs.
+  - Show JUnit results as a PR check.
+references:
+- url: https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax
+  title: Workflow syntax for GitHub Actions
+  publisher: GitHub Docs
+  isOfficial: true
+- url: https://docs.github.com/en/actions/tutorials/store-and-share-data
+  title: Storing and sharing data from a workflow
+  publisher: GitHub Docs
+  isOfficial: true
+- url: https://github.com/actions/upload-artifact
+  title: actions/upload-artifact
+  publisher: GitHub
+  isOfficial: true
+- url: https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-commands#adding-a-job-summary
+  title: Adding a job summary
+  publisher: GitHub Docs
+  isOfficial: true
+levels:
+  beginner:
+    what_is:
+      blocks:
+      - type: paragraph
+        text: An artifact is a set of files uploaded from a job and kept with the workflow run (90 days by default, configurable).
+          Anyone with access can download it; later jobs can download it too.
+    why_exists:
+      blocks:
+      - type: paragraph
+        text: A red build without evidence wastes time. Reports, screenshots, videos and traces let anyone see why a test
+          failed without re-running it.
+      - type: callout
+        tone: tip
+        text: Upload `playwright-report/` and `test-results/` on failure, Allure results for a report job, JUnit XML for a
+          PR test summary.
+        title: When a tester uses this
+    analogy:
+      blocks:
+      - type: paragraph
+        text: The evidence bag of a test run — sealed, labelled with the run number, available to whoever investigates.
+    simple_explanation:
+      blocks:
+      - type: table
+        headers:
+        - Need
+        - Tool
+        rows:
+        - - Keep files from a run
+          - '`actions/upload-artifact@v7`'
+        - - Use files in another job
+          - '`actions/download-artifact@v8` + `needs:`'
+        - - Short text on the run page
+          - Append markdown to `$GITHUB_STEP_SUMMARY`
+        - - Test results as a check
+          - A reporter action reading JUnit XML (e.g. dorny/test-reporter)
+        - - Inline annotation
+          - '`echo "::error file=x,line=3::message"`'
+    practical_implementation:
+      blocks:
+      - type: heading
+        text: Worked example — evidence on failure, summary always
+      - type: code
+        language: yaml
+        caption: .github/workflows/api-report.yml
+        code: |
+          name: api-report
+          on: [pull_request]
+          permissions:
+            contents: read
+            checks: write                    # needed by the reporter to create a check run
+          jobs:
+            api:
+              runs-on: ubuntu-latest
+              steps:
+                - uses: actions/checkout@v7
+                - uses: actions/setup-python@v7
+                  with:
+                    python-version: '3.13'
+                    cache: pip
+                - run: pip install -r requirements.txt
+                - run: pytest tests/api --junitxml=reports/junit.xml --html=reports/report.html --self-contained-html
+                - name: Summary
+                  if: always()
+                  run: |
+                    python - <<'PY' >> "$GITHUB_STEP_SUMMARY"
+                    import xml.etree.ElementTree as ET
+                    root = ET.parse('reports/junit.xml').getroot()
+                    s = root if root.tag == 'testsuite' else root.find('testsuite')
+                    print('### API tests')
+                    print(f"| tests | failures | errors | skipped |\n|---|---|---|---|\n| {s.get('tests')} | {s.get('failures')} | {s.get('errors')} | {s.get('skipped')} |")
+                    PY
+                - uses: actions/upload-artifact@v7
+                  if: always()
+                  with:
+                    name: api-report-${{ github.run_attempt }}
+                    path: reports/
+                    retention-days: 14
+                - uses: dorny/test-reporter@v3
+                  if: always()
+                  with:
+                    name: API test results
+                    path: reports/junit.xml
+                    reporter: java-junit
+      - type: heading
+        text: Passing files between jobs
+      - type: code
+        language: yaml
+        caption: Build once, test many
+        code: |
+          jobs:
+            build:
+              runs-on: ubuntu-latest
+              steps:
+                - uses: actions/checkout@v7
+                - run: mvn -B -DskipTests package
+                - uses: actions/upload-artifact@v7
+                  with:
+                    name: app-jar
+                    path: target/*.jar
+            test:
+              needs: build
+              runs-on: ubuntu-latest
+              steps:
+                - uses: actions/download-artifact@v8
+                  with:
+                    name: app-jar
+                    path: app/
+                - run: java -jar app/*.jar & ./run-api-tests.sh
+    common_mistakes:
+      blocks:
+      - type: list
+        items:
+        - 'No `if: always()` — the upload step is skipped exactly when tests fail.'
+        - Duplicate artifact names across matrix jobs (v4+ fails on duplicates); add matrix values to the name.
+        - Uploading `node_modules` or huge videos for every passing test — storage quota fills up.
+    exercises_beginner:
+      blocks:
+      - type: exercise
+        prompt: Upload `test-results/` only when the job failed.
+        solution: '`if: failure()` on the upload step.'
+      - type: exercise
+        prompt: Show "42 passed, 1 failed" on the run page.
+        solution: 'Append a markdown line to `$GITHUB_STEP_SUMMARY` from a step with `if: always()`.'
+    interview_questions:
+      blocks:
+      - type: qa
+        items:
+        - q: How do you make CI failures easy to investigate?
+          a: Always upload reports, screenshots and traces on failure, summarise results on the run page and as a PR check,
+            and link evidence in the PR.
+    topic_assessment:
+      blocks:
+      - type: qa
+        items:
+        - q: Default artifact retention?
+          a: 90 days (repository setting; `retention-days` can shorten it).
+        - q: Which permission does a check-run reporter need?
+          a: '`checks: write`.'
+  intermediate:
+    internals:
+      blocks:
+      - type: paragraph
+        text: Artifacts v4+ are immutable and uploaded as one zip per name; they are available as soon as the step finishes
+          (also via the REST API and `gh run download`). Job summaries are markdown up to 1 MiB per step. Fork PRs get a read-only
+          token, so check-creating reporters need a separate `workflow_run` workflow to publish results for them.
+    practical_implementation:
+      blocks:
+      - type: code
+        language: bash
+        caption: Download artifacts of the latest failed run
+        code: |
+          gh run list --workflow api-report --status failure --limit 1
+          gh run download <run-id> -n api-report-1 -D ./evidence
+    scenarios:
+      blocks:
+      - type: qa
+        items:
+        - q: A screenshot shows a blank page in CI but tests pass locally.
+          a: Download the trace artifact, check console/network in the trace viewer; often a missing env var or a blocked
+            request in CI.
+    common_mistakes:
+      blocks:
+      - type: list
+        items:
+        - Publishing reports with secrets in them (request headers in HTML reports).
+    exercises_intermediate:
+      blocks:
+      - type: exercise
+        prompt: Merge per-shard Allure results into one report job.
+        solution: 'Each shard uploads `allure-results-${{ matrix.shard }}`; the report job downloads with `pattern: allure-results-*`
+          and `merge-multiple: true`, then generates the report and uploads it.'
+    interview_questions:
+      blocks:
+      - type: qa
+        items:
+        - q: Where do you publish an HTML report so people can open it without downloading?
+          a: GitHub Pages (or an internal static host) from a report job on main; for PRs, artifacts plus a summary.
